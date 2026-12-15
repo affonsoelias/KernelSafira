@@ -27,7 +27,8 @@ static const int32_t TASK_STACK_PAGES = 4;
 static const int32_t TASK_STACK_SIZE = 16384;
 static const int32_t SCHED_QUANTUM = 2;
 static const int32_t USER_CODE_VADDR = 0x40000000;
-static const int32_t USER_STACK_VADDR = 0x40004000;
+static const int32_t USER_STACK_VADDR = 0x40040000;
+static const int32_t USER_MAX_MAPPED_PAGES = 16;
 static const int32_t USER_CS = 0x001B;
 static const int32_t USER_SS = 0x0023;
 static const int32_t TASK_UNUSED = 0;
@@ -81,19 +82,46 @@ struct __attribute__((packed)) TTaskControlBlock {
     uintptr_t arg;
     uintptr_t kernelStackTop;
     bool isUser;
-    uintptr_t userCodeVirt;
-    uintptr_t userCodePhys;
-    uintptr_t userStackVirt;
-    uintptr_t userStackPhys;
+    uint32_t userPageCount;
+    uintptr_t userVirtPages[16];
+    uintptr_t userPhysPages[16];
     int32_t exitCode;
 };
 
-static inline TTaskControlBlock TaskControlBlock(uint32_t a_id, uint32_t a_state, uintptr_t a_savedRsp, uintptr_t a_stackBase, uintptr_t a_stackSize, uint64_t a_ticksRun, DelSafeCFn_P1_2776E65A a_entry, uintptr_t a_arg, uintptr_t a_kernelStackTop, bool a_isUser, uintptr_t a_userCodeVirt, uintptr_t a_userCodePhys, uintptr_t a_userStackVirt, uintptr_t a_userStackPhys, int32_t a_exitCode) { return (TTaskControlBlock){ .id = a_id, .state = a_state, .savedRsp = a_savedRsp, .stackBase = a_stackBase, .stackSize = a_stackSize, .ticksRun = a_ticksRun, .entry = a_entry, .arg = a_arg, .kernelStackTop = a_kernelStackTop, .isUser = a_isUser, .userCodeVirt = a_userCodeVirt, .userCodePhys = a_userCodePhys, .userStackVirt = a_userStackVirt, .userStackPhys = a_userStackPhys, .exitCode = a_exitCode }; }
+static inline TTaskControlBlock TaskControlBlock(uint32_t a_id, uint32_t a_state, uintptr_t a_savedRsp, uintptr_t a_stackBase, uintptr_t a_stackSize, uint64_t a_ticksRun, DelSafeCFn_P1_2776E65A a_entry, uintptr_t a_arg, uintptr_t a_kernelStackTop, bool a_isUser, uint32_t a_userPageCount, const void* a_userVirtPages, const void* a_userPhysPages, int32_t a_exitCode) {
+    TTaskControlBlock _r = {0};
+    _r.id = a_id;
+    _r.state = a_state;
+    _r.savedRsp = a_savedRsp;
+    _r.stackBase = a_stackBase;
+    _r.stackSize = a_stackSize;
+    _r.ticksRun = a_ticksRun;
+    _r.entry = a_entry;
+    _r.arg = a_arg;
+    _r.kernelStackTop = a_kernelStackTop;
+    _r.isUser = a_isUser;
+    _r.userPageCount = a_userPageCount;
+    if (a_userVirtPages) {
+        size_t _n = sizeof(_r.userVirtPages);
+        for (size_t _fi = 0; _fi < _n; _fi++) ((uint8_t*)&_r.userVirtPages)[_fi] = ((const uint8_t*)a_userVirtPages)[_fi];
+    }
+    if (a_userPhysPages) {
+        size_t _n = sizeof(_r.userPhysPages);
+        for (size_t _fi = 0; _fi < _n; _fi++) ((uint8_t*)&_r.userPhysPages)[_fi] = ((const uint8_t*)a_userPhysPages)[_fi];
+    }
+    _r.exitCode = a_exitCode;
+    return _r;
+}
 
+#ifndef DELSAFE_SPAN_USize_DEFINED
+#define DELSAFE_SPAN_USize_DEFINED
+typedef struct { uintptr_t* ptr; size_t len; } DelSafeSpan_USize;
+#endif
 void SchedInit(void);
 void SchedSetPreempt(bool enabled);
 int32_t TaskSpawn(DelSafeCFn_P1_2776E65A entry, uintptr_t arg);
 int32_t TaskSpawnUser(uintptr_t codeSrcAddr, uintptr_t codeLen);
+int32_t TaskSpawnUserMapped(uintptr_t entryRip, uintptr_t userRsp, DelSafeSpan_USize virtPages, DelSafeSpan_USize physPages, uint32_t pageCount);
 void TaskYield(void);
 __attribute__((noreturn)) void TaskExit(void);
 void SchedMarkCurrentFinished(int32_t code);

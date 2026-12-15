@@ -79,6 +79,7 @@ $delsModules = @(
     (Join-Path $SrcDir "fs\vfs.dels"),
     (Join-Path $SrcDir "fs\tarfs.dels"),
     (Join-Path $SrcDir "sched\sched.dels"),
+    (Join-Path $SrcDir "fs\elf64.dels"),
     (Join-Path $SrcDir "sched\syscall.dels"),
     (Join-Path $SrcDir "arch\idt.dels"),
     (Join-Path $SrcDir "shell\shell.dels"),
@@ -109,7 +110,7 @@ if ($Backend -eq "pascal") {
     if ($LASTEXITCODE -ne 0) { throw "Falha ao compilar system.pas" }
 
     # 5. Compilar Units Pascal geradas pelo DelSafe na ordem de dependencias
-    Write-Host "[4/6] Compilando units Pascal geradas (ports, spinlock, serial, console, gdt, pic, pit, keyboard, multiboot, pmm, heap, vmm, vfs, tarfs, sched, syscall, idt, shell, kernel)..." -ForegroundColor Yellow
+    Write-Host "[4/6] Compilando units Pascal geradas (ports, spinlock, serial, console, gdt, pic, pit, keyboard, multiboot, pmm, heap, vmm, vfs, tarfs, sched, elf64, syscall, idt, shell, kernel)..." -ForegroundColor Yellow
     $genUnits = @(
         (Join-Path $GenDir "ports.pas"),
         (Join-Path $GenDir "spinlock.pas"),
@@ -126,6 +127,7 @@ if ($Backend -eq "pascal") {
         (Join-Path $GenDir "vfs.pas"),
         (Join-Path $GenDir "tarfs.pas"),
         (Join-Path $GenDir "sched.pas"),
+        (Join-Path $GenDir "elf64.pas"),
         (Join-Path $GenDir "syscall.pas"),
         (Join-Path $GenDir "idt.pas"),
         (Join-Path $GenDir "shell.pas"),
@@ -143,6 +145,7 @@ if ($Backend -eq "pascal") {
         (Join-Path $BuildDir "shell.o"),
         (Join-Path $BuildDir "idt.o"),
         (Join-Path $BuildDir "syscall.o"),
+        (Join-Path $BuildDir "elf64.o"),
         (Join-Path $BuildDir "sched.o"),
         (Join-Path $BuildDir "tarfs.o"),
         (Join-Path $BuildDir "vfs.o"),
@@ -202,8 +205,8 @@ if ($Backend -eq "pascal") {
     }
 
     # 5. Compilar unidades C geradas para objetos ELF64
-    Write-Host "[4/6] Compilando unidades C99 geradas (ports, spinlock, serial, console, gdt, pic, pit, keyboard, multiboot, pmm, heap, vmm, vfs, tarfs, sched, syscall, idt, shell, kernel)..." -ForegroundColor Yellow
-    $cModules = @("ports", "spinlock", "serial", "console", "gdt", "pic", "pit", "keyboard", "multiboot", "pmm", "heap", "vmm", "vfs", "tarfs", "sched", "syscall", "idt", "shell", "kernel")
+    Write-Host "[4/6] Compilando unidades C99 geradas (ports, spinlock, serial, console, gdt, pic, pit, keyboard, multiboot, pmm, heap, vmm, vfs, tarfs, sched, elf64, syscall, idt, shell, kernel)..." -ForegroundColor Yellow
+    $cModules = @("ports", "spinlock", "serial", "console", "gdt", "pic", "pit", "keyboard", "multiboot", "pmm", "heap", "vmm", "vfs", "tarfs", "sched", "elf64", "syscall", "idt", "shell", "kernel")
     foreach ($m in $cModules) {
         $srcC = Join-Path $GenCDir "$m.c"
         $outObj = Join-Path $BuildDir "$m.o"
@@ -218,6 +221,7 @@ if ($Backend -eq "pascal") {
         (Join-Path $BuildDir "shell.o"),
         (Join-Path $BuildDir "idt.o"),
         (Join-Path $BuildDir "syscall.o"),
+        (Join-Path $BuildDir "elf64.o"),
         (Join-Path $BuildDir "sched.o"),
         (Join-Path $BuildDir "tarfs.o"),
         (Join-Path $BuildDir "vfs.o"),
@@ -248,12 +252,28 @@ if ($LASTEXITCODE -ne 0) { throw "Falha no objcopy para container Multiboot" }
 
 $size = (Get-Item $kernelElf).Length
 
-# 8. Empacotar arquivos de initrd\ em build\initrd.tar (USTAR POSIX)
+# 8. Compilar binario de usuario Ring 3 (hello.elf) e empacotar initrd.tar (USTAR POSIX)
+$UserDir = Join-Path $ProjectDir "user"
+$UserHelloS = Join-Path $UserDir "hello.s"
+$UserLd = Join-Path $UserDir "user.ld"
+$UserHelloObj = Join-Path $BuildDir "hello_user.o"
+$UserHelloElf = Join-Path $BuildDir "hello.elf"
+if ((Test-Path $UserHelloS) -and (Test-Path $UserLd)) {
+    & $AS_BIN $UserHelloS -o $UserHelloObj
+    if ($LASTEXITCODE -ne 0) { throw "Falha ao montar user\hello.s com GAS" }
+    & $LD_BIN -T $UserLd -z "max-page-size=0x1000" -static $UserHelloObj -o $UserHelloElf
+    if ($LASTEXITCODE -ne 0) { throw "Falha ao linkar user\hello.elf com ld" }
+}
+
 $InitrdDir = Join-Path $ProjectDir "initrd"
 $InitrdTar = Join-Path $BuildDir "initrd.tar"
 if (Test-Path $InitrdDir) {
     $tarStream = New-Object System.IO.MemoryStream
-    $initrdFiles = Get-ChildItem -Path $InitrdDir -File | Sort-Object Name
+    $initrdFiles = @()
+    $initrdFiles += Get-ChildItem -Path $InitrdDir -File | Sort-Object Name
+    if (Test-Path $UserHelloElf) {
+        $initrdFiles += Get-Item $UserHelloElf
+    }
     foreach ($f in $initrdFiles) {
         $data = [System.IO.File]::ReadAllBytes($f.FullName)
         $hdr = New-Object byte[] 512

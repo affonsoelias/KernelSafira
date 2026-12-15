@@ -18,6 +18,7 @@ import vfs;
 import tarfs;
 import spinlock;
 import sched;
+import elf64;
 import syscall;
 import shell;
 
@@ -352,6 +353,56 @@ begin
     Assert(SchedGetCurrentId() = 0, "Retorno ao fluxo principal (Task 0) inconsistente");
 end RunSchedulerSelfTests;
 
+procedure RunElf64SelfTests is
+var
+    nameBuf: array[16] of UInt8 := Default(array[16] of UInt8);
+    badTid: Int32;
+    e1: Int32;
+    e2: Int32;
+    guard: Int32;
+    freeAfterFirst: USize;
+begin
+    // Rejeicao segura de arquivo texto nao-ELF sem vazar Heap
+    VfsFillTestName(SpanFromArray(nameBuf), "readme.txt");
+    badTid := Elf64SpawnFromVfs(SubSpan(SpanFromArray(nameBuf), 0, 10));
+    Assert(badTid < 0, "readme.txt nao deveria passar no loader ELF64");
+    Assert(HeapGetUsedBytes() = 0, "Heap vazou ao rejeitar nao-ELF");
+
+    VfsFillTestName(SpanFromArray(nameBuf), "hello.elf");
+    SchedSetPreempt(true);
+
+    // 1a execucao real de hello.elf carregado do InitRD (TarFS) em Ring 3
+    e1 := Elf64SpawnFromVfs(SubSpan(SpanFromArray(nameBuf), 0, 9));
+    Assert(e1 > 0, "Falha ao carregar hello.elf (1)");
+    guard := 0;
+    while (SchedGetTaskState(e1) <> TASK_FINISHED) and (guard < 400) do
+        HaltCpu();
+        guard := guard + 1;
+    end while;
+    Assert(SchedGetTaskState(e1) = TASK_FINISHED, "hello.elf (1) nao finalizou");
+    Assert(SchedGetTaskExitCode(e1) = 77, "hello.elf (1) esperava exit code 77");
+    Assert(SchedReapFinished() = 1, "SchedReapFinished falhou em hello.elf (1)");
+    Assert(VmmVirtToPhys(USER_CODE_VADDR) = 0, "USER_CODE_VADDR ainda mapeado apos reap ELF64");
+
+    freeAfterFirst := PmmGetFreeFrames();
+
+    // 2a execucao garantindo zero vazamento de frames PMM e Heap
+    e2 := Elf64SpawnFromVfs(SubSpan(SpanFromArray(nameBuf), 0, 9));
+    Assert(e2 > 0, "Falha ao carregar hello.elf (2)");
+    guard := 0;
+    while (SchedGetTaskState(e2) <> TASK_FINISHED) and (guard < 400) do
+        HaltCpu();
+        guard := guard + 1;
+    end while;
+    Assert(SchedGetTaskState(e2) = TASK_FINISHED, "hello.elf (2) nao finalizou");
+    Assert(SchedGetTaskExitCode(e2) = 77, "hello.elf (2) esperava exit code 77");
+    Assert(SchedReapFinished() = 1, "SchedReapFinished falhou em hello.elf (2)");
+    Assert(PmmGetFreeFrames() = freeAfterFirst, "Vazamento de frames fisicos no loader ELF64");
+    Assert(HeapGetUsedBytes() = 0, "Vazamento no Heap apos loader ELF64");
+
+    SchedSetPreempt(false);
+end RunElf64SelfTests;
+
 export cdecl procedure kmain(mbMagic: UInt32; mbInfoAddr: USize) is
 var
     vgaAddr: USize;
@@ -445,20 +496,25 @@ begin
     SchedSetPreempt(false);
     SerialWriteLn("[INFO] TSS 64-bit, isolamento Ring 3 (User Mode) e Syscalls (int 0x80) validados.");
 
+    // Auto-testes Fase 10: Loader ELF64 em Ring 3 via TarFS/VFS
+    Assert(Elf64VerifyLayout(), "Layout Elf64Ehdr/Elf64Phdr invalido");
+    RunElf64SelfTests();
+    SerialWriteLn("[INFO] Loader ELF64 (PT_LOAD + Ring 3 via TarFS/VFS) validado.");
+
     ShellRunSelfTests();
     SerialWriteLn("[INFO] Fila de teclado IRQ-safe (ring buffer + SpinLock) e Shell (Span<UInt8>) validados.");
 
     ConsoleSetColor(COLOR_LIGHT_CYAN, COLOR_BLUE);
     ConsoleWriteLn(" ==============================================================================");
-    ConsoleWriteLn("          KERNEL SAFIRA v0.9 (x86_64 Bare-Metal DelSafe -> FPC / C99)        ");
+    ConsoleWriteLn("          KERNEL SAFIRA v1.0 (x86_64 Bare-Metal DelSafe -> FPC / C99)        ");
     ConsoleWriteLn(" ==============================================================================");
     ConsoleWriteLn("");
 
     ConsoleSetColor(COLOR_WHITE, COLOR_BLUE);
     ConsoleWriteLn(" [OK] Multiboot 1 validado e paginacao dinamica 4 KB (VMM CR3 + #PF) ativa.");
     ConsoleWriteLn(" [OK] PMM Bitmap 4 KB (@align(4096)), Kernel Heap e VFS + InitRD (TarFS) ativos.");
-    ConsoleWriteLn(" [OK] Scheduler Round-Robin, TSS 64-bit, Ring 3 (User Mode) e int 0x80 ativos.");
-    ConsoleWriteLn(" [OK] Teclado PS/2 IRQ-safe (ring buffer) e Shell Interativo (ls/cat/user).");
+    ConsoleWriteLn(" [OK] Scheduler Round-Robin, TSS 64-bit, Ring 3 (ELF64) e int 0x80 ativos.");
+    ConsoleWriteLn(" [OK] Teclado PS/2 IRQ-safe e Shell Interativo (ls/cat/user/exec) ativos.");
     ConsoleWriteStr(" [OK] Perfil DelSafe: ");
     ConsoleWriteStr(KernelProfileName());
     ConsoleWriteStr(" | Trocas Coop/Preempt: ");
@@ -491,7 +547,7 @@ begin
     ConsoleSetColor(COLOR_WHITE, COLOR_BLUE);
     ConsoleWriteLn(" Kernel Safira operando em Ring 0 com Shell Interativo (digite 'help').");
 
-    SerialWriteLn("[INFO] Inicializacao da Fase 9 finalizada. Shell interativo ativo em tarefa dedicada.");
+    SerialWriteLn("[INFO] Inicializacao da Fase 10 finalizada. Shell interativo ativo em tarefa dedicada.");
 
     SchedSetPreempt(true);
     shellTid := TaskSpawn(ShellTaskMain, 0);

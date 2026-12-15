@@ -12,6 +12,20 @@
 #endif
 #endif
 
+extern void DelSafePanic(const char* msg, const char* fileName, int32_t line);
+
+static inline uintptr_t* DelSafeSpanAt_USize(DelSafeSpan_USize s, size_t idx, const char* file, int32_t line) {
+    if (idx >= s.len) {
+        DelSafePanic("Span index out of bounds", file, line);
+    }
+    return &s.ptr[idx];
+}
+static inline DelSafeSpan_USize DelSafeSubSpan_USize(DelSafeSpan_USize s, int64_t start, int64_t len, const char* file, int32_t line) {
+    if (start < 0 || len < 0 || (size_t)start > s.len || (size_t)len > (s.len - (size_t)start)) {
+        DelSafePanic("SubSpan out of bounds", file, line);
+    }
+    return (DelSafeSpan_USize){ (len > 0) ? (s.ptr + (size_t)start) : NULL, (size_t)len };
+}
 static inline void DelSafeMemoryFence(void) { __atomic_thread_fence(__ATOMIC_SEQ_CST); }
 
 static TTaskControlBlock Tasks[16];
@@ -25,6 +39,7 @@ static uint64_t PreemptSwitches;
 
 static TSpinLock* SchedLockPtr(void);
 static __attribute__((noreturn)) void TaskTrampoline(void);
+static void SchedClearTaskUserPages(int32_t idx);
 static uintptr_t SchedSelectNextAndSwitch(uintptr_t currentRsp, bool isTimer);
 
 extern void SchedYieldInt(void) __asm__("sched_yield_int");
@@ -42,11 +57,7 @@ void SchedInit(void) {
         Tasks[i].entry = NULL;
         Tasks[i].arg = 0;
         Tasks[i].kernelStackTop = 0;
-        Tasks[i].isUser = false;
-        Tasks[i].userCodeVirt = 0;
-        Tasks[i].userCodePhys = 0;
-        Tasks[i].userStackVirt = 0;
-        Tasks[i].userStackPhys = 0;
+        SchedClearTaskUserPages(i);
         Tasks[i].exitCode = 0;
     }
     Tasks[0].id = 0;
@@ -134,11 +145,7 @@ int32_t TaskSpawn(DelSafeCFn_P1_2776E65A entry, uintptr_t arg) {
         Tasks[slot].entry = entry;
         Tasks[slot].arg = arg;
         Tasks[slot].kernelStackTop = stackTop;
-        Tasks[slot].isUser = false;
-        Tasks[slot].userCodeVirt = 0;
-        Tasks[slot].userCodePhys = 0;
-        Tasks[slot].userStackVirt = 0;
-        Tasks[slot].userStackPhys = 0;
+        SchedClearTaskUserPages(slot);
         Tasks[slot].exitCode = 0;
     }
     SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
@@ -156,23 +163,15 @@ int32_t TaskSpawn(DelSafeCFn_P1_2776E65A entry, uintptr_t arg) {
 
 int32_t TaskSpawnUser(uintptr_t codeSrcAddr, uintptr_t codeLen) {
     int32_t result = {0};
-    uintptr_t stackBase;
-    uintptr_t stackTop;
     uintptr_t uCodePhys;
     uintptr_t uStackPhys;
-    uintptr_t frameAddr;
-    TTaskContextFrame* frame = NULL;
-    uintptr_t flags;
-    int32_t i;
-    int32_t slot;
     uintptr_t k;
     uint8_t* srcPtr = NULL;
     uint8_t* dstPtr = NULL;
+    uintptr_t virtArr[2] = {0};
+    uintptr_t physArr[2] = {0};
+    int32_t slot;
     if (((((!SchedInitialized) || (codeSrcAddr == 0)) || (codeLen == 0)) || (codeLen > PAGE_SIZE))) {
-        return (-1);
-    }
-    stackBase = PmmAllocContiguous(TASK_STACK_PAGES);
-    if ((stackBase == 0)) {
         return (-1);
     }
     uCodePhys = PmmAllocFrame();
@@ -183,11 +182,6 @@ int32_t TaskSpawnUser(uintptr_t codeSrcAddr, uintptr_t codeLen) {
         }
         if ((uStackPhys != 0)) {
             PmmFreeFrame(uStackPhys);
-        }
-        k = 0;
-        while ((k < TASK_STACK_PAGES)) {
-            PmmFreeFrame((stackBase + (k << 12)));
-            k = (k + 1);
         }
         return (-1);
     }
@@ -206,11 +200,43 @@ int32_t TaskSpawnUser(uintptr_t codeSrcAddr, uintptr_t codeLen) {
         VmmUnmapPage(USER_STACK_VADDR);
         PmmFreeFrame(uCodePhys);
         PmmFreeFrame(uStackPhys);
-        k = 0;
-        while ((k < TASK_STACK_PAGES)) {
-            PmmFreeFrame((stackBase + (k << 12)));
-            k = (k + 1);
-        }
+        return (-1);
+    }
+    virtArr[0] = USER_CODE_VADDR;
+    virtArr[1] = USER_STACK_VADDR;
+    physArr[0] = uCodePhys;
+    physArr[1] = uStackPhys;
+    slot = TaskSpawnUserMapped(USER_CODE_VADDR, ((USER_STACK_VADDR + PAGE_SIZE) - 16), ((DelSafeSpan_USize){ &((virtArr)[0]), (size_t)2 }), ((DelSafeSpan_USize){ &((physArr)[0]), (size_t)2 }), 2);
+    if ((slot < 0)) {
+        VmmUnmapPage(USER_CODE_VADDR);
+        VmmUnmapPage(USER_STACK_VADDR);
+        PmmFreeFrame(uCodePhys);
+        PmmFreeFrame(uStackPhys);
+        return (-1);
+    }
+    return slot;
+    return result;
+}
+
+int32_t TaskSpawnUserMapped(uintptr_t entryRip, uintptr_t userRsp, DelSafeSpan_USize virtPages, DelSafeSpan_USize physPages, uint32_t pageCount) {
+    int32_t result = {0};
+    uintptr_t stackBase;
+    uintptr_t stackTop;
+    uintptr_t frameAddr;
+    TTaskContextFrame* frame = NULL;
+    uintptr_t flags;
+    int32_t i;
+    int32_t slot;
+    uintptr_t k;
+    uint32_t pIdx;
+    if ((((((!SchedInitialized) || (entryRip == 0)) || (userRsp == 0)) || (pageCount == 0)) || (pageCount > USER_MAX_MAPPED_PAGES))) {
+        return (-1);
+    }
+    if (((((uint32_t)(virtPages.len)) < pageCount) || (((uint32_t)(physPages.len)) < pageCount))) {
+        return (-1);
+    }
+    stackBase = PmmAllocContiguous(TASK_STACK_PAGES);
+    if ((stackBase == 0)) {
         return (-1);
     }
     stackTop = (stackBase + TASK_STACK_SIZE);
@@ -235,10 +261,10 @@ int32_t TaskSpawnUser(uintptr_t codeSrcAddr, uintptr_t codeLen) {
         (*(frame)).rax = 0;
         (*(frame)).vector = 0;
         (*(frame)).errCode = 0;
-        (*(frame)).rip = ((uint64_t)(USER_CODE_VADDR));
+        (*(frame)).rip = ((uint64_t)(entryRip));
         (*(frame)).cs = USER_CS;
         (*(frame)).rflags = 0x0202;
-        (*(frame)).rsp = ((uint64_t)(((USER_STACK_VADDR + PAGE_SIZE) - 16)));
+        (*(frame)).rsp = ((uint64_t)(userRsp));
         (*(frame)).ss = USER_SS;
     }
     flags = SpinLockAcquireIrqSave(SchedLockPtr());
@@ -259,19 +285,19 @@ int32_t TaskSpawnUser(uintptr_t codeSrcAddr, uintptr_t codeLen) {
         Tasks[slot].entry = NULL;
         Tasks[slot].arg = 0;
         Tasks[slot].kernelStackTop = stackTop;
+        SchedClearTaskUserPages(slot);
         Tasks[slot].isUser = true;
-        Tasks[slot].userCodeVirt = USER_CODE_VADDR;
-        Tasks[slot].userCodePhys = uCodePhys;
-        Tasks[slot].userStackVirt = USER_STACK_VADDR;
-        Tasks[slot].userStackPhys = uStackPhys;
+        Tasks[slot].userPageCount = pageCount;
+        pIdx = 0;
+        while ((pIdx < pageCount)) {
+            Tasks[slot].userVirtPages[pIdx] = (*DelSafeSpanAt_USize(virtPages, (size_t)(pIdx), "sched", 370));
+            Tasks[slot].userPhysPages[pIdx] = (*DelSafeSpanAt_USize(physPages, (size_t)(pIdx), "sched", 371));
+            pIdx = (pIdx + 1);
+        }
         Tasks[slot].exitCode = 0;
     }
     SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
     if ((slot < 0)) {
-        VmmUnmapPage(USER_CODE_VADDR);
-        VmmUnmapPage(USER_STACK_VADDR);
-        PmmFreeFrame(uCodePhys);
-        PmmFreeFrame(uStackPhys);
         k = 0;
         while ((k < TASK_STACK_PAGES)) {
             PmmFreeFrame((stackBase + (k << 12)));
@@ -332,10 +358,10 @@ uintptr_t SchedReapFinished(void) {
     uintptr_t reapCount;
     uintptr_t foundBase;
     bool wasUser;
-    uintptr_t uCodeV;
-    uintptr_t uCodeP;
-    uintptr_t uStackV;
-    uintptr_t uStackP;
+    uint32_t pageCnt;
+    uint32_t pIdx;
+    uintptr_t reapVirt[16] = {0};
+    uintptr_t reapPhys[16] = {0};
     bool didFind;
     uintptr_t k;
     if ((!SchedInitialized)) {
@@ -347,19 +373,22 @@ uintptr_t SchedReapFinished(void) {
         didFind = false;
         foundBase = 0;
         wasUser = false;
-        uCodeV = 0;
-        uCodeP = 0;
-        uStackV = 0;
-        uStackP = 0;
+        pageCnt = 0;
         flags = SpinLockAcquireIrqSave(SchedLockPtr());
         for (i = 1; i <= (MAX_TASKS - 1); i++) {
             if ((Tasks[i].state == TASK_FINISHED)) {
                 foundBase = Tasks[i].stackBase;
                 wasUser = Tasks[i].isUser;
-                uCodeV = Tasks[i].userCodeVirt;
-                uCodeP = Tasks[i].userCodePhys;
-                uStackV = Tasks[i].userStackVirt;
-                uStackP = Tasks[i].userStackPhys;
+                pageCnt = Tasks[i].userPageCount;
+                if ((pageCnt > USER_MAX_MAPPED_PAGES)) {
+                    pageCnt = USER_MAX_MAPPED_PAGES;
+                }
+                pIdx = 0;
+                while ((pIdx < pageCnt)) {
+                    reapVirt[pIdx] = Tasks[i].userVirtPages[pIdx];
+                    reapPhys[pIdx] = Tasks[i].userPhysPages[pIdx];
+                    pIdx = (pIdx + 1);
+                }
                 Tasks[i].state = TASK_UNUSED;
                 Tasks[i].savedRsp = 0;
                 Tasks[i].stackBase = 0;
@@ -367,11 +396,7 @@ uintptr_t SchedReapFinished(void) {
                 Tasks[i].entry = NULL;
                 Tasks[i].arg = 0;
                 Tasks[i].kernelStackTop = 0;
-                Tasks[i].isUser = false;
-                Tasks[i].userCodeVirt = 0;
-                Tasks[i].userCodePhys = 0;
-                Tasks[i].userStackVirt = 0;
-                Tasks[i].userStackPhys = 0;
+                SchedClearTaskUserPages(i);
                 didFind = true;
                 break;
             }
@@ -380,17 +405,15 @@ uintptr_t SchedReapFinished(void) {
         if (didFind) {
             reapCount = (reapCount + 1);
             if (wasUser) {
-                if ((uCodeV != 0)) {
-                    VmmUnmapPage(uCodeV);
-                }
-                if ((uStackV != 0)) {
-                    VmmUnmapPage(uStackV);
-                }
-                if ((uCodeP != 0)) {
-                    PmmFreeFrame(uCodeP);
-                }
-                if ((uStackP != 0)) {
-                    PmmFreeFrame(uStackP);
+                pIdx = 0;
+                while ((pIdx < pageCnt)) {
+                    if ((reapVirt[pIdx] != 0)) {
+                        VmmUnmapPage(reapVirt[pIdx]);
+                    }
+                    if ((reapPhys[pIdx] != 0)) {
+                        PmmFreeFrame(reapPhys[pIdx]);
+                    }
+                    pIdx = (pIdx + 1);
                 }
             }
             if ((foundBase != 0)) {
@@ -515,6 +538,16 @@ static __attribute__((noreturn)) void TaskTrampoline(void) {
         (entryFn)(taskArg);
     }
     TaskExit();
+}
+
+static void SchedClearTaskUserPages(int32_t idx) {
+    int32_t p;
+    Tasks[idx].isUser = false;
+    Tasks[idx].userPageCount = 0;
+    for (p = 0; p <= (USER_MAX_MAPPED_PAGES - 1); p++) {
+        Tasks[idx].userVirtPages[p] = 0;
+        Tasks[idx].userPhysPages[p] = 0;
+    }
 }
 
 static uintptr_t SchedSelectNextAndSwitch(uintptr_t currentRsp, bool isTimer) {

@@ -15,7 +15,8 @@ const
   TASK_STACK_SIZE = 16384;
   SCHED_QUANTUM = 2;
   USER_CODE_VADDR = $40000000;
-  USER_STACK_VADDR = $40004000;
+  USER_STACK_VADDR = $40040000;
+  USER_MAX_MAPPED_PAGES = 16;
   USER_CS = $001B;
   USER_SS = $0023;
   TASK_UNUSED = 0;
@@ -66,21 +67,27 @@ type
     arg: PtrUInt;
     kernelStackTop: PtrUInt;
     isUser: Boolean;
-    userCodeVirt: PtrUInt;
-    userCodePhys: PtrUInt;
-    userStackVirt: PtrUInt;
-    userStackPhys: PtrUInt;
+    userPageCount: UInt32;
+    userVirtPages: array[0..15] of PtrUInt;
+    userPhysPages: array[0..15] of PtrUInt;
     exitCode: Int32;
+  end;
+
+  PDelSafeSpanElem_USize = ^PtrUInt;
+  TDelSafeSpan_USize = record
+    ptr: PDelSafeSpanElem_USize;
+    len: PtrUInt;
   end;
 
 
 function TaskContextFrame(const A_r15: UInt64; const A_r14: UInt64; const A_r13: UInt64; const A_r12: UInt64; const A_r11: UInt64; const A_r10: UInt64; const A_r9: UInt64; const A_r8: UInt64; const A_rbp: UInt64; const A_rdi: UInt64; const A_rsi: UInt64; const A_rdx: UInt64; const A_rcx: UInt64; const A_rbx: UInt64; const A_rax: UInt64; const A_vector: UInt64; const A_errCode: UInt64; const A_rip: UInt64; const A_cs: UInt64; const A_rflags: UInt64; const A_rsp: UInt64; const A_ss: UInt64): TTaskContextFrame;
-function TaskControlBlock(const A_id: UInt32; const A_state: UInt32; const A_savedRsp: PtrUInt; const A_stackBase: PtrUInt; const A_stackSize: PtrUInt; const A_ticksRun: UInt64; const A_entry: TDelSafeCFn_P1_2776E65A; const A_arg: PtrUInt; const A_kernelStackTop: PtrUInt; const A_isUser: Boolean; const A_userCodeVirt: PtrUInt; const A_userCodePhys: PtrUInt; const A_userStackVirt: PtrUInt; const A_userStackPhys: PtrUInt; const A_exitCode: Int32): TTaskControlBlock;
+
 
 procedure SchedInit();
 procedure SchedSetPreempt(const enabled: Boolean);
 function TaskSpawn(const entry: TDelSafeCFn_P1_2776E65A; const arg: PtrUInt): Int32;
 function TaskSpawnUser(const codeSrcAddr: PtrUInt; const codeLen: PtrUInt): Int32;
+function TaskSpawnUserMapped(const entryRip: PtrUInt; const userRsp: PtrUInt; const virtPages: TDelSafeSpan_USize; const physPages: TDelSafeSpan_USize; const pageCount: UInt32): Int32;
 procedure TaskYield();
 procedure TaskExit(); noreturn;
 procedure SchedMarkCurrentFinished(const code: Int32);
@@ -108,9 +115,12 @@ var
   CoopSwitches: UInt64;
   PreemptSwitches: UInt64;
 
+procedure DelSafePanic(const msg: PChar; const file_name: PChar; const line: Int32); cdecl; external name 'DelSafePanic';
+
 procedure SchedYieldInt(); cdecl; external name 'sched_yield_int';
 function SchedLockPtr(): PTSpinLock; forward;
 procedure TaskTrampoline(); noreturn; forward;
+procedure SchedClearTaskUserPages(const idx: Int32); forward;
 function SchedSelectNextAndSwitch(const currentRsp: PtrUInt; const isTimer: Boolean): PtrUInt; forward;
 
 function TaskContextFrame(const A_r15: UInt64; const A_r14: UInt64; const A_r13: UInt64; const A_r12: UInt64; const A_r11: UInt64; const A_r10: UInt64; const A_r9: UInt64; const A_r8: UInt64; const A_rbp: UInt64; const A_rdi: UInt64; const A_rsi: UInt64; const A_rdx: UInt64; const A_rcx: UInt64; const A_rbx: UInt64; const A_rax: UInt64; const A_vector: UInt64; const A_errCode: UInt64; const A_rip: UInt64; const A_cs: UInt64; const A_rflags: UInt64; const A_rsp: UInt64; const A_ss: UInt64): TTaskContextFrame;
@@ -139,23 +149,28 @@ begin
   Result.ss := A_ss;
 end;
 
-function TaskControlBlock(const A_id: UInt32; const A_state: UInt32; const A_savedRsp: PtrUInt; const A_stackBase: PtrUInt; const A_stackSize: PtrUInt; const A_ticksRun: UInt64; const A_entry: TDelSafeCFn_P1_2776E65A; const A_arg: PtrUInt; const A_kernelStackTop: PtrUInt; const A_isUser: Boolean; const A_userCodeVirt: PtrUInt; const A_userCodePhys: PtrUInt; const A_userStackVirt: PtrUInt; const A_userStackPhys: PtrUInt; const A_exitCode: Int32): TTaskControlBlock;
+function DelSafeMakeSpan_USize(const p: PDelSafeSpanElem_USize; const n: PtrUInt): TDelSafeSpan_USize;
 begin
-  Result.id := A_id;
-  Result.state := A_state;
-  Result.savedRsp := A_savedRsp;
-  Result.stackBase := A_stackBase;
-  Result.stackSize := A_stackSize;
-  Result.ticksRun := A_ticksRun;
-  Result.entry := A_entry;
-  Result.arg := A_arg;
-  Result.kernelStackTop := A_kernelStackTop;
-  Result.isUser := A_isUser;
-  Result.userCodeVirt := A_userCodeVirt;
-  Result.userCodePhys := A_userCodePhys;
-  Result.userStackVirt := A_userStackVirt;
-  Result.userStackPhys := A_userStackPhys;
-  Result.exitCode := A_exitCode;
+  Result.ptr := p;
+  Result.len := n;
+end;
+
+function DelSafeSpanAt_USize(const s: TDelSafeSpan_USize; const idx: PtrUInt; const f: PChar; const ln: Int32): PDelSafeSpanElem_USize;
+begin
+  if idx >= s.len then
+    DelSafePanic(PChar('Span index out of bounds'#0), f, ln);
+  Result := PDelSafeSpanElem_USize(PtrUInt(s.ptr) + idx * SizeOf(PtrUInt));
+end;
+
+function DelSafeSubSpan_USize(const s: TDelSafeSpan_USize; const startIdx: Int64; const subLen: Int64; const f: PChar; const ln: Int32): TDelSafeSpan_USize;
+begin
+  if (startIdx < 0) or (subLen < 0) or (PtrUInt(startIdx) > s.len) or (PtrUInt(subLen) > (s.len - PtrUInt(startIdx))) then
+    DelSafePanic(PChar('SubSpan out of bounds'#0), f, ln);
+  if subLen > 0 then
+    Result.ptr := PDelSafeSpanElem_USize(PtrUInt(s.ptr) + PtrUInt(startIdx) * SizeOf(PtrUInt))
+  else
+    Result.ptr := nil;
+  Result.len := PtrUInt(subLen);
 end;
 
 {$IFDEF CPUX86_64}{$PUSH}{$ASMMODE INTEL}{$ENDIF}
@@ -180,11 +195,7 @@ begin
     Tasks[i].entry := nil;
     Tasks[i].arg := 0;
     Tasks[i].kernelStackTop := 0;
-    Tasks[i].isUser := false;
-    Tasks[i].userCodeVirt := 0;
-    Tasks[i].userCodePhys := 0;
-    Tasks[i].userStackVirt := 0;
-    Tasks[i].userStackPhys := 0;
+    SchedClearTaskUserPages(i);
     Tasks[i].exitCode := 0;
   end;
   Tasks[0].id := 0;
@@ -282,11 +293,7 @@ begin
     Tasks[slot].entry := entry;
     Tasks[slot].arg := arg;
     Tasks[slot].kernelStackTop := stackTop;
-    Tasks[slot].isUser := false;
-    Tasks[slot].userCodeVirt := 0;
-    Tasks[slot].userCodePhys := 0;
-    Tasks[slot].userStackVirt := 0;
-    Tasks[slot].userStackPhys := 0;
+    SchedClearTaskUserPages(slot);
     Tasks[slot].exitCode := 0;
   end;
   SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
@@ -305,28 +312,20 @@ end;
 
 function TaskSpawnUser(const codeSrcAddr: PtrUInt; const codeLen: PtrUInt): Int32;
 var
-  stackBase: PtrUInt;
-  stackTop: PtrUInt;
   uCodePhys: PtrUInt;
   uStackPhys: PtrUInt;
-  frameAddr: PtrUInt;
-  frame: PTTaskContextFrame;
-  flags: PtrUInt;
-  i: Int32;
-  slot: Int32;
   k: PtrUInt;
   srcPtr: PUInt8;
   dstPtr: PUInt8;
+  virtArr: array[0..1] of PtrUInt;
+  physArr: array[0..1] of PtrUInt;
+  slot: Int32;
 begin
-  frame := nil;
   srcPtr := nil;
   dstPtr := nil;
+  FillChar(virtArr, SizeOf(virtArr), 0);
+  FillChar(physArr, SizeOf(physArr), 0);
   if ((((not SchedInitialized) or (codeSrcAddr = 0)) or (codeLen = 0)) or (codeLen > PAGE_SIZE)) then
-  begin
-    Exit((- 1));
-  end;
-  stackBase := PmmAllocContiguous(TASK_STACK_PAGES);
-  if (stackBase = 0) then
   begin
     Exit((- 1));
   end;
@@ -341,12 +340,6 @@ begin
     if (uStackPhys <> 0) then
     begin
       PmmFreeFrame(uStackPhys);
-    end;
-    k := 0;
-    while (k < TASK_STACK_PAGES) do
-    begin
-      PmmFreeFrame((stackBase + (k shl 12)));
-      k := (k + 1);
     end;
     Exit((- 1));
   end;
@@ -367,12 +360,48 @@ begin
     VmmUnmapPage(USER_STACK_VADDR);
     PmmFreeFrame(uCodePhys);
     PmmFreeFrame(uStackPhys);
-    k := 0;
-    while (k < TASK_STACK_PAGES) do
-    begin
-      PmmFreeFrame((stackBase + (k shl 12)));
-      k := (k + 1);
-    end;
+    Exit((- 1));
+  end;
+  virtArr[0] := USER_CODE_VADDR;
+  virtArr[1] := USER_STACK_VADDR;
+  physArr[0] := uCodePhys;
+  physArr[1] := uStackPhys;
+  slot := TaskSpawnUserMapped(USER_CODE_VADDR, ((USER_STACK_VADDR + PAGE_SIZE) - 16), DelSafeMakeSpan_USize(@((virtArr)[0]), PtrUInt(Length(virtArr))), DelSafeMakeSpan_USize(@((physArr)[0]), PtrUInt(Length(physArr))), 2);
+  if (slot < 0) then
+  begin
+    VmmUnmapPage(USER_CODE_VADDR);
+    VmmUnmapPage(USER_STACK_VADDR);
+    PmmFreeFrame(uCodePhys);
+    PmmFreeFrame(uStackPhys);
+    Exit((- 1));
+  end;
+  Exit(slot);
+end;
+
+function TaskSpawnUserMapped(const entryRip: PtrUInt; const userRsp: PtrUInt; const virtPages: TDelSafeSpan_USize; const physPages: TDelSafeSpan_USize; const pageCount: UInt32): Int32;
+var
+  stackBase: PtrUInt;
+  stackTop: PtrUInt;
+  frameAddr: PtrUInt;
+  frame: PTTaskContextFrame;
+  flags: PtrUInt;
+  i: Int32;
+  slot: Int32;
+  k: PtrUInt;
+  pIdx: UInt32;
+begin
+  frame := nil;
+  if (((((not SchedInitialized) or (entryRip = 0)) or (userRsp = 0)) or (pageCount = 0)) or (pageCount > USER_MAX_MAPPED_PAGES)) then
+  begin
+    Exit((- 1));
+  end;
+  if ((UInt32(virtPages.len) < pageCount) or (UInt32(physPages.len) < pageCount)) then
+  begin
+    Exit((- 1));
+  end;
+  stackBase := PmmAllocContiguous(TASK_STACK_PAGES);
+  if (stackBase = 0) then
+  begin
     Exit((- 1));
   end;
   stackTop := (stackBase + TASK_STACK_SIZE);
@@ -397,10 +426,10 @@ begin
     frame^.rax := 0;
     frame^.vector := 0;
     frame^.errCode := 0;
-    frame^.rip := UInt64(USER_CODE_VADDR);
+    frame^.rip := UInt64(entryRip);
     frame^.cs := USER_CS;
     frame^.rflags := $0202;
-    frame^.rsp := UInt64(((USER_STACK_VADDR + PAGE_SIZE) - 16));
+    frame^.rsp := UInt64(userRsp);
     frame^.ss := USER_SS;
   end;
   flags := SpinLockAcquireIrqSave(SchedLockPtr());
@@ -424,20 +453,21 @@ begin
     Tasks[slot].entry := nil;
     Tasks[slot].arg := 0;
     Tasks[slot].kernelStackTop := stackTop;
+    SchedClearTaskUserPages(slot);
     Tasks[slot].isUser := true;
-    Tasks[slot].userCodeVirt := USER_CODE_VADDR;
-    Tasks[slot].userCodePhys := uCodePhys;
-    Tasks[slot].userStackVirt := USER_STACK_VADDR;
-    Tasks[slot].userStackPhys := uStackPhys;
+    Tasks[slot].userPageCount := pageCount;
+    pIdx := 0;
+    while (pIdx < pageCount) do
+    begin
+      Tasks[slot].userVirtPages[pIdx] := DelSafeSpanAt_USize(virtPages, PtrUInt(pIdx), PChar('sched'#0), 370)^;
+      Tasks[slot].userPhysPages[pIdx] := DelSafeSpanAt_USize(physPages, PtrUInt(pIdx), PChar('sched'#0), 371)^;
+      pIdx := (pIdx + 1);
+    end;
     Tasks[slot].exitCode := 0;
   end;
   SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
   if (slot < 0) then
   begin
-    VmmUnmapPage(USER_CODE_VADDR);
-    VmmUnmapPage(USER_STACK_VADDR);
-    PmmFreeFrame(uCodePhys);
-    PmmFreeFrame(uStackPhys);
     k := 0;
     while (k < TASK_STACK_PAGES) do
     begin
@@ -505,13 +535,15 @@ var
   reapCount: PtrUInt;
   foundBase: PtrUInt;
   wasUser: Boolean;
-  uCodeV: PtrUInt;
-  uCodeP: PtrUInt;
-  uStackV: PtrUInt;
-  uStackP: PtrUInt;
+  pageCnt: UInt32;
+  pIdx: UInt32;
+  reapVirt: array[0..15] of PtrUInt;
+  reapPhys: array[0..15] of PtrUInt;
   didFind: Boolean;
   k: PtrUInt;
 begin
+  FillChar(reapVirt, SizeOf(reapVirt), 0);
+  FillChar(reapPhys, SizeOf(reapPhys), 0);
   if (not SchedInitialized) then
   begin
     Exit(0);
@@ -523,10 +555,7 @@ begin
     didFind := false;
     foundBase := 0;
     wasUser := false;
-    uCodeV := 0;
-    uCodeP := 0;
-    uStackV := 0;
-    uStackP := 0;
+    pageCnt := 0;
     flags := SpinLockAcquireIrqSave(SchedLockPtr());
     for i := 1 to (MAX_TASKS - 1) do
     begin
@@ -534,10 +563,18 @@ begin
       begin
         foundBase := Tasks[i].stackBase;
         wasUser := Tasks[i].isUser;
-        uCodeV := Tasks[i].userCodeVirt;
-        uCodeP := Tasks[i].userCodePhys;
-        uStackV := Tasks[i].userStackVirt;
-        uStackP := Tasks[i].userStackPhys;
+        pageCnt := Tasks[i].userPageCount;
+        if (pageCnt > USER_MAX_MAPPED_PAGES) then
+        begin
+          pageCnt := USER_MAX_MAPPED_PAGES;
+        end;
+        pIdx := 0;
+        while (pIdx < pageCnt) do
+        begin
+          reapVirt[pIdx] := Tasks[i].userVirtPages[pIdx];
+          reapPhys[pIdx] := Tasks[i].userPhysPages[pIdx];
+          pIdx := (pIdx + 1);
+        end;
         Tasks[i].state := TASK_UNUSED;
         Tasks[i].savedRsp := 0;
         Tasks[i].stackBase := 0;
@@ -545,11 +582,7 @@ begin
         Tasks[i].entry := nil;
         Tasks[i].arg := 0;
         Tasks[i].kernelStackTop := 0;
-        Tasks[i].isUser := false;
-        Tasks[i].userCodeVirt := 0;
-        Tasks[i].userCodePhys := 0;
-        Tasks[i].userStackVirt := 0;
-        Tasks[i].userStackPhys := 0;
+        SchedClearTaskUserPages(i);
         didFind := true;
         break;
       end;
@@ -560,21 +593,18 @@ begin
       reapCount := (reapCount + 1);
       if wasUser then
       begin
-        if (uCodeV <> 0) then
+        pIdx := 0;
+        while (pIdx < pageCnt) do
         begin
-          VmmUnmapPage(uCodeV);
-        end;
-        if (uStackV <> 0) then
-        begin
-          VmmUnmapPage(uStackV);
-        end;
-        if (uCodeP <> 0) then
-        begin
-          PmmFreeFrame(uCodeP);
-        end;
-        if (uStackP <> 0) then
-        begin
-          PmmFreeFrame(uStackP);
+          if (reapVirt[pIdx] <> 0) then
+          begin
+            VmmUnmapPage(reapVirt[pIdx]);
+          end;
+          if (reapPhys[pIdx] <> 0) then
+          begin
+            PmmFreeFrame(reapPhys[pIdx]);
+          end;
+          pIdx := (pIdx + 1);
         end;
       end;
       if (foundBase <> 0) then
@@ -707,6 +737,19 @@ begin
     entryFn(taskArg);
   end;
   TaskExit();
+end;
+
+procedure SchedClearTaskUserPages(const idx: Int32);
+var
+  p: Int32;
+begin
+  Tasks[idx].isUser := false;
+  Tasks[idx].userPageCount := 0;
+  for p := 0 to (USER_MAX_MAPPED_PAGES - 1) do
+  begin
+    Tasks[idx].userVirtPages[p] := 0;
+    Tasks[idx].userPhysPages[p] := 0;
+  end;
 end;
 
 function SchedSelectNextAndSwitch(const currentRsp: PtrUInt; const isTimer: Boolean): PtrUInt;

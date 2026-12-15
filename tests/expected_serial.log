@@ -17,6 +17,11 @@
 [RING3] Ola do User Mode via int 0x80 (sys_write)!
 [RING3] Ola do User Mode via int 0x80 (sys_write)!
 [INFO] TSS 64-bit, isolamento Ring 3 (User Mode) e Syscalls (int 0x80) validados.
+[ELF64] Ola de hello.elf carregado do TarFS em Ring 3!
+[ELF64] Retomei apos sys_yield e saindo com codigo 77.
+[ELF64] Ola de hello.elf carregado do TarFS em Ring 3!
+[ELF64] Retomei apos sys_yield e saindo com codigo 77.
+[INFO] Loader ELF64 (PT_LOAD + Ring 3 via TarFS/VFS) validado.
 [INFO] Fila de teclado IRQ-safe (ring buffer + SpinLock) e Shell (Span<UInt8>) validados.
-[INFO] Inicializacao da Fase 9 finalizada. Shell interativo ativo em tarefa dedicada.
+[INFO] Inicializacao da Fase 10 finalizada. Shell interativo ativo em tarefa dedicada.
 safira>

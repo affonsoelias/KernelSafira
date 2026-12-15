@@ -58,6 +58,9 @@ type
 
   TDelSafeCFn_P1_2776E65A = sched.TDelSafeCFn_P1_2776E65A;
 
+  PDelSafeSpanElem_USize = sched.PDelSafeSpanElem_USize;
+  TDelSafeSpan_USize = sched.TDelSafeSpan_USize;
+
 
 function IdtEntry(const A_offsetLow: UInt16; const A_selector: UInt16; const A_ist: UInt8; const A_typeAttr: UInt8; const A_offsetMid: UInt16; const A_offsetHigh: UInt32; const A_zero: UInt32): TIdtEntry;
 function IdtPointer(const A_limit: UInt16; const A_base: UInt64): TIdtPointer;
@@ -73,6 +76,8 @@ var
   IdtEntries: array[0..255] of TIdtEntry;
   {$POP}
   IdtPtr: TIdtPointer;
+
+procedure DelSafePanic(const msg: PChar; const file_name: PChar; const line: Int32); cdecl; external name 'DelSafePanic';
 
 procedure IdtLoad(ptrAddr: PtrUInt); cdecl; external name 'idt_load';
 function IsrGetStub(vec: UInt32): PtrUInt; cdecl; external name 'isr_get_stub';
@@ -120,6 +125,30 @@ begin
   Result.rflags := A_rflags;
   Result.rsp := A_rsp;
   Result.ss := A_ss;
+end;
+
+function DelSafeMakeSpan_USize(const p: PDelSafeSpanElem_USize; const n: PtrUInt): TDelSafeSpan_USize;
+begin
+  Result.ptr := p;
+  Result.len := n;
+end;
+
+function DelSafeSpanAt_USize(const s: TDelSafeSpan_USize; const idx: PtrUInt; const f: PChar; const ln: Int32): PDelSafeSpanElem_USize;
+begin
+  if idx >= s.len then
+    DelSafePanic(PChar('Span index out of bounds'#0), f, ln);
+  Result := PDelSafeSpanElem_USize(PtrUInt(s.ptr) + idx * SizeOf(PtrUInt));
+end;
+
+function DelSafeSubSpan_USize(const s: TDelSafeSpan_USize; const startIdx: Int64; const subLen: Int64; const f: PChar; const ln: Int32): TDelSafeSpan_USize;
+begin
+  if (startIdx < 0) or (subLen < 0) or (PtrUInt(startIdx) > s.len) or (PtrUInt(subLen) > (s.len - PtrUInt(startIdx))) then
+    DelSafePanic(PChar('SubSpan out of bounds'#0), f, ln);
+  if subLen > 0 then
+    Result.ptr := PDelSafeSpanElem_USize(PtrUInt(s.ptr) + PtrUInt(startIdx) * SizeOf(PtrUInt))
+  else
+    Result.ptr := nil;
+  Result.len := PtrUInt(subLen);
 end;
 
 procedure IdtInit();

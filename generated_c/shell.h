@@ -16,6 +16,7 @@
 #include "vmm.h"
 #include "vfs.h"
 #include "sched.h"
+#include "elf64.h"
 #include "syscall.h"
 
 #ifndef DELSAFE_BITPACKED

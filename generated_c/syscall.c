@@ -12,10 +12,28 @@
 #endif
 #endif
 
+extern void DelSafePanic(const char* msg, const char* fileName, int32_t line);
+
 #ifndef DELSAFE_CFN_P1_2776E65A_DEFINED
 #define DELSAFE_CFN_P1_2776E65A_DEFINED
 typedef void (*DelSafeCFn_P1_2776E65A)(uintptr_t);
 #endif
+#ifndef DELSAFE_SPAN_USize_DEFINED
+#define DELSAFE_SPAN_USize_DEFINED
+typedef struct { uintptr_t* ptr; size_t len; } DelSafeSpan_USize;
+#endif
+static inline uintptr_t* DelSafeSpanAt_USize(DelSafeSpan_USize s, size_t idx, const char* file, int32_t line) {
+    if (idx >= s.len) {
+        DelSafePanic("Span index out of bounds", file, line);
+    }
+    return &s.ptr[idx];
+}
+static inline DelSafeSpan_USize DelSafeSubSpan_USize(DelSafeSpan_USize s, int64_t start, int64_t len, const char* file, int32_t line) {
+    if (start < 0 || len < 0 || (size_t)start > s.len || (size_t)len > (s.len - (size_t)start)) {
+        DelSafePanic("SubSpan out of bounds", file, line);
+    }
+    return (DelSafeSpan_USize){ (len > 0) ? (s.ptr + (size_t)start) : NULL, (size_t)len };
+}
 
 static uint64_t SyscallTotalCount;
 static uint64_t SyscallWriteCount;

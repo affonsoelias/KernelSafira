@@ -70,15 +70,19 @@ C:\Users\Pichau\Documents\Kernel_Safira\
 │   │   └── vmm.dels             # VMM 4 KB (PML4..PT, PTE bitfield/union, VmmIsUserRange)
 │   ├── fs\
 │   │   ├── vfs.dels             # Camada VFS (VfsOps C-ABI em packed record, VfsFindBySpan/VfsRead)
-│   │   └── tarfs.dels           # Leitor InitRD POSIX USTAR (512 B) via modulo Multiboot
+│   │   ├── tarfs.dels           # Leitor InitRD POSIX USTAR (512 B) via modulo Multiboot
+│   │   └── elf64.dels           # Loader ELF64 (PT_LOAD + Ring 3 + zero .bss + rollback)
 │   ├── sched\
 │   │   ├── spinlock.dels        # SpinLock freestanding (AtomicCompareExchange/Store/Load + fences)
-│   │   ├── sched.dels           # TCB, TaskSpawn, TaskSpawnUser (Ring 3), TaskYield, TSS rsp0 e reap
+│   │   ├── sched.dels           # TCB, TaskSpawn, TaskSpawnUserMapped (Ring 3), TSS rsp0 e reap
 │   │   └── syscall.dels         # Despachante de syscalls int 0x80 (write, yield, exit, getpid)
 │   ├── shell\
-│   │   └── shell.dels           # Shell interativo (help/mem/tasks/uptime/ls/cat/user/test/clear/reboot)
+│   │   └── shell.dels           # Shell interativo (help/mem/tasks/uptime/ls/cat/user/exec/test/clear/reboot)
 │   └── kernel.dels              # Ponto de entrada do kernel (kmain), auto-testes e DelSafePanic
-├── initrd\                      # Arquivos empacotados em build\initrd.tar (readme.txt, motd.txt, version.txt)
+├── user\
+│   ├── hello.s                  # Programa de usuario ELF64 real (.text/.rodata/.bss) em Ring 3
+│   └── user.ld                  # Linker script de usuario (base 0x40000000, paginas de 4 KB)
+├── initrd\                      # Assets do InitRD (+ build\hello.elf) empacotados em build\initrd.tar
 ├── generated\                   # Units Pascal (.pas) geradas pelo delsafec (versionadas)
 ├── generated_c\                 # Headers/fontes C99 (.h/.c) gerados pelo delsafec (versionados)
 ├── build\                       # Binários compilados (.o, .ppu, kernel64.elf, kernel.elf)
@@ -154,6 +158,36 @@ C:\Users\Pichau\Documents\Kernel_Safira\
 - [x] Adicionar segmentos de usuário 64-bit (`0x18`/`0x20` → RPL 3 `0x1B`/`0x23`) e descritor **TSS (Task State Segment, 104 B)** em `src\arch\gdt.dels` (`Tss64`, `GdtSetKernelStack`, `GdtVerifyTssLayout`) + `tss_load` (`ltr`) em `src\arch\isr.s` com `TSS.rsp0` atualizado dinamicamente em cada troca de contexto em `src\sched\sched.dels`.
 - [x] Implementar entrada real em **Ring 3** via `TaskSpawnUser` (`iretq` para `cs=$001B`, `ss=$0023` mapeando código/pilha de usuário em `0x40000000`/`0x40004000` com `VMM_USER` e isolamento de `PDPT[0]` do kernel validado por `VmmIsUserRange`).
 - [x] Implementar o gate `int 0x80` (`DPL=3`, flags `$EE`) em `src\arch\idt.dels`, o despachante `src\sched\syscall.dels` (`SYS_WRITE`, `SYS_YIELD`, `SYS_EXIT`, `SYS_GETPID`), programa demo em Ring 3 em `isr.s` e o comando `user` no Shell (`src\shell\shell.dels`), validados no QEMU nos dois backends (`-Backend pascal`: `135872 bytes`, `[PASS]`; `-Backend c`: `54256 bytes`, `[PASS]`, zero vazamento de frames e smoke test `user` ao vivo).
+
+### Fase 10: Loader ELF64 em Ring 3 + `exec <arq>` do TarFS [CONCLUÍDA]
+- [x] Criar programa real de usuário x86_64 em `user\hello.s` + `user\user.ld` (base `0x40000000`, `.text`/`.rodata`/`.bss` alinhados em 4 KB, validando `.bss` zerado e executando `SYS_GETPID`, `SYS_WRITE`, `SYS_YIELD` e `SYS_EXIT(77)`), empacotado em `build\initrd.tar` pelo `scripts\build.ps1`.
+- [x] Generalizar o rastreamento de múltiplas páginas de usuário em `src\sched\sched.dels` (`TaskSpawnUserMapped`, `userVirtPages`/`userPhysPages`, pilha em `0x40040000` e limpeza automática no `SchedReapFinished`) e criar o loader `src\fs\elf64.dels` (`Elf64Ehdr`, `Elf64Phdr`, `Elf64VerifyLayout`, `Elf64SpawnFromVfs` com validação de cabeçalho, faixa de usuário, carga `PT_LOAD`, zero `.bss` e rollback completo em erro).
+- [x] Adicionar o comando `exec <arq>` em `src\shell\shell.dels` e auto-testes em `src\kernel.dels` (rejeição de não-ELF sem vazamento + 2 ciclos completos de `hello.elf` com `exit=77`), validados no QEMU nos dois backends (`-Backend pascal`: `151380 bytes`, `[PASS]`; `-Backend c`: `58508 bytes`, `[PASS]` + smoke test `ls` / `exec hello.elf` ao vivo).
+
+### Fase 11: Espaços de Endereçamento por Processo (`CR3`) + Userland em DelSafe
+- [ ] Adicionar clonagem do espaço do kernel em `src\mm\vmm.dels` (`VmmCreateAddressSpace`, `VmmDestroyAddressSpace`, mapeamento em uma `PML4` própria por processo) e troca automática de `CR3` no `SchedSelectNextAndSwitch` (`sched.dels`) — permitindo vários processos ELF64 isolados simultaneamente em `0x40000000` sem conflito entre si.
+- [ ] Criar biblioteca de User Mode em DelSafe (`user\libuser.dels` + `user\crt0.s`) compilada com `--freestanding` (wrappers de syscalls `SysWrite`, `SysYield`, `SysExit`, `SysGetPid`, `SysUptime`, `SysRead`) e compilar novos binários ELF64 (`fib.elf`, `shell_user.elf`) em DelSafe para o `initrd.tar`.
+- [ ] Expandir `src\sched\syscall.dels` com `SYS_UPTIME` e `SYS_READ` (leitura segura da fila de teclado/serial para buffer validado via `VmmIsUserRange`).
+
+### Fase 12: Sleep/Bloqueio no Scheduler + IPC por Pipes entre Processos
+- [ ] Adicionar estados `TASK_SLEEPING` (com `wakeTick: UInt64`) e `TASK_BLOCKED` ao `TaskControlBlock` (`sched.dels`), acordando tarefas automaticamente em `SchedOnTimerTick` sem desperdício de CPU em *busy-wait*.
+- [ ] Implementar a syscall `SYS_SLEEP (ms)` e primitivas de **IPC por Pipes** (`src\ipc\pipe.dels` com ring buffer + `SpinLock` e syscalls `SYS_PIPE`, `SYS_READ_FD`, `SYS_WRITE_FD`) permitindo comunicação produtor/consumidor entre duas tarefas Ring 3 concorrentes.
+- [ ] Adicionar comando `execbg <arq>` no Shell e testes determinísticos de dois processos ELF64 trocando mensagens via Pipe no QEMU nos dois backends.
+
+### Fase 13: Barramento PCI + Armazenamento em Disco (`VirtIO-Blk` / ATA PIO) + FS Persistente
+- [ ] Criar enumerador PCI em `src\drivers\pci.dels` (portas `0xCF8`/`0xCFC`: detecção de `vendorId`, `deviceId`, BARs e IRQ routing usando `packed record` + `OffsetOf`).
+- [ ] Implementar driver de bloco (`ATA PIO` ou `VirtIO-Blk` legado/PCI com anéis DMA em páginas alocadas pelo PMM e `VolatileRead`/`VolatileWrite`) lendo e gravando setores de 512 B em uma imagem de disco no QEMU (`-drive`).
+- [ ] Estender o `VFS` (`src\fs\vfs.dels`) para suportar montagem de filesystem gravável (`writeFn` no `VfsOps` + `create`/`rm`) e comandos `write <arq> <texto>` / `rm <arq>` no Shell com persistência validada entre reinicializações no QEMU.
+
+### Fase 14: Rede Bare-Metal (`E1000` / `VirtIO-Net`) + Ethernet / ARP / IPv4 / ICMP
+- [ ] Implementar driver de placa de rede (`Intel E1000` via BAR0 MMIO ou `VirtIO-Net` no QEMU `-nic`) com anéis de descritores TX/RX (`packed record`, `@align(4096)` / alinhamento físico, interrupção de RX na IDT).
+- [ ] Implementar pilha de rede minimalista zero-copy (`Span<UInt8>` + `packed record` big-endian) com camadas **Ethernet II**, **ARP** e **IPv4 + ICMP Echo** (`src\net\`).
+- [ ] Adicionar comandos `netinfo` e `ping <ip>` no Shell testando resposta ARP/ICMP contra a rede user-mode (`SLIRP` `10.0.2.2`) do QEMU.
+
+### Fase 15: ACPI + APIC / SMP Multi-Core + Framebuffer Gráfico
+- [ ] Implementar parser básico de tabelas **ACPI** (`RSDP` → `RSDT` → `MADT`) usando `Span<T>` / `VmmMapPage` para descobrir núcleos de CPU e endereços do **Local APIC / IOAPIC**.
+- [ ] Inicializar o **Local APIC** e acordar um segundo núcleo (`AP` via `INIT-SIPI-SIPI` em `qemu -smp 2`), validando execução paralela real protegida pelos `SpinLock`s atômicos do DelSafe `v0.6.0`.
+- [ ] Configurar **Framebuffer Linear Gráfico** (Multiboot VBE ou `bochs-vbe` `BGA` no QEMU) com renderização de texto bitmap 8×16, caixas e prompt visual em modo gráfico de alta resolução.
 
 ### Melhorias de Ferramentas DelSafe (Linter Opcional `L007`) [CONCLUÍDA]
 - [x] **Regra `L007` (`ptr-from-addr-style`) em `uDelSafeLinter.pas` e `uDelSafeProject.pas`:** verifica exclusivamente conversões **inteiro -> ponteiro bruto (`^T`)** (`PtrFromAddr<T>(addr)` vs `addr as ^T`), sem gerar falsos positivos em outros usos de `as` (`Char as UInt8`, `@buf[0] as CStr`, `p as USize`, etc.).

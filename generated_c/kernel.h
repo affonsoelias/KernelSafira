@@ -22,6 +22,7 @@
 #include "tarfs.h"
 #include "spinlock.h"
 #include "sched.h"
+#include "elf64.h"
 #include "syscall.h"
 #include "shell.h"
 

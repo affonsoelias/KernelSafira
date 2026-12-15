@@ -20,10 +20,26 @@ typedef void (*DelSafeCFn_P1_2776E65A)(uintptr_t);
 #define DELSAFE_CFN_P4_400F366A_DEFINED
 typedef uintptr_t (*DelSafeCFn_P4_400F366A)(int32_t, uintptr_t, uint8_t*, uintptr_t);
 #endif
+#ifndef DELSAFE_SPAN_USize_DEFINED
+#define DELSAFE_SPAN_USize_DEFINED
+typedef struct { uintptr_t* ptr; size_t len; } DelSafeSpan_USize;
+#endif
 #ifndef DELSAFE_SPAN_UInt8_DEFINED
 #define DELSAFE_SPAN_UInt8_DEFINED
 typedef struct { uint8_t* ptr; size_t len; } DelSafeSpan_UInt8;
 #endif
+static inline uintptr_t* DelSafeSpanAt_USize(DelSafeSpan_USize s, size_t idx, const char* file, int32_t line) {
+    if (idx >= s.len) {
+        DelSafePanic("Span index out of bounds", file, line);
+    }
+    return &s.ptr[idx];
+}
+static inline DelSafeSpan_USize DelSafeSubSpan_USize(DelSafeSpan_USize s, int64_t start, int64_t len, const char* file, int32_t line) {
+    if (start < 0 || len < 0 || (size_t)start > s.len || (size_t)len > (s.len - (size_t)start)) {
+        DelSafePanic("SubSpan out of bounds", file, line);
+    }
+    return (DelSafeSpan_USize){ (len > 0) ? (s.ptr + (size_t)start) : NULL, (size_t)len };
+}
 static inline uint8_t* DelSafeSpanAt_UInt8(DelSafeSpan_UInt8 s, size_t idx, const char* file, int32_t line) {
     if (idx >= s.len) {
         DelSafePanic("Span index out of bounds", file, line);
@@ -67,6 +83,7 @@ static void RunVfsSelfTests(int32_t mounted);
 static void CoopWorker(uintptr_t arg);
 static void PreemptWorker(uintptr_t arg);
 static void RunSchedulerSelfTests(void);
+static void RunElf64SelfTests(void);
 static void __delsafe_thunk_ShellTaskMain(void* _env, uintptr_t arg);
 static void __delsafe_thunk_CoopWorker(void* _env, uintptr_t arg);
 static void __delsafe_thunk_PreemptWorker(void* _env, uintptr_t arg);
@@ -140,50 +157,53 @@ DELSAFE_EXPORT void kmain(uint32_t mbMagic, uintptr_t mbInfoAddr) {
     RunSchedulerSelfTests();
     SerialWriteLn("[INFO] Spinlock freestanding (atomics + fences) e TCB/Scheduler inicializados.");
     SerialWriteLn("[INFO] Multitarefa cooperativa (Yield int 0x30) e preemptiva (PIT IRQ 0) validadas.");
-    do { if (!(GdtVerifyTssLayout())) { DelSafePanic("Layout Tss64 invalido", "kernel", 413); } } while (0);
-    do { if (!((!VmmIsUserRange(((uintptr_t)(VGA_MEMORY)), 16)))) { DelSafePanic("Endereco kernel nao deveria passar em VmmIsUserRange", "kernel", 414); } } while (0);
+    do { if (!(GdtVerifyTssLayout())) { DelSafePanic("Layout Tss64 invalido", "kernel", 464); } } while (0);
+    do { if (!((!VmmIsUserRange(((uintptr_t)(VGA_MEMORY)), 16)))) { DelSafePanic("Endereco kernel nao deveria passar em VmmIsUserRange", "kernel", 465); } } while (0);
     SchedSetPreempt(true);
     shellTid = SyscallSpawnUserDemo();
-    do { if (!((shellTid > 0))) { DelSafePanic("Falha SyscallSpawnUserDemo (1)", "kernel", 418); } } while (0);
+    do { if (!((shellTid > 0))) { DelSafePanic("Falha SyscallSpawnUserDemo (1)", "kernel", 469); } } while (0);
     vgaAddr = 0;
     while (((SchedGetTaskState(shellTid) != TASK_FINISHED) && (((int32_t)(vgaAddr)) < 400))) {
         HaltCpu();
         vgaAddr = (vgaAddr + 1);
     }
-    do { if (!((SchedGetTaskState(shellTid) == TASK_FINISHED))) { DelSafePanic("Task Ring 3 (1) nao finalizou via sys_exit", "kernel", 424); } } while (0);
-    do { if (!((SchedGetTaskExitCode(shellTid) == 42))) { DelSafePanic("Exit code Ring 3 (1) esperado = 42", "kernel", 425); } } while (0);
-    do { if (!((SyscallGetWriteCount() >= 1))) { DelSafePanic("sys_write nao executado", "kernel", 426); } } while (0);
-    do { if (!((SyscallGetYieldCount() >= 1))) { DelSafePanic("sys_yield nao executado", "kernel", 427); } } while (0);
-    do { if (!((SyscallGetExitCount() >= 1))) { DelSafePanic("sys_exit nao executado", "kernel", 428); } } while (0);
-    do { if (!((SyscallGetTotalCount() >= 4))) { DelSafePanic("Total syscalls insuficiente", "kernel", 429); } } while (0);
-    do { if (!((SchedReapFinished() == 1))) { DelSafePanic("SchedReapFinished nao coletou task Ring 3 (1)", "kernel", 430); } } while (0);
-    do { if (!(((VmmVirtToPhys(USER_CODE_VADDR) == 0) && (VmmVirtToPhys(USER_STACK_VADDR) == 0)))) { DelSafePanic("Paginas Ring 3 nao desmapeadas", "kernel", 431); } } while (0);
+    do { if (!((SchedGetTaskState(shellTid) == TASK_FINISHED))) { DelSafePanic("Task Ring 3 (1) nao finalizou via sys_exit", "kernel", 475); } } while (0);
+    do { if (!((SchedGetTaskExitCode(shellTid) == 42))) { DelSafePanic("Exit code Ring 3 (1) esperado = 42", "kernel", 476); } } while (0);
+    do { if (!((SyscallGetWriteCount() >= 1))) { DelSafePanic("sys_write nao executado", "kernel", 477); } } while (0);
+    do { if (!((SyscallGetYieldCount() >= 1))) { DelSafePanic("sys_yield nao executado", "kernel", 478); } } while (0);
+    do { if (!((SyscallGetExitCount() >= 1))) { DelSafePanic("sys_exit nao executado", "kernel", 479); } } while (0);
+    do { if (!((SyscallGetTotalCount() >= 4))) { DelSafePanic("Total syscalls insuficiente", "kernel", 480); } } while (0);
+    do { if (!((SchedReapFinished() == 1))) { DelSafePanic("SchedReapFinished nao coletou task Ring 3 (1)", "kernel", 481); } } while (0);
+    do { if (!(((VmmVirtToPhys(USER_CODE_VADDR) == 0) && (VmmVirtToPhys(USER_STACK_VADDR) == 0)))) { DelSafePanic("Paginas Ring 3 nao desmapeadas", "kernel", 482); } } while (0);
     kmainAddr = PmmGetFreeFrames();
     shellTid = SyscallSpawnUserDemo();
-    do { if (!((shellTid > 0))) { DelSafePanic("Falha SyscallSpawnUserDemo (2)", "kernel", 435); } } while (0);
+    do { if (!((shellTid > 0))) { DelSafePanic("Falha SyscallSpawnUserDemo (2)", "kernel", 486); } } while (0);
     vgaAddr = 0;
     while (((SchedGetTaskState(shellTid) != TASK_FINISHED) && (((int32_t)(vgaAddr)) < 400))) {
         HaltCpu();
         vgaAddr = (vgaAddr + 1);
     }
-    do { if (!((SchedGetTaskState(shellTid) == TASK_FINISHED))) { DelSafePanic("Task Ring 3 (2) nao finalizou via sys_exit", "kernel", 441); } } while (0);
-    do { if (!((SchedGetTaskExitCode(shellTid) == 42))) { DelSafePanic("Exit code Ring 3 (2) esperado = 42", "kernel", 442); } } while (0);
-    do { if (!((SchedReapFinished() == 1))) { DelSafePanic("SchedReapFinished nao coletou task Ring 3 (2)", "kernel", 443); } } while (0);
-    do { if (!((PmmGetFreeFrames() == kmainAddr))) { DelSafePanic("Vazamento de frames fisicos em tarefa Ring 3", "kernel", 444); } } while (0);
+    do { if (!((SchedGetTaskState(shellTid) == TASK_FINISHED))) { DelSafePanic("Task Ring 3 (2) nao finalizou via sys_exit", "kernel", 492); } } while (0);
+    do { if (!((SchedGetTaskExitCode(shellTid) == 42))) { DelSafePanic("Exit code Ring 3 (2) esperado = 42", "kernel", 493); } } while (0);
+    do { if (!((SchedReapFinished() == 1))) { DelSafePanic("SchedReapFinished nao coletou task Ring 3 (2)", "kernel", 494); } } while (0);
+    do { if (!((PmmGetFreeFrames() == kmainAddr))) { DelSafePanic("Vazamento de frames fisicos em tarefa Ring 3", "kernel", 495); } } while (0);
     SchedSetPreempt(false);
     SerialWriteLn("[INFO] TSS 64-bit, isolamento Ring 3 (User Mode) e Syscalls (int 0x80) validados.");
+    do { if (!(Elf64VerifyLayout())) { DelSafePanic("Layout Elf64Ehdr/Elf64Phdr invalido", "kernel", 500); } } while (0);
+    RunElf64SelfTests();
+    SerialWriteLn("[INFO] Loader ELF64 (PT_LOAD + Ring 3 via TarFS/VFS) validado.");
     ShellRunSelfTests();
     SerialWriteLn("[INFO] Fila de teclado IRQ-safe (ring buffer + SpinLock) e Shell (Span<UInt8>) validados.");
     ConsoleSetColor(COLOR_LIGHT_CYAN, COLOR_BLUE);
     ConsoleWriteLn(" ==============================================================================");
-    ConsoleWriteLn("          KERNEL SAFIRA v0.9 (x86_64 Bare-Metal DelSafe -> FPC / C99)        ");
+    ConsoleWriteLn("          KERNEL SAFIRA v1.0 (x86_64 Bare-Metal DelSafe -> FPC / C99)        ");
     ConsoleWriteLn(" ==============================================================================");
     ConsoleWriteLn("");
     ConsoleSetColor(COLOR_WHITE, COLOR_BLUE);
     ConsoleWriteLn(" [OK] Multiboot 1 validado e paginacao dinamica 4 KB (VMM CR3 + #PF) ativa.");
     ConsoleWriteLn(" [OK] PMM Bitmap 4 KB (@align(4096)), Kernel Heap e VFS + InitRD (TarFS) ativos.");
-    ConsoleWriteLn(" [OK] Scheduler Round-Robin, TSS 64-bit, Ring 3 (User Mode) e int 0x80 ativos.");
-    ConsoleWriteLn(" [OK] Teclado PS/2 IRQ-safe (ring buffer) e Shell Interativo (ls/cat/user).");
+    ConsoleWriteLn(" [OK] Scheduler Round-Robin, TSS 64-bit, Ring 3 (ELF64) e int 0x80 ativos.");
+    ConsoleWriteLn(" [OK] Teclado PS/2 IRQ-safe e Shell Interativo (ls/cat/user/exec) ativos.");
     ConsoleWriteStr(" [OK] Perfil DelSafe: ");
     ConsoleWriteStr(KernelProfileName());
     ConsoleWriteStr(" | Trocas Coop/Preempt: ");
@@ -210,10 +230,10 @@ DELSAFE_EXPORT void kmain(uint32_t mbMagic, uintptr_t mbInfoAddr) {
     ConsoleWriteLn("");
     ConsoleSetColor(COLOR_WHITE, COLOR_BLUE);
     ConsoleWriteLn(" Kernel Safira operando em Ring 0 com Shell Interativo (digite 'help').");
-    SerialWriteLn("[INFO] Inicializacao da Fase 9 finalizada. Shell interativo ativo em tarefa dedicada.");
+    SerialWriteLn("[INFO] Inicializacao da Fase 10 finalizada. Shell interativo ativo em tarefa dedicada.");
     SchedSetPreempt(true);
     shellTid = TaskSpawn(ShellTaskMain, 0);
-    do { if (!((shellTid > 0))) { DelSafePanic("Falha ao criar ShellTask", "kernel", 498); } } while (0);
+    do { if (!((shellTid > 0))) { DelSafePanic("Falha ao criar ShellTask", "kernel", 554); } } while (0);
     TaskYield();
     while (true) {
         HaltCpu();
@@ -238,48 +258,48 @@ static void RunMemorySelfTests(uint32_t mbMagic, uintptr_t mbInfoAddr) {
     void* p2 = NULL;
     void* p3 = NULL;
     uint64_t* q1 = NULL;
-    do { if (!(MbIsValid(mbMagic, mbInfoAddr))) { DelSafePanic("Multiboot magic/info invalido", "kernel", 83); } } while (0);
-    do { if (!(MbVerifyLayout())) { DelSafePanic("Layout packed Multiboot invalido", "kernel", 84); } } while (0);
-    do { if (!(((PmmGetBitmapAddr() & 4095) == 0))) { DelSafePanic("PmmBitmap desalinhado (4096B)", "kernel", 85); } } while (0);
-    do { if (!((PmmGetTotalFrames() > 1024))) { DelSafePanic("PMM total frames insuficiente", "kernel", 86); } } while (0);
-    do { if (!((PmmGetFreeFrames() > 1024))) { DelSafePanic("PMM sem frames livres", "kernel", 87); } } while (0);
+    do { if (!(MbIsValid(mbMagic, mbInfoAddr))) { DelSafePanic("Multiboot magic/info invalido", "kernel", 84); } } while (0);
+    do { if (!(MbVerifyLayout())) { DelSafePanic("Layout packed Multiboot invalido", "kernel", 85); } } while (0);
+    do { if (!(((PmmGetBitmapAddr() & 4095) == 0))) { DelSafePanic("PmmBitmap desalinhado (4096B)", "kernel", 86); } } while (0);
+    do { if (!((PmmGetTotalFrames() > 1024))) { DelSafePanic("PMM total frames insuficiente", "kernel", 87); } } while (0);
+    do { if (!((PmmGetFreeFrames() > 1024))) { DelSafePanic("PMM sem frames livres", "kernel", 88); } } while (0);
     freeBefore = PmmGetFreeFrames();
     f1 = PmmAllocFrame();
     f2 = PmmAllocFrame();
-    do { if (!((((f1 != 0) && (f2 != 0)) && (f1 != f2)))) { DelSafePanic("Falha PmmAllocFrame", "kernel", 92); } } while (0);
-    do { if (!(((f1 >= PmmGetKernelEnd()) && (f2 >= PmmGetKernelEnd())))) { DelSafePanic("Frame colidiu com kernel", "kernel", 93); } } while (0);
-    do { if (!((((f1 & 4095) == 0) && ((f2 & 4095) == 0)))) { DelSafePanic("Frame PMM desalinhado", "kernel", 94); } } while (0);
+    do { if (!((((f1 != 0) && (f2 != 0)) && (f1 != f2)))) { DelSafePanic("Falha PmmAllocFrame", "kernel", 93); } } while (0);
+    do { if (!(((f1 >= PmmGetKernelEnd()) && (f2 >= PmmGetKernelEnd())))) { DelSafePanic("Frame colidiu com kernel", "kernel", 94); } } while (0);
+    do { if (!((((f1 & 4095) == 0) && ((f2 & 4095) == 0)))) { DelSafePanic("Frame PMM desalinhado", "kernel", 95); } } while (0);
     // unsafe block
     {
         pTest = ((uint64_t*)(uintptr_t)(f1));
         ((*(volatile uint64_t*)(pTest)) = (0xCAFEBABE12345678));
-        do { if (!(((*(volatile uint64_t*)(pTest)) == 0xCAFEBABE12345678))) { DelSafePanic("Falha Volatile R/W em frame PMM", "kernel", 99); } } while (0);
+        do { if (!(((*(volatile uint64_t*)(pTest)) == 0xCAFEBABE12345678))) { DelSafePanic("Falha Volatile R/W em frame PMM", "kernel", 100); } } while (0);
     }
     PmmFreeFrame(f1);
     f3 = PmmAllocFrame();
-    do { if (!((f3 == f1))) { DelSafePanic("PMM nao reutilizou frame liberado", "kernel", 104); } } while (0);
+    do { if (!((f3 == f1))) { DelSafePanic("PMM nao reutilizou frame liberado", "kernel", 105); } } while (0);
     PmmFreeFrame(f3);
     PmmFreeFrame(f2);
-    do { if (!((PmmGetFreeFrames() == freeBefore))) { DelSafePanic("PMM vazou frames fisicos", "kernel", 107); } } while (0);
+    do { if (!((PmmGetFreeFrames() == freeBefore))) { DelSafePanic("PMM vazou frames fisicos", "kernel", 108); } } while (0);
     heapBlocksBefore = HeapGetBlockCount();
     heapFreeBefore = HeapGetFreeBytes();
     p1 = GetMem(64);
     p2 = GetMem(128);
     p3 = GetMem(256);
-    do { if (!((((p1 != NULL) && (p2 != NULL)) && (p3 != NULL)))) { DelSafePanic("Falha GetMem", "kernel", 114); } } while (0);
-    do { if (!((HeapGetUsedBytes() >= ((64 + 128) + 256)))) { DelSafePanic("HeapGetUsedBytes inconsistente", "kernel", 115); } } while (0);
+    do { if (!((((p1 != NULL) && (p2 != NULL)) && (p3 != NULL)))) { DelSafePanic("Falha GetMem", "kernel", 115); } } while (0);
+    do { if (!((HeapGetUsedBytes() >= ((64 + 128) + 256)))) { DelSafePanic("HeapGetUsedBytes inconsistente", "kernel", 116); } } while (0);
     // unsafe block
     {
         q1 = ((uint64_t*)(uintptr_t)(((uintptr_t)(uintptr_t)(p1))));
         ((*(volatile uint64_t*)(q1)) = (0x5341464952414F53));
-        do { if (!(((*(volatile uint64_t*)(q1)) == 0x5341464952414F53))) { DelSafePanic("Falha Volatile R/W no Heap", "kernel", 120); } } while (0);
+        do { if (!(((*(volatile uint64_t*)(q1)) == 0x5341464952414F53))) { DelSafePanic("Falha Volatile R/W no Heap", "kernel", 121); } } while (0);
     }
     FreeMem(p2);
     FreeMem(p1);
     FreeMem(p3);
-    do { if (!((HeapGetUsedBytes() == 0))) { DelSafePanic("Heap nao zerou bytes usados", "kernel", 126); } } while (0);
-    do { if (!((HeapGetBlockCount() == heapBlocksBefore))) { DelSafePanic("Heap nao coalizou blocos livres", "kernel", 127); } } while (0);
-    do { if (!((HeapGetFreeBytes() == heapFreeBefore))) { DelSafePanic("Heap perdeu bytes na coalizao", "kernel", 128); } } while (0);
+    do { if (!((HeapGetUsedBytes() == 0))) { DelSafePanic("Heap nao zerou bytes usados", "kernel", 127); } } while (0);
+    do { if (!((HeapGetBlockCount() == heapBlocksBefore))) { DelSafePanic("Heap nao coalizou blocos livres", "kernel", 128); } } while (0);
+    do { if (!((HeapGetFreeBytes() == heapFreeBefore))) { DelSafePanic("Heap perdeu bytes na coalizao", "kernel", 129); } } while (0);
 }
 
 static void RunVmmSelfTests(void) {
@@ -288,26 +308,26 @@ static void RunVmmSelfTests(void) {
     uint64_t* pVirt = NULL;
     uint64_t* pPhys = NULL;
     uint64_t valRead;
-    do { if (!(VmmVerifyPteLayout())) { DelSafePanic("Layout bitfield/union PteEntry invalido", "kernel", 139); } } while (0);
-    do { if (!((VmmGetCr3() == VmmGetPml4Phys()))) { DelSafePanic("CR3 nao aponta para KernelPml4Phys", "kernel", 140); } } while (0);
-    do { if (!((VmmVirtToPhys(0) == 0))) { DelSafePanic("Pagina 0x0 deveria estar nao mapeada (NULL guard)", "kernel", 141); } } while (0);
-    do { if (!((VmmVirtToPhys(((uintptr_t)(VGA_MEMORY))) == ((uintptr_t)(VGA_MEMORY))))) { DelSafePanic("Identidade 4 KB VGA falhou", "kernel", 142); } } while (0);
-    do { if (!((VmmGetMappedPages() == 32767))) { DelSafePanic("Contagem inicial de paginas 4 KB inesperada", "kernel", 143); } } while (0);
+    do { if (!(VmmVerifyPteLayout())) { DelSafePanic("Layout bitfield/union PteEntry invalido", "kernel", 140); } } while (0);
+    do { if (!((VmmGetCr3() == VmmGetPml4Phys()))) { DelSafePanic("CR3 nao aponta para KernelPml4Phys", "kernel", 141); } } while (0);
+    do { if (!((VmmVirtToPhys(0) == 0))) { DelSafePanic("Pagina 0x0 deveria estar nao mapeada (NULL guard)", "kernel", 142); } } while (0);
+    do { if (!((VmmVirtToPhys(((uintptr_t)(VGA_MEMORY))) == ((uintptr_t)(VGA_MEMORY))))) { DelSafePanic("Identidade 4 KB VGA falhou", "kernel", 143); } } while (0);
+    do { if (!((VmmGetMappedPages() == 32767))) { DelSafePanic("Contagem inicial de paginas 4 KB inesperada", "kernel", 144); } } while (0);
     phys = PmmAllocFrame();
-    do { if (!((phys != 0))) { DelSafePanic("Falha PmmAllocFrame para teste VMM", "kernel", 147); } } while (0);
+    do { if (!((phys != 0))) { DelSafePanic("Falha PmmAllocFrame para teste VMM", "kernel", 148); } } while (0);
     testVirt = 0x20000000;
-    do { if (!(VmmMapPage(testVirt, phys, (VMM_PRESENT | VMM_WRITABLE)))) { DelSafePanic("Falha VmmMapPage em 0x20000000", "kernel", 150); } } while (0);
-    do { if (!((VmmVirtToPhys(testVirt) == phys))) { DelSafePanic("VmmVirtToPhys divergente apos VmmMapPage", "kernel", 151); } } while (0);
+    do { if (!(VmmMapPage(testVirt, phys, (VMM_PRESENT | VMM_WRITABLE)))) { DelSafePanic("Falha VmmMapPage em 0x20000000", "kernel", 151); } } while (0);
+    do { if (!((VmmVirtToPhys(testVirt) == phys))) { DelSafePanic("VmmVirtToPhys divergente apos VmmMapPage", "kernel", 152); } } while (0);
     // unsafe block
     {
         pVirt = ((uint64_t*)(uintptr_t)(testVirt));
         pPhys = ((uint64_t*)(uintptr_t)(phys));
         ((*(volatile uint64_t*)(pVirt)) = (0xDEADBEEFCAFE1234));
         valRead = (*(volatile uint64_t*)(pPhys));
-        do { if (!((valRead == 0xDEADBEEFCAFE1234))) { DelSafePanic("Escrita virtual 0x20000000 nao refletiu no frame fisico", "kernel", 158); } } while (0);
+        do { if (!((valRead == 0xDEADBEEFCAFE1234))) { DelSafePanic("Escrita virtual 0x20000000 nao refletiu no frame fisico", "kernel", 159); } } while (0);
     }
-    do { if (!(VmmUnmapPage(testVirt))) { DelSafePanic("Falha VmmUnmapPage", "kernel", 161); } } while (0);
-    do { if (!((VmmVirtToPhys(testVirt) == 0))) { DelSafePanic("Pagina 0x20000000 ainda mapeada apos unmap", "kernel", 162); } } while (0);
+    do { if (!(VmmUnmapPage(testVirt))) { DelSafePanic("Falha VmmUnmapPage", "kernel", 162); } } while (0);
+    do { if (!((VmmVirtToPhys(testVirt) == 0))) { DelSafePanic("Pagina 0x20000000 ainda mapeada apos unmap", "kernel", 163); } } while (0);
     PmmFreeFrame(phys);
 }
 
@@ -315,7 +335,7 @@ static void VfsFillTestName(DelSafeSpan_UInt8 sp, const char* s) {
     int32_t i;
     i = 0;
     while (((s[i] != '\0') && (i < ((int32_t)(sp.len))))) {
-        (*DelSafeSpanAt_UInt8(sp, (size_t)(i), "kernel", 172)) = ((uint8_t)(s[i]));
+        (*DelSafeSpanAt_UInt8(sp, (size_t)(i), "kernel", 173)) = ((uint8_t)(s[i]));
         i = (i + 1);
     }
 }
@@ -328,26 +348,26 @@ static void RunVfsSelfTests(int32_t mounted) {
     int32_t nodeMotd;
     int32_t nodeMissing;
     uintptr_t nRead;
-    do { if (!(TarFsVerifyLayout())) { DelSafePanic("Layout TarHeader USTAR invalido", "kernel", 187); } } while (0);
-    do { if (!((mounted >= 3))) { DelSafePanic("InitRD deveria conter ao menos 3 arquivos", "kernel", 188); } } while (0);
+    do { if (!(TarFsVerifyLayout())) { DelSafePanic("Layout TarHeader USTAR invalido", "kernel", 188); } } while (0);
+    do { if (!((mounted >= 3))) { DelSafePanic("InitRD deveria conter ao menos 3 arquivos", "kernel", 189); } } while (0);
     VfsFillTestName(((DelSafeSpan_UInt8){ &((nameBuf)[0]), (size_t)16 }), "readme.txt");
-    nodeReadme = VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((nameBuf)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(10), "kernel", 191));
-    do { if (!((nodeReadme >= 0))) { DelSafePanic("readme.txt nao encontrado no VFS", "kernel", 192); } } while (0);
+    nodeReadme = VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((nameBuf)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(10), "kernel", 192));
+    do { if (!((nodeReadme >= 0))) { DelSafePanic("readme.txt nao encontrado no VFS", "kernel", 193); } } while (0);
     VfsFillTestName(((DelSafeSpan_UInt8){ &((nameBuf)[0]), (size_t)16 }), "motd.txt");
-    nodeMotd = VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((nameBuf)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(8), "kernel", 195));
-    do { if (!((nodeMotd >= 0))) { DelSafePanic("motd.txt nao encontrado no VFS", "kernel", 196); } } while (0);
+    nodeMotd = VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((nameBuf)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(8), "kernel", 196));
+    do { if (!((nodeMotd >= 0))) { DelSafePanic("motd.txt nao encontrado no VFS", "kernel", 197); } } while (0);
     VfsFillTestName(((DelSafeSpan_UInt8){ &((nameBuf)[0]), (size_t)16 }), "version.txt");
-    nodeVer = VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((nameBuf)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(11), "kernel", 199));
-    do { if (!((nodeVer >= 0))) { DelSafePanic("version.txt nao encontrado no VFS", "kernel", 200); } } while (0);
+    nodeVer = VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((nameBuf)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(11), "kernel", 200));
+    do { if (!((nodeVer >= 0))) { DelSafePanic("version.txt nao encontrado no VFS", "kernel", 201); } } while (0);
     VfsFillTestName(((DelSafeSpan_UInt8){ &((nameBuf)[0]), (size_t)16 }), "nope.txt");
-    nodeMissing = VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((nameBuf)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(8), "kernel", 203));
-    do { if (!((nodeMissing < 0))) { DelSafePanic("Arquivo inexistente nao deveria existir no VFS", "kernel", 204); } } while (0);
+    nodeMissing = VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((nameBuf)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(8), "kernel", 204));
+    do { if (!((nodeMissing < 0))) { DelSafePanic("Arquivo inexistente nao deveria existir no VFS", "kernel", 205); } } while (0);
     // unsafe block
     {
         nRead = VfsRead(nodeVer, 0, ((uint8_t*)(uintptr_t)(((uintptr_t)((&(readBuf[0])))))), 32);
     }
-    do { if (!((nRead >= 10))) { DelSafePanic("Falha leitura de version.txt via VfsRead", "kernel", 209); } } while (0);
-    do { if (!((((((readBuf[0] == 115) && (readBuf[1] == 97)) && (readBuf[6] == 45)) && (readBuf[7] == 48)) && (readBuf[9] == 56)))) { DelSafePanic("Conteudo de version.txt divergente", "kernel", 211); } } while (0);
+    do { if (!((nRead >= 10))) { DelSafePanic("Falha leitura de version.txt via VfsRead", "kernel", 210); } } while (0);
+    do { if (!((((((readBuf[0] == 115) && (readBuf[1] == 97)) && (readBuf[6] == 45)) && (readBuf[7] == 48)) && (readBuf[9] == 56)))) { DelSafePanic("Conteudo de version.txt divergente", "kernel", 212); } } while (0);
 }
 
 static void CoopWorker(uintptr_t arg) {
@@ -390,23 +410,23 @@ static void RunSchedulerSelfTests(void) {
     int32_t p2;
     int32_t guard;
     uintptr_t reaped;
-    do { if (!((SchedGetContextFrameSize() == 176))) { DelSafePanic("Tamanho TaskContextFrame invalido", "kernel", 267); } } while (0);
+    do { if (!((SchedGetContextFrameSize() == 176))) { DelSafePanic("Tamanho TaskContextFrame invalido", "kernel", 268); } } while (0);
     // unsafe block
     {
         lockPtr = ((TSpinLock*)(uintptr_t)(((uintptr_t)((&(TestLock))))));
         SpinLockInit(lockPtr);
-        do { if (!((!SpinLockIsLocked(lockPtr)))) { DelSafePanic("SpinLock deveria iniciar livre", "kernel", 272); } } while (0);
-        do { if (!(SpinLockTryAcquire(lockPtr))) { DelSafePanic("SpinLockTryAcquire inicial falhou", "kernel", 273); } } while (0);
-        do { if (!(SpinLockIsLocked(lockPtr))) { DelSafePanic("SpinLock deveria estar travado", "kernel", 274); } } while (0);
-        do { if (!((!SpinLockTryAcquire(lockPtr)))) { DelSafePanic("SpinLockTryAcquire reentrante deveria falhar", "kernel", 275); } } while (0);
+        do { if (!((!SpinLockIsLocked(lockPtr)))) { DelSafePanic("SpinLock deveria iniciar livre", "kernel", 273); } } while (0);
+        do { if (!(SpinLockTryAcquire(lockPtr))) { DelSafePanic("SpinLockTryAcquire inicial falhou", "kernel", 274); } } while (0);
+        do { if (!(SpinLockIsLocked(lockPtr))) { DelSafePanic("SpinLock deveria estar travado", "kernel", 275); } } while (0);
+        do { if (!((!SpinLockTryAcquire(lockPtr)))) { DelSafePanic("SpinLockTryAcquire reentrante deveria falhar", "kernel", 276); } } while (0);
         SpinLockRelease(lockPtr);
-        do { if (!((!SpinLockIsLocked(lockPtr)))) { DelSafePanic("SpinLockRelease falhou", "kernel", 277); } } while (0);
+        do { if (!((!SpinLockIsLocked(lockPtr)))) { DelSafePanic("SpinLockRelease falhou", "kernel", 278); } } while (0);
         irqFlags = SpinLockAcquireIrqSave(lockPtr);
-        do { if (!(SpinLockIsLocked(lockPtr))) { DelSafePanic("SpinLockAcquireIrqSave falhou", "kernel", 280); } } while (0);
+        do { if (!(SpinLockIsLocked(lockPtr))) { DelSafePanic("SpinLockAcquireIrqSave falhou", "kernel", 281); } } while (0);
         SpinLockReleaseIrqRestore(lockPtr, irqFlags);
         DelSafeAtomicStore_UInt64((void*)((&(AtomicTestCounter))), (uint64_t)(10));
         prevAtom = DelSafeAtomicFetchAdd_UInt64((void*)((&(AtomicTestCounter))), (uint64_t)(5));
-        do { if (!(((prevAtom == 10) && (DelSafeAtomicLoad_UInt64((void*)((&(AtomicTestCounter)))) == 15)))) { DelSafePanic("Falha AtomicFetchAdd/Load UInt64", "kernel", 285); } } while (0);
+        do { if (!(((prevAtom == 10) && (DelSafeAtomicLoad_UInt64((void*)((&(AtomicTestCounter)))) == 15)))) { DelSafePanic("Falha AtomicFetchAdd/Load UInt64", "kernel", 286); } } while (0);
     }
     freeBefore = PmmGetFreeFrames();
     SchedSetPreempt(false);
@@ -417,18 +437,18 @@ static void RunSchedulerSelfTests(void) {
     }
     t1 = TaskSpawn(CoopWorker, 1);
     t2 = TaskSpawn(CoopWorker, 2);
-    do { if (!((((t1 > 0) && (t2 > 0)) && (t1 != t2)))) { DelSafePanic("Falha TaskSpawn cooperativo", "kernel", 299); } } while (0);
+    do { if (!((((t1 > 0) && (t2 > 0)) && (t1 != t2)))) { DelSafePanic("Falha TaskSpawn cooperativo", "kernel", 300); } } while (0);
     guard = 0;
     while ((((SchedGetTaskState(t1) != TASK_FINISHED) || (SchedGetTaskState(t2) != TASK_FINISHED)) && (guard < 64))) {
         TaskYield();
         guard = (guard + 1);
     }
-    do { if (!(((SchedGetTaskState(t1) == TASK_FINISHED) && (SchedGetTaskState(t2) == TASK_FINISHED)))) { DelSafePanic("Tasks cooperativas nao finalizaram", "kernel", 307); } } while (0);
+    do { if (!(((SchedGetTaskState(t1) == TASK_FINISHED) && (SchedGetTaskState(t2) == TASK_FINISHED)))) { DelSafePanic("Tasks cooperativas nao finalizaram", "kernel", 308); } } while (0);
     // unsafe block
     {
-        do { if (!(((DelSafeAtomicLoad_UInt64((void*)((&(CoopCountA)))) == 3) && (DelSafeAtomicLoad_UInt64((void*)((&(CoopCountB)))) == 3)))) { DelSafePanic("Contadores cooperativos invalidos", "kernel", 309); } } while (0);
+        do { if (!(((DelSafeAtomicLoad_UInt64((void*)((&(CoopCountA)))) == 3) && (DelSafeAtomicLoad_UInt64((void*)((&(CoopCountB)))) == 3)))) { DelSafePanic("Contadores cooperativos invalidos", "kernel", 310); } } while (0);
     }
-    do { if (!((SchedGetCoopSwitches() >= 6))) { DelSafePanic("Poucas trocas cooperativas registradas", "kernel", 311); } } while (0);
+    do { if (!((SchedGetCoopSwitches() >= 6))) { DelSafePanic("Poucas trocas cooperativas registradas", "kernel", 312); } } while (0);
     // unsafe block
     {
         DelSafeAtomicStore_UInt64((void*)((&(PreemptCountA))), (uint64_t)(0));
@@ -437,7 +457,7 @@ static void RunSchedulerSelfTests(void) {
     }
     p1 = TaskSpawn(PreemptWorker, 1);
     p2 = TaskSpawn(PreemptWorker, 2);
-    do { if (!((((p1 > 0) && (p2 > 0)) && (p1 != p2)))) { DelSafePanic("Falha TaskSpawn preemptivo", "kernel", 322); } } while (0);
+    do { if (!((((p1 > 0) && (p2 > 0)) && (p1 != p2)))) { DelSafePanic("Falha TaskSpawn preemptivo", "kernel", 323); } } while (0);
     SchedSetPreempt(true);
     guard = 0;
     // unsafe block
@@ -454,16 +474,56 @@ static void RunSchedulerSelfTests(void) {
         guard = (guard + 1);
     }
     SchedSetPreempt(false);
-    do { if (!(((SchedGetTaskState(p1) == TASK_FINISHED) && (SchedGetTaskState(p2) == TASK_FINISHED)))) { DelSafePanic("Tasks preemptivas nao finalizaram", "kernel", 343); } } while (0);
+    do { if (!(((SchedGetTaskState(p1) == TASK_FINISHED) && (SchedGetTaskState(p2) == TASK_FINISHED)))) { DelSafePanic("Tasks preemptivas nao finalizaram", "kernel", 344); } } while (0);
     // unsafe block
     {
-        do { if (!(((DelSafeAtomicLoad_UInt64((void*)((&(PreemptCountA)))) >= 50) && (DelSafeAtomicLoad_UInt64((void*)((&(PreemptCountB)))) >= 50)))) { DelSafePanic("Preempcao nao alternou entre workers", "kernel", 345); } } while (0);
+        do { if (!(((DelSafeAtomicLoad_UInt64((void*)((&(PreemptCountA)))) >= 50) && (DelSafeAtomicLoad_UInt64((void*)((&(PreemptCountB)))) >= 50)))) { DelSafePanic("Preempcao nao alternou entre workers", "kernel", 346); } } while (0);
     }
-    do { if (!((SchedGetPreemptSwitches() >= 4))) { DelSafePanic("Poucas trocas preemptivas no PIT", "kernel", 347); } } while (0);
+    do { if (!((SchedGetPreemptSwitches() >= 4))) { DelSafePanic("Poucas trocas preemptivas no PIT", "kernel", 348); } } while (0);
     reaped = SchedReapFinished();
-    do { if (!((reaped == 4))) { DelSafePanic("SchedReapFinished nao coletou 4 tasks", "kernel", 350); } } while (0);
-    do { if (!((PmmGetFreeFrames() == freeBefore))) { DelSafePanic("Vazamento de pilhas PMM apos SchedReapFinished", "kernel", 351); } } while (0);
-    do { if (!((SchedGetCurrentId() == 0))) { DelSafePanic("Retorno ao fluxo principal (Task 0) inconsistente", "kernel", 352); } } while (0);
+    do { if (!((reaped == 4))) { DelSafePanic("SchedReapFinished nao coletou 4 tasks", "kernel", 351); } } while (0);
+    do { if (!((PmmGetFreeFrames() == freeBefore))) { DelSafePanic("Vazamento de pilhas PMM apos SchedReapFinished", "kernel", 352); } } while (0);
+    do { if (!((SchedGetCurrentId() == 0))) { DelSafePanic("Retorno ao fluxo principal (Task 0) inconsistente", "kernel", 353); } } while (0);
+}
+
+static void RunElf64SelfTests(void) {
+    uint8_t nameBuf[16] = {0};
+    int32_t badTid;
+    int32_t e1;
+    int32_t e2;
+    int32_t guard;
+    uintptr_t freeAfterFirst;
+    VfsFillTestName(((DelSafeSpan_UInt8){ &((nameBuf)[0]), (size_t)16 }), "readme.txt");
+    badTid = Elf64SpawnFromVfs(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((nameBuf)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(10), "kernel", 367));
+    do { if (!((badTid < 0))) { DelSafePanic("readme.txt nao deveria passar no loader ELF64", "kernel", 368); } } while (0);
+    do { if (!((HeapGetUsedBytes() == 0))) { DelSafePanic("Heap vazou ao rejeitar nao-ELF", "kernel", 369); } } while (0);
+    VfsFillTestName(((DelSafeSpan_UInt8){ &((nameBuf)[0]), (size_t)16 }), "hello.elf");
+    SchedSetPreempt(true);
+    e1 = Elf64SpawnFromVfs(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((nameBuf)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(9), "kernel", 375));
+    do { if (!((e1 > 0))) { DelSafePanic("Falha ao carregar hello.elf (1)", "kernel", 376); } } while (0);
+    guard = 0;
+    while (((SchedGetTaskState(e1) != TASK_FINISHED) && (guard < 400))) {
+        HaltCpu();
+        guard = (guard + 1);
+    }
+    do { if (!((SchedGetTaskState(e1) == TASK_FINISHED))) { DelSafePanic("hello.elf (1) nao finalizou", "kernel", 382); } } while (0);
+    do { if (!((SchedGetTaskExitCode(e1) == 77))) { DelSafePanic("hello.elf (1) esperava exit code 77", "kernel", 383); } } while (0);
+    do { if (!((SchedReapFinished() == 1))) { DelSafePanic("SchedReapFinished falhou em hello.elf (1)", "kernel", 384); } } while (0);
+    do { if (!((VmmVirtToPhys(USER_CODE_VADDR) == 0))) { DelSafePanic("USER_CODE_VADDR ainda mapeado apos reap ELF64", "kernel", 385); } } while (0);
+    freeAfterFirst = PmmGetFreeFrames();
+    e2 = Elf64SpawnFromVfs(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((nameBuf)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(9), "kernel", 390));
+    do { if (!((e2 > 0))) { DelSafePanic("Falha ao carregar hello.elf (2)", "kernel", 391); } } while (0);
+    guard = 0;
+    while (((SchedGetTaskState(e2) != TASK_FINISHED) && (guard < 400))) {
+        HaltCpu();
+        guard = (guard + 1);
+    }
+    do { if (!((SchedGetTaskState(e2) == TASK_FINISHED))) { DelSafePanic("hello.elf (2) nao finalizou", "kernel", 397); } } while (0);
+    do { if (!((SchedGetTaskExitCode(e2) == 77))) { DelSafePanic("hello.elf (2) esperava exit code 77", "kernel", 398); } } while (0);
+    do { if (!((SchedReapFinished() == 1))) { DelSafePanic("SchedReapFinished falhou em hello.elf (2)", "kernel", 399); } } while (0);
+    do { if (!((PmmGetFreeFrames() == freeAfterFirst))) { DelSafePanic("Vazamento de frames fisicos no loader ELF64", "kernel", 400); } } while (0);
+    do { if (!((HeapGetUsedBytes() == 0))) { DelSafePanic("Vazamento no Heap apos loader ELF64", "kernel", 401); } } while (0);
+    SchedSetPreempt(false);
 }
 
 static void __delsafe_thunk_ShellTaskMain(void* _env, uintptr_t arg) {

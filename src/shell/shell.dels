@@ -12,6 +12,7 @@ import heap;
 import vmm;
 import vfs;
 import sched;
+import elf64;
 import syscall;
 
 const
@@ -38,6 +39,7 @@ const
     CMD_LS      = 8;
     CMD_CAT     = 9;
     CMD_USER    = 10;
+    CMD_EXEC    = 11;
     CMD_UNKNOWN = -1;
 
 procedure ShellWriteBothStr(s: CStr) is
@@ -180,6 +182,8 @@ begin
         return CMD_CAT;
     else if ShellSpanEqualsCStr(cmdTok, "user") then
         return CMD_USER;
+    else if ShellSpanEqualsCStr(cmdTok, "exec") then
+        return CMD_EXEC;
     end if;
     return CMD_UNKNOWN;
 end ShellMatchCommandId;
@@ -187,16 +191,17 @@ end ShellMatchCommandId;
 procedure ShellCmdHelp is
 begin
     ShellWriteBothLn("Comandos disponiveis no Kernel Safira:");
-    ShellWriteBothLn("  help      - Lista os comandos suportados");
-    ShellWriteBothLn("  mem       - Exibe estatisticas de PMM, Heap e VMM (4 KB)");
-    ShellWriteBothLn("  tasks     - Exibe tarefas ativas e contadores do Scheduler");
-    ShellWriteBothLn("  uptime    - Exibe tempo decorrido e ticks do PIT (100 Hz)");
-    ShellWriteBothLn("  ls        - Lista os arquivos montados no VFS/InitRD");
-    ShellWriteBothLn("  cat <arq> - Exibe o conteudo de um arquivo no VFS");
-    ShellWriteBothLn("  user      - Executa tarefa demo em Ring 3 via int 0x80");
-    ShellWriteBothLn("  clear     - Limpa o console VGA");
-    ShellWriteBothLn("  test      - Executa verificacao ao vivo de PMM + Heap");
-    ShellWriteBothLn("  reboot    - Reinicia a maquina via controlador 8042");
+    ShellWriteBothLn("  help       - Lista os comandos suportados");
+    ShellWriteBothLn("  mem        - Exibe estatisticas de PMM, Heap e VMM (4 KB)");
+    ShellWriteBothLn("  tasks      - Exibe tarefas ativas e contadores do Scheduler");
+    ShellWriteBothLn("  uptime     - Exibe tempo decorrido e ticks do PIT (100 Hz)");
+    ShellWriteBothLn("  ls         - Lista os arquivos montados no VFS/InitRD");
+    ShellWriteBothLn("  cat <arq>  - Exibe o conteudo de um arquivo no VFS");
+    ShellWriteBothLn("  user       - Executa tarefa demo em Ring 3 via int 0x80");
+    ShellWriteBothLn("  exec <arq> - Carrega e executa binario ELF64 do VFS em Ring 3");
+    ShellWriteBothLn("  clear      - Limpa o console VGA");
+    ShellWriteBothLn("  test       - Executa verificacao ao vivo de PMM + Heap");
+    ShellWriteBothLn("  reboot     - Reinicia a maquina via controlador 8042");
 end ShellCmdHelp;
 
 procedure ShellCmdMem is
@@ -428,6 +433,40 @@ begin
     ShellWriteBothLn(").");
 end ShellCmdUser;
 
+procedure ShellCmdExec(argSpan: Span<UInt8>) is
+var
+    tid: Int32;
+    guard: Int32;
+    code: Int32;
+begin
+    if (argSpan.len as Int32) = 0 then
+        ShellWriteBothLn("Uso: exec <arquivo.elf>");
+        return;
+    end if;
+
+    tid := Elf64SpawnFromVfs(argSpan);
+    if tid <= 0 then
+        ShellWriteBothLn("Falha ao carregar ELF64 do VFS.");
+        return;
+    end if;
+
+    guard := 0;
+    while (SchedGetTaskState(tid) <> TASK_FINISHED) and (guard < 400) do
+        TaskYield();
+        HaltCpu();
+        guard := guard + 1;
+    end while;
+
+    code := SchedGetTaskExitCode(tid);
+    SchedReapFinished();
+
+    ShellWriteBothStr("[EXEC] Programa ELF64 #");
+    ShellWriteBothDec(tid as UInt64);
+    ShellWriteBothStr(" finalizado (exit=");
+    ShellWriteBothDec(code as UInt64);
+    ShellWriteBothLn(").");
+end ShellCmdExec;
+
 function ShellExecuteLine(line: Span<UInt8>) return Bool is
 var
     cmdId: Int32;
@@ -453,7 +492,7 @@ begin
     else if cmdId = CMD_CLEAR then
         ConsoleClear();
         ConsoleSetColor(COLOR_LIGHT_CYAN, COLOR_BLUE);
-        ConsoleWriteLn(" KERNEL SAFIRA v0.9 - Shell Interativo (Ring 0 + Ring 3)");
+        ConsoleWriteLn(" KERNEL SAFIRA v1.0 - Shell Interativo (Ring 0 + Ring 3 ELF64)");
         ConsoleSetColor(COLOR_WHITE, COLOR_BLUE);
         return true;
     else if cmdId = CMD_TEST then
@@ -468,6 +507,10 @@ begin
         return true;
     else if cmdId = CMD_USER then
         ShellCmdUser();
+        return true;
+    else if cmdId = CMD_EXEC then
+        argSpan := ShellArgsAfterFirstToken(trimmed);
+        ShellCmdExec(argSpan);
         return true;
     else if cmdId = CMD_REBOOT then
         ShellWriteBothLn("Reiniciando sistema via controlador 8042...");
@@ -556,6 +599,9 @@ begin
 
     testLen := ShellLoadTestSpan(SpanFromArray(testBuf), "user");
     Assert(ShellMatchCommandId(SubSpan(SpanFromArray(testBuf), 0, testLen)) = CMD_USER, "Span match user falhou");
+
+    testLen := ShellLoadTestSpan(SpanFromArray(testBuf), "exec hello.elf");
+    Assert(ShellMatchCommandId(SubSpan(SpanFromArray(testBuf), 0, testLen)) = CMD_EXEC, "Span match exec falhou");
 
     testLen := ShellLoadTestSpan(SpanFromArray(testBuf), "   ");
     Assert(ShellMatchCommandId(SubSpan(SpanFromArray(testBuf), 0, testLen)) = CMD_EMPTY, "Span match vazio falhou");
