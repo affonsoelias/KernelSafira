@@ -1,0 +1,22 @@
+========================================
+   Kernel Safira (x86_64) - Free Pascal 
+========================================
+[INFO] UART COM1 inicializada com sucesso (38400 baud, 8N1).
+[INFO] Console VGA (0xB8000) inicializado em 80x25 (cursor + scroll).
+[INFO] Transicao para Long Mode 64-bit concluida com sucesso.
+[INFO] CPU executando em Ring 0.
+[INFO] GDT 64-bit recarregada (seletores 0x08/0x10).
+[INFO] Multiboot 1 validado e PMM (bitmap 4 KB @align(4096)) inicializado.
+[INFO] Heap do kernel (GetMem/FreeMem) inicializado e auto-testes aprovados.
+[INFO] VMM 4 KB (PML4/PDPT/PD/PT + union/bitfield PTE + #PF CR2) validado.
+[INFO] VFS + InitRD (TarFS USTAR via Multiboot) montado e validado.
+[INFO] IDT carregada (49 vetores) e PIC 8259A remapeado (0x20/0x28).
+[INFO] PIT 8254 ativo a 100 Hz (ticks iniciais confirmados) e PS/2 IRQ 1 habilitado.
+[INFO] Spinlock freestanding (atomics + fences) e TCB/Scheduler inicializados.
+[INFO] Multitarefa cooperativa (Yield int 0x30) e preemptiva (PIT IRQ 0) validadas.
+[RING3] Ola do User Mode via int 0x80 (sys_write)!
+[RING3] Ola do User Mode via int 0x80 (sys_write)!
+[INFO] TSS 64-bit, isolamento Ring 3 (User Mode) e Syscalls (int 0x80) validados.
+[INFO] Fila de teclado IRQ-safe (ring buffer + SpinLock) e Shell (Span<UInt8>) validados.
+[INFO] Inicializacao da Fase 9 finalizada. Shell interativo ativo em tarefa dedicada.
+safira>

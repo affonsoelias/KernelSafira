@@ -1,0 +1,262 @@
+module console;
+
+interface
+
+import ports;
+
+const
+    VGA_WIDTH  = 80;
+    VGA_HEIGHT = 25;
+    VGA_MEMORY = $000B8000;
+
+    COLOR_BLACK         = 0;
+    COLOR_BLUE          = 1;
+    COLOR_GREEN         = 2;
+    COLOR_CYAN          = 3;
+    COLOR_RED           = 4;
+    COLOR_MAGENTA       = 5;
+    COLOR_BROWN         = 6;
+    COLOR_LIGHT_GREY    = 7;
+    COLOR_DARK_GREY     = 8;
+    COLOR_LIGHT_BLUE    = 9;
+    COLOR_LIGHT_GREEN   = 10;
+    COLOR_LIGHT_CYAN    = 11;
+    COLOR_LIGHT_RED     = 12;
+    COLOR_LIGHT_MAGENTA = 13;
+    COLOR_LIGHT_BROWN   = 14;
+    COLOR_WHITE         = 15;
+
+procedure ConsoleInit;
+procedure ConsoleClear;
+procedure ConsoleEnableCursor(cursorStart: UInt8; cursorEnd: UInt8);
+procedure ConsoleDisableCursor;
+procedure ConsoleSetCursor(x: Int32; y: Int32)
+contract
+    require
+        x >= 0;
+        x < VGA_WIDTH;
+        y >= 0;
+        y < VGA_HEIGHT;
+procedure ConsoleSetColor(foreground: UInt8; background: UInt8)
+contract
+    require
+        foreground <= 15;
+        background <= 15;
+procedure ConsoleWriteChar(c: Char);
+procedure ConsoleWriteStr(s: CStr);
+procedure ConsoleWriteLn(s: CStr);
+procedure ConsoleWriteHex(val: UInt64);
+procedure ConsoleWriteDec(val: UInt64);
+
+implementation
+
+const
+    HEX_CHARS: CStr = "0123456789ABCDEF";
+    DEC_CHARS: CStr = "0123456789";
+
+var
+    CursorX: Int32;
+    CursorY: Int32;
+    CurrentColor: UInt8;
+
+function VgaCellPtr(cellIndex: Int32) return ^UInt16 is
+var
+    res: ^UInt16;
+begin
+    unsafe
+        res := PtrFromAddr<UInt16>(VGA_MEMORY + ((cellIndex as USize) * 2));
+    end unsafe;
+    return res;
+end VgaCellPtr;
+
+procedure UpdateHardwareCursor is
+var
+    pos: UInt16;
+begin
+    pos := (CursorY * VGA_WIDTH + CursorX) as UInt16;
+    OutPortB($03D4, $0F);
+    OutPortB($03D5, (pos and $FF) as UInt8);
+    OutPortB($03D4, $0E);
+    OutPortB($03D5, ((pos shr 8) and $FF) as UInt8);
+end UpdateHardwareCursor;
+
+procedure ConsoleEnableCursor(cursorStart: UInt8; cursorEnd: UInt8) is
+begin
+    OutPortB($03D4, $0A);
+    OutPortB($03D5, ((InPortB($03D5) and $C0) or (cursorStart and $1F)) as UInt8);
+    OutPortB($03D4, $0B);
+    OutPortB($03D5, ((InPortB($03D5) and $E0) or (cursorEnd and $1F)) as UInt8);
+end ConsoleEnableCursor;
+
+procedure ConsoleDisableCursor is
+begin
+    OutPortB($03D4, $0A);
+    OutPortB($03D5, $20);
+end ConsoleDisableCursor;
+
+procedure ConsoleSetCursor(x: Int32; y: Int32) is
+begin
+    CursorX := x;
+    CursorY := y;
+    UpdateHardwareCursor();
+end ConsoleSetCursor;
+
+procedure ConsoleSetColor(foreground: UInt8; background: UInt8) is
+begin
+    CurrentColor := ((foreground and $0F) or ((background and $07) shl 4)) as UInt8;
+end ConsoleSetColor;
+
+procedure ConsoleClear is
+var
+    i: Int32;
+    blank: UInt16;
+begin
+    blank := (32 as UInt16) or ((CurrentColor as UInt16) shl 8);
+    unsafe
+        for i := 0 to (VGA_WIDTH * VGA_HEIGHT) - 1 do
+            VolatileWrite<UInt16>(VgaCellPtr(i), blank);
+        end for;
+    end unsafe;
+    CursorX := 0;
+    CursorY := 0;
+    UpdateHardwareCursor();
+end ConsoleClear;
+
+procedure ConsoleInit is
+begin
+    CursorX := 0;
+    CursorY := 0;
+    ConsoleEnableCursor(14, 15);
+    ConsoleSetColor(COLOR_WHITE, COLOR_BLUE);
+    ConsoleClear();
+end ConsoleInit;
+
+procedure Scroll is
+var
+    y: Int32;
+    x: Int32;
+    blank: UInt16;
+    cellVal: UInt16;
+begin
+    if CursorY >= VGA_HEIGHT then
+        unsafe
+            for y := 1 to VGA_HEIGHT - 1 do
+                for x := 0 to VGA_WIDTH - 1 do
+                    cellVal := VolatileRead<UInt16>(VgaCellPtr(y * VGA_WIDTH + x));
+                    VolatileWrite<UInt16>(VgaCellPtr((y - 1) * VGA_WIDTH + x), cellVal);
+                end for;
+            end for;
+            blank := (32 as UInt16) or ((CurrentColor as UInt16) shl 8);
+            for x := 0 to VGA_WIDTH - 1 do
+                VolatileWrite<UInt16>(VgaCellPtr((VGA_HEIGHT - 1) * VGA_WIDTH + x), blank);
+            end for;
+        end unsafe;
+        CursorY := VGA_HEIGHT - 1;
+    end if;
+end Scroll;
+
+procedure ConsoleWriteChar(c: Char) is
+begin
+    if c = '\n' then
+        CursorX := 0;
+        Inc(CursorY);
+    else if c = '\r' then
+        CursorX := 0;
+    else if c = '\t' then
+        CursorX := (CursorX + 4) and (not 3);
+        if CursorX >= VGA_WIDTH then
+            CursorX := 0;
+            Inc(CursorY);
+        end if;
+    else if c = '\b' then
+        if CursorX > 0 then
+            Dec(CursorX);
+            unsafe
+                VolatileWrite<UInt16>(VgaCellPtr(CursorY * VGA_WIDTH + CursorX), (32 as UInt16) or ((CurrentColor as UInt16) shl 8));
+            end unsafe;
+        end if;
+    else
+        unsafe
+            VolatileWrite<UInt16>(VgaCellPtr(CursorY * VGA_WIDTH + CursorX), ((c as UInt8) as UInt16) or ((CurrentColor as UInt16) shl 8));
+        end unsafe;
+        Inc(CursorX);
+        if CursorX >= VGA_WIDTH then
+            CursorX := 0;
+            Inc(CursorY);
+        end if;
+    end if;
+
+    Scroll();
+    UpdateHardwareCursor();
+end ConsoleWriteChar;
+
+procedure ConsoleWriteStr(s: CStr) is
+var
+    i: Int32;
+begin
+    i := 0;
+    while s[i] <> '\0' do
+        ConsoleWriteChar(s[i]);
+        Inc(i);
+    end while;
+end ConsoleWriteStr;
+
+procedure ConsoleWriteLn(s: CStr) is
+begin
+    ConsoleWriteStr(s);
+    ConsoleWriteChar('\n');
+end ConsoleWriteLn;
+
+procedure ConsoleWriteHex(val: UInt64) is
+var
+    buf: array[19] of Char;
+    i: Int32;
+    nibble: UInt8;
+begin
+    buf[0] := '0';
+    buf[1] := 'x';
+    for i := 0 to 15 do
+        nibble := ((val shr ((15 - i) * 4)) and $0F) as UInt8;
+        buf[2 + i] := HEX_CHARS[nibble];
+    end for;
+    buf[18] := '\0';
+    ConsoleWriteStr(@buf[0] as CStr);
+end ConsoleWriteHex;
+
+procedure ConsoleWriteDec(val: UInt64) is
+var
+    buf: array[21] of Char;
+    len: Int32;
+    left: Int32;
+    right: Int32;
+    tmp: Char;
+    n: UInt64;
+begin
+    if val = 0 then
+        ConsoleWriteChar('0');
+        return;
+    end if;
+
+    n := val;
+    len := 0;
+    while n > 0 do
+        buf[len] := DEC_CHARS[n mod 10];
+        n := n div 10;
+        Inc(len);
+    end while;
+    buf[len] := '\0';
+
+    left := 0;
+    right := len - 1;
+    while left < right do
+        tmp := buf[left];
+        buf[left] := buf[right];
+        buf[right] := tmp;
+        Inc(left);
+        Dec(right);
+    end while;
+
+    ConsoleWriteStr(@buf[0] as CStr);
+end ConsoleWriteDec;
+
+end console.

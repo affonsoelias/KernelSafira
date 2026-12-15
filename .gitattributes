@@ -1,0 +1,15 @@
+# GitHub Linguist language detection configuration for Kernel_Safira
+#
+# Note: GitHub Linguist only recognizes languages registered in github-linguist/linguist (languages.yml).
+# Until "DelSafe" is officially registered upstream, *.dels is mapped to Pascal for immediate
+# syntax highlighting and language bar detection on GitHub.
+# When DelSafe is registered in github-linguist/linguist, swap to:
+#   *.dels linguist-language=DelSafe
+
+*.dels linguist-detectable=true
+*.dels linguist-language=Pascal
+
+# Exclude transpiled outputs and build artifacts from repository language statistics
+generated/** linguist-generated=true
+generated_c/** linguist-generated=true
+build/** linguist-generated=true

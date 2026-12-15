@@ -1,0 +1,138 @@
+module gdt;
+
+interface
+
+type
+    GdtEntry = packed record
+        limitLow: UInt16;
+        baseLow: UInt16;
+        baseMid: UInt8;
+        access: UInt8;
+        granularity: UInt8;
+        baseHigh: UInt8;
+    end record;
+
+    GdtPointer = packed record
+        limit: UInt16;
+        base: UInt64;
+    end record;
+
+    Tss64 = packed record
+        reserved0: UInt32;
+        rsp0: UInt64;
+        rsp1: UInt64;
+        rsp2: UInt64;
+        reserved1: UInt64;
+        ist1: UInt64;
+        ist2: UInt64;
+        ist3: UInt64;
+        ist4: UInt64;
+        ist5: UInt64;
+        ist6: UInt64;
+        ist7: UInt64;
+        reserved2: UInt64;
+        reserved3: UInt16;
+        iomapBase: UInt16;
+    end record;
+
+procedure GdtInit;
+procedure GdtSetKernelStack(rsp0: USize);
+function GdtGetKernelStack return USize;
+function GdtVerifyTssLayout return Bool;
+
+implementation
+
+extern asm "gdt_load" procedure GdtLoad(ptrAddr: USize);
+extern asm "tss_load" procedure TssLoad(selector: UInt16);
+
+var
+    @align(16)
+    GdtEntries: array[7] of GdtEntry;
+    GdtPtr: GdtPointer;
+    @align(16)
+    KernelTss: Tss64;
+
+procedure GdtSetGate(index: Int32; base: UInt32; limit: UInt32; access: UInt8; gran: UInt8) is
+begin
+    GdtEntries[index].baseLow := (base and $FFFF) as UInt16;
+    GdtEntries[index].baseMid := ((base shr 16) and $FF) as UInt8;
+    GdtEntries[index].baseHigh := ((base shr 24) and $FF) as UInt8;
+
+    GdtEntries[index].limitLow := (limit and $FFFF) as UInt16;
+    GdtEntries[index].granularity := (((limit shr 16) and $0F) or (gran and $F0)) as UInt8;
+    GdtEntries[index].access := access;
+end GdtSetGate;
+
+procedure GdtSetTssDesc(index: Int32; base: UInt64; limit: UInt32) is
+begin
+    GdtEntries[index].limitLow := (limit and $FFFF) as UInt16;
+    GdtEntries[index].baseLow := (base and $FFFF) as UInt16;
+    GdtEntries[index].baseMid := ((base shr 16) and $FF) as UInt8;
+    GdtEntries[index].access := $89;
+    GdtEntries[index].granularity := ((limit shr 16) and $0F) as UInt8;
+    GdtEntries[index].baseHigh := ((base shr 24) and $FF) as UInt8;
+
+    GdtEntries[index + 1].limitLow := ((base shr 32) and $FFFF) as UInt16;
+    GdtEntries[index + 1].baseLow := ((base shr 48) and $FFFF) as UInt16;
+    GdtEntries[index + 1].baseMid := 0;
+    GdtEntries[index + 1].access := 0;
+    GdtEntries[index + 1].granularity := 0;
+    GdtEntries[index + 1].baseHigh := 0;
+end GdtSetTssDesc;
+
+procedure GdtInit is
+var
+    tssAddr: UInt64;
+begin
+    KernelTss.reserved0 := 0;
+    KernelTss.rsp0 := 0;
+    KernelTss.rsp1 := 0;
+    KernelTss.rsp2 := 0;
+    KernelTss.reserved1 := 0;
+    KernelTss.ist1 := 0;
+    KernelTss.ist2 := 0;
+    KernelTss.ist3 := 0;
+    KernelTss.ist4 := 0;
+    KernelTss.ist5 := 0;
+    KernelTss.ist6 := 0;
+    KernelTss.ist7 := 0;
+    KernelTss.reserved2 := 0;
+    KernelTss.reserved3 := 0;
+    KernelTss.iomapBase := 104;
+
+    // 0 (0x00): Descritor Nulo
+    GdtSetGate(0, 0, 0, 0, 0);
+    // 1 (0x08): Codigo 64-bit Ring 0
+    GdtSetGate(1, 0, $FFFFF, $9A, $20);
+    // 2 (0x10): Dados 64-bit Ring 0
+    GdtSetGate(2, 0, $FFFFF, $92, $00);
+    // 3 (0x18 / 0x1B): Codigo 64-bit Ring 3 (DPL=3 -> $FA, L=1 -> $20)
+    GdtSetGate(3, 0, $FFFFF, $FA, $20);
+    // 4 (0x20 / 0x23): Dados 64-bit Ring 3 (DPL=3 -> $F2)
+    GdtSetGate(4, 0, $FFFFF, $F2, $00);
+    // 5..6 (0x28): Descritor TSS 64-bit (16 bytes)
+    tssAddr := AddrOf(@KernelTss) as UInt64;
+    GdtSetTssDesc(5, tssAddr, 103);
+
+    GdtPtr.limit := 55;
+    GdtPtr.base := AddrOf(@GdtEntries[0]) as UInt64;
+    GdtLoad(AddrOf(@GdtPtr));
+    TssLoad($0028);
+end GdtInit;
+
+procedure GdtSetKernelStack(rsp0: USize) is
+begin
+    KernelTss.rsp0 := rsp0 as UInt64;
+end GdtSetKernelStack;
+
+function GdtGetKernelStack return USize is
+begin
+    return KernelTss.rsp0 as USize;
+end GdtGetKernelStack;
+
+function GdtVerifyTssLayout return Bool is
+begin
+    return (SizeOf(Tss64) = 104) and (OffsetOf(Tss64, rsp0) = 4);
+end GdtVerifyTssLayout;
+
+end gdt.

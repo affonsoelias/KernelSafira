@@ -1,0 +1,444 @@
+module pmm;
+
+interface
+
+import multiboot;
+
+const
+    PAGE_SIZE          = 4096;
+    PMM_MAX_PHYS_BYTES = $08000000;
+    PMM_MAX_FRAMES     = 32768;
+    PMM_BITMAP_WORDS   = 512;
+
+procedure PmmInit(mbMagic: UInt32; mbInfoAddr: USize);
+procedure PmmMarkRangeUsed(startAddr: UInt64; length: UInt64);
+procedure PmmMarkRangeFree(startAddr: UInt64; length: UInt64);
+function PmmAllocFrame return USize;
+function PmmAllocContiguous(pageCount: USize) return USize;
+procedure PmmFreeFrame(physAddr: USize);
+function PmmGetTotalFrames return USize;
+function PmmGetUsedFrames return USize;
+function PmmGetFreeFrames return USize;
+function PmmGetBitmapAddr return USize;
+function PmmGetKernelEnd return USize;
+
+implementation
+
+extern asm "kernel_end_addr" function KernelEndAddr return USize;
+
+var
+    @align(4096)
+    PmmBitmapStorage: array[1024] of UInt64;
+    PmmBitmapBase: USize;
+    PmmTotalFrames: USize;
+    PmmUsedFrames: USize;
+    PmmKernelEnd: USize;
+
+function PmmReadWord(wordIdx: USize) return UInt64 is
+var
+    p: ^UInt64;
+    res: UInt64;
+begin
+    unsafe
+        p := PtrFromAddr<UInt64>(PmmBitmapBase + (wordIdx shl 3));
+        res := p^;
+    end unsafe;
+    return res;
+end PmmReadWord;
+
+procedure PmmWriteWord(wordIdx: USize; val: UInt64) is
+var
+    p: ^UInt64;
+begin
+    unsafe
+        p := PtrFromAddr<UInt64>(PmmBitmapBase + (wordIdx shl 3));
+        p^ := val;
+    end unsafe;
+end PmmWriteWord;
+
+function PmmIsFrameUsed(frameIdx: USize) return Bool is
+var
+    wordIdx: USize;
+    bitIdx: UInt8;
+begin
+    if frameIdx >= PmmTotalFrames then
+        return true;
+    end if;
+    wordIdx := frameIdx shr 6;
+    bitIdx := (frameIdx and 63) as UInt8;
+    return BitTest(PmmReadWord(wordIdx), bitIdx);
+end PmmIsFrameUsed;
+
+procedure PmmSetFrameUsed(frameIdx: USize) is
+var
+    wordIdx: USize;
+    bitIdx: UInt8;
+    wordVal: UInt64;
+begin
+    if frameIdx >= PmmTotalFrames then
+        return;
+    end if;
+    wordIdx := frameIdx shr 6;
+    bitIdx := (frameIdx and 63) as UInt8;
+    wordVal := PmmReadWord(wordIdx);
+    if not BitTest(wordVal, bitIdx) then
+        PmmWriteWord(wordIdx, BitSet(wordVal, bitIdx));
+        PmmUsedFrames := PmmUsedFrames + 1;
+    end if;
+end PmmSetFrameUsed;
+
+procedure PmmSetFrameFree(frameIdx: USize) is
+var
+    wordIdx: USize;
+    bitIdx: UInt8;
+    wordVal: UInt64;
+begin
+    if frameIdx >= PmmTotalFrames then
+        return;
+    end if;
+    wordIdx := frameIdx shr 6;
+    bitIdx := (frameIdx and 63) as UInt8;
+    wordVal := PmmReadWord(wordIdx);
+    if BitTest(wordVal, bitIdx) then
+        PmmWriteWord(wordIdx, BitClear(wordVal, bitIdx));
+        if PmmUsedFrames > 0 then
+            PmmUsedFrames := PmmUsedFrames - 1;
+        end if;
+    end if;
+end PmmSetFrameFree;
+
+procedure PmmZeroFrame(physAddr: USize) is
+var
+    i: USize;
+    p: ^UInt64;
+begin
+    unsafe
+        i := 0;
+        while i < 512 do
+            p := PtrFromAddr<UInt64>(physAddr + (i shl 3));
+            VolatileWrite<UInt64>(p, 0);
+            i := i + 1;
+        end while;
+    end unsafe;
+end PmmZeroFrame;
+
+procedure PmmMarkRangeUsed(startAddr: UInt64; length: UInt64) is
+var
+    endAddr: UInt64;
+    startFrame: USize;
+    endFrame: USize;
+    f: USize;
+begin
+    if (length = 0) or (startAddr >= PMM_MAX_PHYS_BYTES) then
+        return;
+    end if;
+    endAddr := startAddr + length;
+    if (endAddr < startAddr) or (endAddr > PMM_MAX_PHYS_BYTES) then
+        endAddr := PMM_MAX_PHYS_BYTES;
+    end if;
+
+    startFrame := (startAddr shr 12) as USize;
+    endFrame := ((endAddr + 4095) shr 12) as USize;
+    if endFrame > PmmTotalFrames then
+        endFrame := PmmTotalFrames;
+    end if;
+
+    f := startFrame;
+    while f < endFrame do
+        PmmSetFrameUsed(f);
+        f := f + 1;
+    end while;
+end PmmMarkRangeUsed;
+
+procedure PmmMarkRangeFree(startAddr: UInt64; length: UInt64) is
+var
+    alignedStart: UInt64;
+    endAddr: UInt64;
+    startFrame: USize;
+    endFrame: USize;
+    f: USize;
+begin
+    if (length = 0) or (startAddr >= PMM_MAX_PHYS_BYTES) then
+        return;
+    end if;
+    endAddr := startAddr + length;
+    if (endAddr < startAddr) or (endAddr > PMM_MAX_PHYS_BYTES) then
+        endAddr := PMM_MAX_PHYS_BYTES;
+    end if;
+
+    alignedStart := (startAddr + 4095) and $FFFFFFFFFFFFF000;
+    if alignedStart >= endAddr then
+        return;
+    end if;
+
+    startFrame := (alignedStart shr 12) as USize;
+    endFrame := (endAddr shr 12) as USize;
+    if endFrame > PmmTotalFrames then
+        endFrame := PmmTotalFrames;
+    end if;
+
+    f := startFrame;
+    while f < endFrame do
+        PmmSetFrameFree(f);
+        f := f + 1;
+    end while;
+end PmmMarkRangeFree;
+
+procedure PmmInit(mbMagic: UInt32; mbInfoAddr: USize) is
+var
+    w: Int32;
+    info: ^MultibootInfo;
+    maxAddr: UInt64;
+    mmapLen: UInt32;
+    mmapBase: UInt32;
+    offset: UInt32;
+    entry: ^MultibootMmapEntry;
+    eSize: UInt32;
+    eAddr: UInt64;
+    eLen: UInt64;
+    eType: UInt32;
+    endCandidate: UInt64;
+    modsCnt: UInt32;
+    modsBase: UInt32;
+    mIdx: UInt32;
+    modPtr: ^MultibootModule;
+    mStart: UInt32;
+    mEnd: UInt32;
+begin
+    PmmBitmapBase := (AddrOf(@PmmBitmapStorage[0]) + 4095) and ($FFFFFFFFFFFFF000 as USize);
+    for w := 0 to PMM_BITMAP_WORDS - 1 do
+        PmmWriteWord(w as USize, $FFFFFFFFFFFFFFFF);
+    end for;
+
+    PmmKernelEnd := KernelEndAddr();
+    PmmTotalFrames := PMM_MAX_FRAMES;
+    PmmUsedFrames := PMM_MAX_FRAMES;
+
+    if not MbIsValid(mbMagic, mbInfoAddr) then
+        return;
+    end if;
+
+    unsafe
+        info := PtrFromAddr<MultibootInfo>(mbInfoAddr);
+    end unsafe;
+
+    maxAddr := 0;
+
+    if MbHasMmap(info) then
+        unsafe
+            mmapLen := info^.mmapLength;
+            mmapBase := info^.mmapAddr;
+        end unsafe;
+
+        offset := 0;
+        while offset < mmapLen do
+            unsafe
+                entry := PtrFromAddr<MultibootMmapEntry>((mmapBase as USize) + (offset as USize));
+                eSize := entry^.size;
+                eAddr := entry^.addr;
+                eLen := entry^.len;
+                eType := entry^.entryType;
+            end unsafe;
+
+            if eSize < 20 then
+                break;
+            end if;
+
+            if (eType = MB_MEM_AVAILABLE) and (eAddr < PMM_MAX_PHYS_BYTES) then
+                endCandidate := eAddr + eLen;
+                if (endCandidate < eAddr) or (endCandidate > PMM_MAX_PHYS_BYTES) then
+                    endCandidate := PMM_MAX_PHYS_BYTES;
+                end if;
+                if endCandidate > maxAddr then
+                    maxAddr := endCandidate;
+                end if;
+            end if;
+
+            offset := offset + eSize + 4;
+        end while;
+
+        PmmTotalFrames := (maxAddr shr 12) as USize;
+        if PmmTotalFrames > PMM_MAX_FRAMES then
+            PmmTotalFrames := PMM_MAX_FRAMES;
+        end if;
+        PmmUsedFrames := PmmTotalFrames;
+
+        offset := 0;
+        while offset < mmapLen do
+            unsafe
+                entry := PtrFromAddr<MultibootMmapEntry>((mmapBase as USize) + (offset as USize));
+                eSize := entry^.size;
+                eAddr := entry^.addr;
+                eLen := entry^.len;
+                eType := entry^.entryType;
+            end unsafe;
+
+            if eSize < 20 then
+                break;
+            end if;
+
+            if eType = MB_MEM_AVAILABLE then
+                PmmMarkRangeFree(eAddr, eLen);
+            end if;
+
+            offset := offset + eSize + 4;
+        end while;
+
+        // Proteger o proprio buffer do mapa de memoria Multiboot
+        PmmMarkRangeUsed(mmapBase as UInt64, mmapLen as UInt64);
+    else
+        maxAddr := MbTotalRamBytes(info);
+        if maxAddr > PMM_MAX_PHYS_BYTES then
+            maxAddr := PMM_MAX_PHYS_BYTES;
+        end if;
+        PmmTotalFrames := (maxAddr shr 12) as USize;
+        if PmmTotalFrames > PMM_MAX_FRAMES then
+            PmmTotalFrames := PMM_MAX_FRAMES;
+        end if;
+        PmmUsedFrames := PmmTotalFrames;
+
+        if maxAddr > $100000 then
+            PmmMarkRangeFree($100000, maxAddr - $100000);
+        end if;
+    end if;
+
+    // Proteger os primeiros 1 MB + toda a imagem do kernel ate _kernel_end
+    PmmMarkRangeUsed(0, PmmKernelEnd as UInt64);
+    // Proteger a pagina da estrutura MultibootInfo
+    PmmMarkRangeUsed(mbInfoAddr as UInt64, PAGE_SIZE);
+
+    // Proteger tabela de modulos Multiboot e blocos carregados via -initrd
+    if MbHasModules(info) then
+        unsafe
+            modsCnt := MbGetModuleCount(info);
+            modsBase := info^.modsAddr;
+        end unsafe;
+        PmmMarkRangeUsed(modsBase as UInt64, (modsCnt as UInt64) * 16);
+        mIdx := 0;
+        while mIdx < modsCnt do
+            modPtr := MbGetModulePtr(info, mIdx);
+            if modPtr <> nil then
+                unsafe
+                    mStart := modPtr^.modStart;
+                    mEnd := modPtr^.modEnd;
+                end unsafe;
+                if mEnd > mStart then
+                    PmmMarkRangeUsed(mStart as UInt64, (mEnd - mStart) as UInt64);
+                end if;
+            end if;
+            mIdx := mIdx + 1;
+        end while;
+    end if;
+end PmmInit;
+
+function PmmAllocFrame return USize is
+var
+    w: Int32;
+    b: UInt8;
+    wordVal: UInt64;
+    frameIdx: USize;
+    physAddr: USize;
+begin
+    for w := 0 to PMM_BITMAP_WORDS - 1 do
+        wordVal := PmmReadWord(w as USize);
+        if wordVal <> $FFFFFFFFFFFFFFFF then
+            for b := 0 to 63 do
+                if not BitTest(wordVal, b) then
+                    frameIdx := ((w as USize) shl 6) + (b as USize);
+                    if frameIdx >= PmmTotalFrames then
+                        return 0;
+                    end if;
+                    PmmWriteWord(w as USize, BitSet(wordVal, b));
+                    PmmUsedFrames := PmmUsedFrames + 1;
+                    physAddr := frameIdx shl 12;
+                    PmmZeroFrame(physAddr);
+                    return physAddr;
+                end if;
+            end for;
+        end if;
+    end for;
+    return 0;
+end PmmAllocFrame;
+
+function PmmAllocContiguous(pageCount: USize) return USize is
+var
+    f: USize;
+    runStart: USize;
+    runLen: USize;
+    k: USize;
+    physAddr: USize;
+begin
+    if (pageCount = 0) or (pageCount > PmmTotalFrames) then
+        return 0;
+    end if;
+
+    runStart := 0;
+    runLen := 0;
+    f := 0;
+    while f < PmmTotalFrames do
+        if not PmmIsFrameUsed(f) then
+            if runLen = 0 then
+                runStart := f;
+            end if;
+            runLen := runLen + 1;
+            if runLen = pageCount then
+                k := 0;
+                while k < pageCount do
+                    PmmSetFrameUsed(runStart + k);
+                    PmmZeroFrame((runStart + k) shl 12);
+                    k := k + 1;
+                end while;
+                physAddr := runStart shl 12;
+                return physAddr;
+            end if;
+        else
+            runLen := 0;
+        end if;
+        f := f + 1;
+    end while;
+
+    return 0;
+end PmmAllocContiguous;
+
+procedure PmmFreeFrame(physAddr: USize) is
+var
+    frameIdx: USize;
+begin
+    if (physAddr = 0) or ((physAddr and (PAGE_SIZE - 1)) <> 0) then
+        return;
+    end if;
+    frameIdx := physAddr shr 12;
+    if frameIdx < PmmTotalFrames then
+        PmmSetFrameFree(frameIdx);
+    end if;
+end PmmFreeFrame;
+
+function PmmGetTotalFrames return USize is
+begin
+    return PmmTotalFrames;
+end PmmGetTotalFrames;
+
+function PmmGetUsedFrames return USize is
+begin
+    return PmmUsedFrames;
+end PmmGetUsedFrames;
+
+function PmmGetFreeFrames return USize is
+begin
+    if PmmTotalFrames >= PmmUsedFrames then
+        return PmmTotalFrames - PmmUsedFrames;
+    end if;
+    return 0;
+end PmmGetFreeFrames;
+
+function PmmGetBitmapAddr return USize is
+begin
+    return PmmBitmapBase;
+end PmmGetBitmapAddr;
+
+function PmmGetKernelEnd return USize is
+begin
+    return PmmKernelEnd;
+end PmmGetKernelEnd;
+
+end pmm.

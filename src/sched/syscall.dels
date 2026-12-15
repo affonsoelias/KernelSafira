@@ -1,0 +1,160 @@
+module syscall;
+
+interface
+
+import serial;
+import console;
+import vmm;
+import sched;
+
+const
+    SYS_WRITE  = 1;
+    SYS_YIELD  = 2;
+    SYS_EXIT   = 3;
+    SYS_GETPID = 4;
+
+procedure SyscallInit;
+function SyscallDispatch(frameAddr: USize) return USize;
+function SyscallSpawnUserDemo return Int32;
+function SyscallGetTotalCount return UInt64;
+function SyscallGetWriteCount return UInt64;
+function SyscallGetYieldCount return UInt64;
+function SyscallGetExitCount return UInt64;
+function SyscallGetLastExitCode return Int32;
+
+implementation
+
+extern asm "user_demo_addr" function UserDemoAddr return USize;
+extern asm "user_demo_size" function UserDemoSize return USize;
+
+var
+    SyscallTotalCount: UInt64;
+    SyscallWriteCount: UInt64;
+    SyscallYieldCount: UInt64;
+    SyscallExitCount: UInt64;
+    LastUserExitCode: Int32;
+
+procedure SyscallInit is
+begin
+    SyscallTotalCount := 0;
+    SyscallWriteCount := 0;
+    SyscallYieldCount := 0;
+    SyscallExitCount := 0;
+    LastUserExitCode := 0;
+end SyscallInit;
+
+function SyscallHandleWrite(bufAddr: USize; len: USize) return UInt64 is
+var
+    i: USize;
+    p: ^UInt8;
+    b: UInt8;
+begin
+    if (len = 0) or (len > 256) then
+        return $FFFFFFFFFFFFFFFF;
+    end if;
+    if not VmmIsUserRange(bufAddr, len) then
+        return $FFFFFFFFFFFFFFFF;
+    end if;
+
+    unsafe
+        i := 0;
+        while i < len do
+            p := PtrFromAddr<UInt8>(bufAddr + i);
+            b := p^;
+            if b = 10 then
+                ConsoleWriteChar('\n');
+                SerialWriteStr("\r\n");
+            else if b <> 13 then
+                ConsoleWriteChar(b as Char);
+                SerialWriteChar(b as Char);
+            end if;
+            i := i + 1;
+        end while;
+    end unsafe;
+
+    SyscallWriteCount := SyscallWriteCount + 1;
+    return len as UInt64;
+end SyscallHandleWrite;
+
+function SyscallDispatch(frameAddr: USize) return USize is
+var
+    frame: ^TaskContextFrame;
+    sysNum: UInt64;
+    arg0: UInt64;
+    arg1: UInt64;
+    retVal: UInt64;
+begin
+    if frameAddr = 0 then
+        return 0;
+    end if;
+
+    SyscallTotalCount := SyscallTotalCount + 1;
+
+    unsafe
+        frame := PtrFromAddr<TaskContextFrame>(frameAddr);
+        sysNum := frame^.rax;
+        arg0 := frame^.rdi;
+        arg1 := frame^.rsi;
+    end unsafe;
+
+    if sysNum = SYS_WRITE then
+        retVal := SyscallHandleWrite(arg0 as USize, arg1 as USize);
+        unsafe
+            frame^.rax := retVal;
+        end unsafe;
+        return frameAddr;
+    else if sysNum = SYS_YIELD then
+        SyscallYieldCount := SyscallYieldCount + 1;
+        unsafe
+            frame^.rax := 0;
+        end unsafe;
+        return SchedOnYield(frameAddr);
+    else if sysNum = SYS_EXIT then
+        SyscallExitCount := SyscallExitCount + 1;
+        LastUserExitCode := arg0 as Int32;
+        SchedMarkCurrentFinished(LastUserExitCode);
+        return SchedOnYield(frameAddr);
+    else if sysNum = SYS_GETPID then
+        unsafe
+            frame^.rax := SchedGetCurrentId() as UInt64;
+        end unsafe;
+        return frameAddr;
+    end if;
+
+    unsafe
+        frame^.rax := $FFFFFFFFFFFFFFFF;
+    end unsafe;
+    return frameAddr;
+end SyscallDispatch;
+
+function SyscallSpawnUserDemo return Int32 is
+begin
+    return TaskSpawnUser(UserDemoAddr(), UserDemoSize());
+end SyscallSpawnUserDemo;
+
+function SyscallGetTotalCount return UInt64 is
+begin
+    return SyscallTotalCount;
+end SyscallGetTotalCount;
+
+function SyscallGetWriteCount return UInt64 is
+begin
+    return SyscallWriteCount;
+end SyscallGetWriteCount;
+
+function SyscallGetYieldCount return UInt64 is
+begin
+    return SyscallYieldCount;
+end SyscallGetYieldCount;
+
+function SyscallGetExitCount return UInt64 is
+begin
+    return SyscallExitCount;
+end SyscallGetExitCount;
+
+function SyscallGetLastExitCode return Int32 is
+begin
+    return LastUserExitCode;
+end SyscallGetLastExitCode;
+
+end syscall.

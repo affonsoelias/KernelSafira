@@ -1,0 +1,23 @@
+{
+  "name": "kernel_safira",
+  "version": "0.2.0",
+  "entry": "src/kernel.dels",
+  "backend": "pascal",
+  "profile": "freestanding",
+  "paths": {
+    "delsafe": [
+      "src",
+      "src/arch",
+      "src/drivers",
+      "src/mm",
+      "src/fs",
+      "src/sched",
+      "src/shell"
+    ]
+  },
+  "outputs": {
+    "pascal_src_dir": "generated",
+    "c_src_dir": "generated_c",
+    "as_unit": true
+  }
+}

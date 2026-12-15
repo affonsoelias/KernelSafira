@@ -1,0 +1,48 @@
+module pit;
+
+interface
+
+import ports;
+
+const
+    PIT_CHANNEL0 = $0040;
+    PIT_CMD      = $0043;
+    PIT_BASE_HZ  = 1193182;
+
+procedure PitInit(freqHz: UInt32)
+contract
+    require
+        freqHz >= 19;
+        freqHz <= 1193182;
+procedure PitOnTick;
+function PitGetTicks return UInt64;
+
+implementation
+
+var
+    PitTicks: UInt64;
+
+procedure PitInit(freqHz: UInt32) is
+var
+    divisor: UInt32;
+begin
+    PitTicks := 0;
+    divisor := PIT_BASE_HZ div freqHz;
+
+    // Canal 0, LSB/MSB, Modo 3 (Onda Quadrada), Binario
+    OutPortB(PIT_CMD, $36);
+    OutPortB(PIT_CHANNEL0, (divisor and $FF) as UInt8);
+    OutPortB(PIT_CHANNEL0, ((divisor shr 8) and $FF) as UInt8);
+end PitInit;
+
+procedure PitOnTick is
+begin
+    PitTicks := PitTicks + 1;
+end PitOnTick;
+
+function PitGetTicks return UInt64 is
+begin
+    return PitTicks;
+end PitGetTicks;
+
+end pit.

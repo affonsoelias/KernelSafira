@@ -1,0 +1,162 @@
+module multiboot;
+
+interface
+
+const
+    MULTIBOOT_MAGIC  = $2BADB002;
+    MB_FLAG_MEM      = 1;
+    MB_FLAG_MODS     = $08;
+    MB_FLAG_MMAP     = $40;
+    MB_MEM_AVAILABLE = 1;
+
+type
+    MultibootInfo = packed record
+        flags: UInt32;
+        memLower: UInt32;
+        memUpper: UInt32;
+        bootDevice: UInt32;
+        cmdline: UInt32;
+        modsCount: UInt32;
+        modsAddr: UInt32;
+        syms0: UInt32;
+        syms1: UInt32;
+        syms2: UInt32;
+        syms3: UInt32;
+        mmapLength: UInt32;
+        mmapAddr: UInt32;
+    end record;
+
+    MultibootMmapEntry = packed record
+        size: UInt32;
+        addr: UInt64;
+        len: UInt64;
+        entryType: UInt32;
+    end record;
+
+    MultibootModule = packed record
+        modStart: UInt32;
+        modEnd: UInt32;
+        cmdline: UInt32;
+        reserved: UInt32;
+    end record;
+
+function MbIsValid(mbMagic: UInt32; mbInfoAddr: USize) return Bool;
+function MbHasMemoryInfo(info: ^MultibootInfo) return Bool;
+function MbHasMmap(info: ^MultibootInfo) return Bool;
+function MbHasModules(info: ^MultibootInfo) return Bool;
+function MbGetModuleCount(info: ^MultibootInfo) return UInt32;
+function MbGetModulePtr(info: ^MultibootInfo; idx: UInt32) return ^MultibootModule;
+function MbTotalRamBytes(info: ^MultibootInfo) return UInt64;
+function MbVerifyLayout return Bool;
+
+implementation
+
+function MbIsValid(mbMagic: UInt32; mbInfoAddr: USize) return Bool is
+begin
+    return (mbMagic = MULTIBOOT_MAGIC) and (mbInfoAddr <> 0);
+end MbIsValid;
+
+function MbHasMemoryInfo(info: ^MultibootInfo) return Bool is
+var
+    flags: UInt32;
+begin
+    if info = nil then
+        return false;
+    end if;
+    unsafe
+        flags := info^.flags;
+    end unsafe;
+    return (flags and MB_FLAG_MEM) <> 0;
+end MbHasMemoryInfo;
+
+function MbHasMmap(info: ^MultibootInfo) return Bool is
+var
+    flags: UInt32;
+    mmapLen: UInt32;
+    mmapPtr: UInt32;
+begin
+    if info = nil then
+        return false;
+    end if;
+    unsafe
+        flags := info^.flags;
+        mmapLen := info^.mmapLength;
+        mmapPtr := info^.mmapAddr;
+    end unsafe;
+    return ((flags and MB_FLAG_MMAP) <> 0) and (mmapLen > 0) and (mmapPtr <> 0);
+end MbHasMmap;
+
+function MbTotalRamBytes(info: ^MultibootInfo) return UInt64 is
+var
+    memUpperKb: UInt64;
+begin
+    if not MbHasMemoryInfo(info) then
+        return 0;
+    end if;
+    unsafe
+        memUpperKb := info^.memUpper as UInt64;
+    end unsafe;
+    return (1024 + memUpperKb) * 1024;
+end MbTotalRamBytes;
+
+function MbVerifyLayout return Bool is
+begin
+    return (OffsetOf(MultibootInfo, mmapLength) = 44) and
+           (OffsetOf(MultibootInfo, mmapAddr) = 48) and
+           (OffsetOf(MultibootMmapEntry, addr) = 4) and
+           (OffsetOf(MultibootMmapEntry, entryType) = 20) and
+           (SizeOf(MultibootModule) = 16) and
+           (OffsetOf(MultibootModule, modEnd) = 4);
+end MbVerifyLayout;
+
+function MbHasModules(info: ^MultibootInfo) return Bool is
+var
+    flags: UInt32;
+    cnt: UInt32;
+    addr: UInt32;
+begin
+    if info = nil then
+        return false;
+    end if;
+    unsafe
+        flags := info^.flags;
+        cnt := info^.modsCount;
+        addr := info^.modsAddr;
+    end unsafe;
+    return ((flags and MB_FLAG_MODS) <> 0) and (cnt > 0) and (addr <> 0);
+end MbHasModules;
+
+function MbGetModuleCount(info: ^MultibootInfo) return UInt32 is
+var
+    cnt: UInt32;
+begin
+    if not MbHasModules(info) then
+        return 0;
+    end if;
+    unsafe
+        cnt := info^.modsCount;
+    end unsafe;
+    return cnt;
+end MbGetModuleCount;
+
+function MbGetModulePtr(info: ^MultibootInfo; idx: UInt32) return ^MultibootModule is
+var
+    cnt: UInt32;
+    baseAddr: USize;
+    res: ^MultibootModule;
+begin
+    if not MbHasModules(info) then
+        return nil;
+    end if;
+    unsafe
+        cnt := info^.modsCount;
+        if idx >= cnt then
+            return nil;
+        end if;
+        baseAddr := info^.modsAddr as USize;
+        res := PtrFromAddr<MultibootModule>(baseAddr + ((idx as USize) * 16));
+    end unsafe;
+    return res;
+end MbGetModulePtr;
+
+end multiboot.

@@ -1,0 +1,612 @@
+module shell;
+
+interface
+
+import ports;
+import serial;
+import console;
+import pit;
+import keyboard;
+import pmm;
+import heap;
+import vmm;
+import vfs;
+import sched;
+import syscall;
+
+const
+    SHELL_LINE_MAX = 128;
+
+function ShellTrimSpan(raw: Span<UInt8>) return Span<UInt8>;
+function ShellSpanEqualsCStr(sp: Span<UInt8>; literal: CStr) return Bool;
+function ShellMatchCommandId(line: Span<UInt8>) return Int32;
+function ShellExecuteLine(line: Span<UInt8>) return Bool;
+procedure ShellRunSelfTests;
+cdecl procedure ShellTaskMain(arg: USize);
+
+implementation
+
+const
+    CMD_EMPTY   = 0;
+    CMD_HELP    = 1;
+    CMD_MEM     = 2;
+    CMD_TASKS   = 3;
+    CMD_UPTIME  = 4;
+    CMD_CLEAR   = 5;
+    CMD_TEST    = 6;
+    CMD_REBOOT  = 7;
+    CMD_LS      = 8;
+    CMD_CAT     = 9;
+    CMD_USER    = 10;
+    CMD_UNKNOWN = -1;
+
+procedure ShellWriteBothStr(s: CStr) is
+begin
+    ConsoleWriteStr(s);
+    SerialWriteStr(s);
+end ShellWriteBothStr;
+
+procedure ShellWriteBothLn(s: CStr) is
+begin
+    ConsoleWriteLn(s);
+    SerialWriteLn(s);
+end ShellWriteBothLn;
+
+procedure ShellWriteBothChar(c: Char) is
+begin
+    ConsoleWriteChar(c);
+    SerialWriteChar(c);
+end ShellWriteBothChar;
+
+procedure ShellWriteBothNewLine is
+begin
+    ConsoleWriteChar('\n');
+    SerialWriteStr("\r\n");
+end ShellWriteBothNewLine;
+
+procedure ShellWriteBothDec(v: UInt64) is
+begin
+    ConsoleWriteDec(v);
+    SerialWriteDec(v);
+end ShellWriteBothDec;
+
+procedure ShellWriteBothHex(v: UInt64) is
+begin
+    ConsoleWriteHex(v);
+    SerialWriteHex(v);
+end ShellWriteBothHex;
+
+function ShellIsWhitespaceByte(b: UInt8) return Bool is
+begin
+    return (b = 32) or (b = 9) or (b = 13) or (b = 10);
+end ShellIsWhitespaceByte;
+
+function ShellTrimSpan(raw: Span<UInt8>) return Span<UInt8> is
+var
+    startIdx: Int32;
+    endIdx: Int32;
+begin
+    startIdx := 0;
+    endIdx := raw.len as Int32;
+
+    while (startIdx < endIdx) and ShellIsWhitespaceByte(raw[startIdx]) do
+        startIdx := startIdx + 1;
+    end while;
+
+    while (endIdx > startIdx) and ShellIsWhitespaceByte(raw[endIdx - 1]) do
+        endIdx := endIdx - 1;
+    end while;
+
+    return SubSpan(raw, startIdx, endIdx - startIdx);
+end ShellTrimSpan;
+
+function ShellSpanEqualsCStr(sp: Span<UInt8>; literal: CStr) return Bool is
+var
+    i: Int32;
+    litLen: Int32;
+begin
+    litLen := 0;
+    while literal[litLen] <> '\0' do
+        litLen := litLen + 1;
+    end while;
+
+    if (sp.len as Int32) <> litLen then
+        return false;
+    end if;
+
+    for i := 0 to litLen - 1 do
+        if sp[i] <> (literal[i] as UInt8) then
+            return false;
+        end if;
+    end for;
+
+    return true;
+end ShellSpanEqualsCStr;
+
+function ShellFirstToken(trimmed: Span<UInt8>) return Span<UInt8> is
+var
+    i: Int32;
+    len: Int32;
+begin
+    len := trimmed.len as Int32;
+    i := 0;
+    while (i < len) and (not ShellIsWhitespaceByte(trimmed[i])) do
+        i := i + 1;
+    end while;
+    return SubSpan(trimmed, 0, i);
+end ShellFirstToken;
+
+function ShellArgsAfterFirstToken(trimmed: Span<UInt8>) return Span<UInt8> is
+var
+    i: Int32;
+    len: Int32;
+begin
+    len := trimmed.len as Int32;
+    i := 0;
+    while (i < len) and (not ShellIsWhitespaceByte(trimmed[i])) do
+        i := i + 1;
+    end while;
+    return ShellTrimSpan(SubSpan(trimmed, i, len - i));
+end ShellArgsAfterFirstToken;
+
+function ShellMatchCommandId(line: Span<UInt8>) return Int32 is
+var
+    trimmed: Span<UInt8>;
+    cmdTok: Span<UInt8>;
+begin
+    trimmed := ShellTrimSpan(line);
+    if (trimmed.len as Int32) = 0 then
+        return CMD_EMPTY;
+    end if;
+
+    cmdTok := ShellFirstToken(trimmed);
+    if ShellSpanEqualsCStr(cmdTok, "help") then
+        return CMD_HELP;
+    else if ShellSpanEqualsCStr(cmdTok, "mem") then
+        return CMD_MEM;
+    else if ShellSpanEqualsCStr(cmdTok, "tasks") then
+        return CMD_TASKS;
+    else if ShellSpanEqualsCStr(cmdTok, "uptime") then
+        return CMD_UPTIME;
+    else if ShellSpanEqualsCStr(cmdTok, "clear") then
+        return CMD_CLEAR;
+    else if ShellSpanEqualsCStr(cmdTok, "test") then
+        return CMD_TEST;
+    else if ShellSpanEqualsCStr(cmdTok, "reboot") then
+        return CMD_REBOOT;
+    else if ShellSpanEqualsCStr(cmdTok, "ls") then
+        return CMD_LS;
+    else if ShellSpanEqualsCStr(cmdTok, "cat") then
+        return CMD_CAT;
+    else if ShellSpanEqualsCStr(cmdTok, "user") then
+        return CMD_USER;
+    end if;
+    return CMD_UNKNOWN;
+end ShellMatchCommandId;
+
+procedure ShellCmdHelp is
+begin
+    ShellWriteBothLn("Comandos disponiveis no Kernel Safira:");
+    ShellWriteBothLn("  help      - Lista os comandos suportados");
+    ShellWriteBothLn("  mem       - Exibe estatisticas de PMM, Heap e VMM (4 KB)");
+    ShellWriteBothLn("  tasks     - Exibe tarefas ativas e contadores do Scheduler");
+    ShellWriteBothLn("  uptime    - Exibe tempo decorrido e ticks do PIT (100 Hz)");
+    ShellWriteBothLn("  ls        - Lista os arquivos montados no VFS/InitRD");
+    ShellWriteBothLn("  cat <arq> - Exibe o conteudo de um arquivo no VFS");
+    ShellWriteBothLn("  user      - Executa tarefa demo em Ring 3 via int 0x80");
+    ShellWriteBothLn("  clear     - Limpa o console VGA");
+    ShellWriteBothLn("  test      - Executa verificacao ao vivo de PMM + Heap");
+    ShellWriteBothLn("  reboot    - Reinicia a maquina via controlador 8042");
+end ShellCmdHelp;
+
+procedure ShellCmdMem is
+var
+    freeF: USize;
+    usedF: USize;
+    totalF: USize;
+begin
+    freeF := PmmGetFreeFrames();
+    usedF := PmmGetUsedFrames();
+    totalF := PmmGetTotalFrames();
+
+    ShellWriteBothStr("PMM (4 KB): livres=");
+    ShellWriteBothDec(freeF as UInt64);
+    ShellWriteBothStr(" | usados=");
+    ShellWriteBothDec(usedF as UInt64);
+    ShellWriteBothStr(" | total=");
+    ShellWriteBothDec(totalF as UInt64);
+    ShellWriteBothStr(" (");
+    ShellWriteBothDec((freeF as UInt64) * 4);
+    ShellWriteBothLn(" KB livres)");
+
+    ShellWriteBothStr("Heap      : usados=");
+    ShellWriteBothDec(HeapGetUsedBytes() as UInt64);
+    ShellWriteBothStr(" B | livres=");
+    ShellWriteBothDec(HeapGetFreeBytes() as UInt64);
+    ShellWriteBothStr(" B | blocos=");
+    ShellWriteBothDec(HeapGetBlockCount() as UInt64);
+    ShellWriteBothStr(" | base=");
+    ShellWriteBothHex(HeapGetBaseAddr() as UInt64);
+    ShellWriteBothNewLine();
+
+    ShellWriteBothStr("VMM (4 KB): cr3=");
+    ShellWriteBothHex(VmmGetCr3() as UInt64);
+    ShellWriteBothStr(" | paginas_mapeadas=");
+    ShellWriteBothDec(VmmGetMappedPages() as UInt64);
+    ShellWriteBothNewLine();
+end ShellCmdMem;
+
+procedure ShellCmdTasks is
+var
+    i: Int32;
+    st: UInt32;
+begin
+    ShellWriteBothStr("Scheduler : atual=");
+    ShellWriteBothDec(SchedGetCurrentId() as UInt64);
+    ShellWriteBothStr(" | ativas=");
+    ShellWriteBothDec(SchedGetActiveTaskCount() as UInt64);
+    ShellWriteBothStr(" | coop=");
+    ShellWriteBothDec(SchedGetCoopSwitches());
+    ShellWriteBothStr(" | preempt=");
+    ShellWriteBothDec(SchedGetPreemptSwitches());
+    ShellWriteBothNewLine();
+
+    for i := 0 to MAX_TASKS - 1 do
+        st := SchedGetTaskState(i);
+        if st <> TASK_UNUSED then
+            ShellWriteBothStr("  TCB #");
+            ShellWriteBothDec(i as UInt64);
+            ShellWriteBothStr(" : estado=");
+            if st = TASK_RUNNING then
+                ShellWriteBothStr("RUNNING ");
+            else if st = TASK_READY then
+                ShellWriteBothStr("READY   ");
+            else if st = TASK_FINISHED then
+                ShellWriteBothStr("FINISHED");
+            else
+                ShellWriteBothStr("OTHER   ");
+            end if;
+            ShellWriteBothStr(" | ticks=");
+            ShellWriteBothDec(SchedGetTaskTicks(i));
+            ShellWriteBothNewLine();
+        end if;
+    end for;
+end ShellCmdTasks;
+
+procedure ShellCmdUptime is
+var
+    ticks: UInt64;
+    secs: UInt64;
+    cs: UInt64;
+begin
+    ticks := PitGetTicks();
+    secs := ticks div 100;
+    cs := ticks mod 100;
+    ShellWriteBothStr("Uptime: ");
+    ShellWriteBothDec(secs);
+    ShellWriteBothStr(".");
+    if cs < 10 then
+        ShellWriteBothStr("0");
+    end if;
+    ShellWriteBothDec(cs);
+    ShellWriteBothStr(" s (");
+    ShellWriteBothDec(ticks);
+    ShellWriteBothLn(" ticks @ 100 Hz)");
+end ShellCmdUptime;
+
+procedure ShellCmdTest is
+var
+    f: USize;
+    p: ^UInt64;
+    blk: Pointer;
+    q: ^UInt64;
+begin
+    f := PmmAllocFrame();
+    Assert(f <> 0, "Falha PMM em comando test");
+    unsafe
+        p := PtrFromAddr<UInt64>(f);
+        VolatileWrite<UInt64>(p, $0053414649524121);
+        Assert(VolatileRead<UInt64>(p) = $0053414649524121, "Falha R/W PMM em test");
+    end unsafe;
+    PmmFreeFrame(f);
+
+    blk := GetMem(128);
+    Assert(blk <> nil, "Falha Heap em comando test");
+    unsafe
+        q := PtrFromAddr<UInt64>(blk as USize);
+        VolatileWrite<UInt64>(q, $123456789ABCDEF0);
+        Assert(VolatileRead<UInt64>(q) = $123456789ABCDEF0, "Falha R/W Heap em test");
+    end unsafe;
+    FreeMem(blk);
+
+    ShellWriteBothLn("[OK] PMM (1 frame 4 KB) + Heap (128 B) validados ao vivo.");
+end ShellCmdTest;
+
+procedure ShellCmdLs is
+var
+    cnt: Int32;
+    i: Int32;
+    j: Int32;
+    nameBuf: array[64] of UInt8 := Default(array[64] of UInt8);
+    nLen: Int32;
+begin
+    cnt := VfsGetNodeCount();
+    ShellWriteBothStr("VFS InitRD (");
+    ShellWriteBothDec(cnt as UInt64);
+    ShellWriteBothLn(" arquivos):");
+
+    for i := 0 to cnt - 1 do
+        nLen := VfsGetNodeName(i, SpanFromArray(nameBuf));
+        ShellWriteBothStr("  ");
+        for j := 0 to nLen - 1 do
+            ShellWriteBothChar(nameBuf[j] as Char);
+        end for;
+        ShellWriteBothStr("  (");
+        ShellWriteBothDec(VfsGetNodeSize(i) as UInt64);
+        ShellWriteBothLn(" bytes)");
+    end for;
+end ShellCmdLs;
+
+procedure ShellCmdCat(argSpan: Span<UInt8>) is
+var
+    nodeIdx: Int32;
+    offset: USize;
+    chunk: array[64] of UInt8 := Default(array[64] of UInt8);
+    got: USize;
+    i: USize;
+    b: UInt8;
+    lastWasNewline: Bool;
+begin
+    if (argSpan.len as Int32) = 0 then
+        ShellWriteBothLn("Uso: cat <arquivo>");
+        return;
+    end if;
+
+    nodeIdx := VfsFindBySpan(argSpan);
+    if nodeIdx < 0 then
+        ShellWriteBothLn("Arquivo nao encontrado no VFS.");
+        return;
+    end if;
+
+    offset := 0;
+    lastWasNewline := false;
+    while true do
+        unsafe
+            got := VfsRead(nodeIdx, offset, PtrFromAddr<UInt8>(AddrOf(@chunk[0])), 64);
+        end unsafe;
+        if got = 0 then
+            break;
+        end if;
+        i := 0;
+        while i < got do
+            b := chunk[i];
+            if b = 10 then
+                ShellWriteBothNewLine();
+                lastWasNewline := true;
+            else if b <> 13 then
+                ShellWriteBothChar(b as Char);
+                lastWasNewline := false;
+            end if;
+            i := i + 1;
+        end while;
+        offset := offset + got;
+    end while;
+
+    if not lastWasNewline then
+        ShellWriteBothNewLine();
+    end if;
+end ShellCmdCat;
+
+procedure ShellCmdUser is
+var
+    tid: Int32;
+    guard: Int32;
+    code: Int32;
+begin
+    tid := SyscallSpawnUserDemo();
+    if tid <= 0 then
+        ShellWriteBothLn("Falha ao criar tarefa Ring 3.");
+        return;
+    end if;
+
+    guard := 0;
+    while (SchedGetTaskState(tid) <> TASK_FINISHED) and (guard < 400) do
+        TaskYield();
+        HaltCpu();
+        guard := guard + 1;
+    end while;
+
+    code := SchedGetTaskExitCode(tid);
+    SchedReapFinished();
+
+    ShellWriteBothStr("[USER] Tarefa Ring 3 #");
+    ShellWriteBothDec(tid as UInt64);
+    ShellWriteBothStr(" finalizada (exit=");
+    ShellWriteBothDec(code as UInt64);
+    ShellWriteBothStr(", syscalls=");
+    ShellWriteBothDec(SyscallGetTotalCount());
+    ShellWriteBothLn(").");
+end ShellCmdUser;
+
+function ShellExecuteLine(line: Span<UInt8>) return Bool is
+var
+    cmdId: Int32;
+    trimmed: Span<UInt8>;
+    argSpan: Span<UInt8>;
+begin
+    trimmed := ShellTrimSpan(line);
+    cmdId := ShellMatchCommandId(trimmed);
+    if cmdId = CMD_EMPTY then
+        return true;
+    else if cmdId = CMD_HELP then
+        ShellCmdHelp();
+        return true;
+    else if cmdId = CMD_MEM then
+        ShellCmdMem();
+        return true;
+    else if cmdId = CMD_TASKS then
+        ShellCmdTasks();
+        return true;
+    else if cmdId = CMD_UPTIME then
+        ShellCmdUptime();
+        return true;
+    else if cmdId = CMD_CLEAR then
+        ConsoleClear();
+        ConsoleSetColor(COLOR_LIGHT_CYAN, COLOR_BLUE);
+        ConsoleWriteLn(" KERNEL SAFIRA v0.9 - Shell Interativo (Ring 0 + Ring 3)");
+        ConsoleSetColor(COLOR_WHITE, COLOR_BLUE);
+        return true;
+    else if cmdId = CMD_TEST then
+        ShellCmdTest();
+        return true;
+    else if cmdId = CMD_LS then
+        ShellCmdLs();
+        return true;
+    else if cmdId = CMD_CAT then
+        argSpan := ShellArgsAfterFirstToken(trimmed);
+        ShellCmdCat(argSpan);
+        return true;
+    else if cmdId = CMD_USER then
+        ShellCmdUser();
+        return true;
+    else if cmdId = CMD_REBOOT then
+        ShellWriteBothLn("Reiniciando sistema via controlador 8042...");
+        OutPortB($64, $FE);
+        HaltForever();
+    end if;
+
+    ShellWriteBothLn("Comando desconhecido. Digite 'help'.");
+    return false;
+end ShellExecuteLine;
+
+function ShellLoadTestSpan(sp: Span<UInt8>; s: CStr) return Int32 is
+var
+    i: Int32;
+begin
+    i := 0;
+    while (s[i] <> '\0') and (i < (sp.len as Int32)) do
+        sp[i] := s[i] as UInt8;
+        i := i + 1;
+    end while;
+    return i;
+end ShellLoadTestSpan;
+
+procedure ShellRunSelfTests is
+var
+    ch: Char;
+    i: Int32;
+    testBuf: array[32] of UInt8 := Default(array[32] of UInt8);
+    testLen: Int32;
+    sp: Span<UInt8>;
+begin
+    ch := '\0';
+    testLen := 0;
+
+    // Drenar qualquer caractere residual
+    while KeyboardTryReadChar(@ch) do
+    end while;
+    Assert(not KeyboardHasChar(), "Buffer de teclado deveria iniciar vazio");
+
+    // 1) Teste FIFO simples do ring buffer IRQ-safe
+    Assert(KeyboardPushChar('A'), "Falha push A");
+    Assert(KeyboardPushChar('B'), "Falha push B");
+    Assert(KeyboardPushChar('C'), "Falha push C");
+    Assert(KeyboardHasChar(), "Buffer deveria ter caracteres");
+
+    Assert(KeyboardTryReadChar(@ch) and (ch = 'A'), "FIFO teclado esperava A");
+    Assert(KeyboardTryReadChar(@ch) and (ch = 'B'), "FIFO teclado esperava B");
+    Assert(KeyboardTryReadChar(@ch) and (ch = 'C'), "FIFO teclado esperava C");
+    Assert(not KeyboardHasChar(), "Buffer deveria esvaziar apos 3 reads");
+
+    // 2) Teste de wrap-around circular (> 128 ciclos)
+    for i := 0 to 149 do
+        Assert(KeyboardPushChar('X'), "Falha push wrap-around");
+        Assert(KeyboardTryReadChar(@ch) and (ch = 'X'), "Falha pop wrap-around");
+    end for;
+    Assert(not KeyboardHasChar(), "Buffer deveria estar vazio apos wrap-around");
+
+    // 3) Testes zero-copy de parsing com Span<UInt8> e SubSpan
+    testLen := ShellLoadTestSpan(SpanFromArray(testBuf), "  help  ");
+    sp := SubSpan(SpanFromArray(testBuf), 0, testLen);
+    Assert(ShellMatchCommandId(sp) = CMD_HELP, "Span match help falhou");
+
+    testLen := ShellLoadTestSpan(SpanFromArray(testBuf), "mem");
+    Assert(ShellMatchCommandId(SubSpan(SpanFromArray(testBuf), 0, testLen)) = CMD_MEM, "Span match mem falhou");
+
+    testLen := ShellLoadTestSpan(SpanFromArray(testBuf), "\ttasks\r");
+    Assert(ShellMatchCommandId(SubSpan(SpanFromArray(testBuf), 0, testLen)) = CMD_TASKS, "Span match tasks falhou");
+
+    testLen := ShellLoadTestSpan(SpanFromArray(testBuf), "uptime");
+    Assert(ShellMatchCommandId(SubSpan(SpanFromArray(testBuf), 0, testLen)) = CMD_UPTIME, "Span match uptime falhou");
+
+    testLen := ShellLoadTestSpan(SpanFromArray(testBuf), "clear");
+    Assert(ShellMatchCommandId(SubSpan(SpanFromArray(testBuf), 0, testLen)) = CMD_CLEAR, "Span match clear falhou");
+
+    testLen := ShellLoadTestSpan(SpanFromArray(testBuf), "test");
+    Assert(ShellMatchCommandId(SubSpan(SpanFromArray(testBuf), 0, testLen)) = CMD_TEST, "Span match test falhou");
+
+    testLen := ShellLoadTestSpan(SpanFromArray(testBuf), "reboot");
+    Assert(ShellMatchCommandId(SubSpan(SpanFromArray(testBuf), 0, testLen)) = CMD_REBOOT, "Span match reboot falhou");
+
+    testLen := ShellLoadTestSpan(SpanFromArray(testBuf), "ls");
+    Assert(ShellMatchCommandId(SubSpan(SpanFromArray(testBuf), 0, testLen)) = CMD_LS, "Span match ls falhou");
+
+    testLen := ShellLoadTestSpan(SpanFromArray(testBuf), "cat readme.txt");
+    Assert(ShellMatchCommandId(SubSpan(SpanFromArray(testBuf), 0, testLen)) = CMD_CAT, "Span match cat falhou");
+
+    testLen := ShellLoadTestSpan(SpanFromArray(testBuf), "user");
+    Assert(ShellMatchCommandId(SubSpan(SpanFromArray(testBuf), 0, testLen)) = CMD_USER, "Span match user falhou");
+
+    testLen := ShellLoadTestSpan(SpanFromArray(testBuf), "   ");
+    Assert(ShellMatchCommandId(SubSpan(SpanFromArray(testBuf), 0, testLen)) = CMD_EMPTY, "Span match vazio falhou");
+
+    testLen := ShellLoadTestSpan(SpanFromArray(testBuf), "invalido");
+    Assert(ShellMatchCommandId(SubSpan(SpanFromArray(testBuf), 0, testLen)) = CMD_UNKNOWN, "Span match desconhecido falhou");
+end ShellRunSelfTests;
+
+cdecl procedure ShellTaskMain(arg: USize) is
+var
+    lineBuf: array[128] of UInt8 := Default(array[128] of UInt8);
+    lineLen: Int32;
+    ch: Char;
+    hasInput: Bool;
+    lineSpan: Span<UInt8>;
+begin
+    lineLen := 0;
+    ch := '\0';
+
+    ShellWriteBothStr("safira> ");
+
+    while true do
+        hasInput := KeyboardTryReadChar(@ch);
+        if not hasInput then
+            hasInput := SerialTryReadChar(@ch);
+        end if;
+
+        if hasInput then
+            if (ch = '\n') or (ch = '\r') then
+                ShellWriteBothNewLine();
+                lineSpan := SubSpan(SpanFromArray(lineBuf), 0, lineLen);
+                ShellExecuteLine(lineSpan);
+                lineLen := 0;
+                ShellWriteBothStr("safira> ");
+            else if (ch = '\b') or ((ch as UInt8) = 127) then
+                if lineLen > 0 then
+                    lineLen := lineLen - 1;
+                    ShellWriteBothStr("\b \b");
+                end if;
+            else if ((ch as UInt8) >= 32) and ((ch as UInt8) < 127) then
+                if lineLen < (SHELL_LINE_MAX - 1) then
+                    lineBuf[lineLen] := ch as UInt8;
+                    lineLen := lineLen + 1;
+                    ShellWriteBothChar(ch);
+                end if;
+            end if;
+        else
+            TaskYield();
+            HaltCpu();
+        end if;
+    end while;
+end ShellTaskMain;
+
+end shell.

@@ -1,0 +1,118 @@
+module spinlock;
+
+interface
+
+type
+    SpinLock = record
+        locked: UInt32;
+    end record;
+
+procedure SpinLockInit(lock: ^SpinLock);
+function SpinLockTryAcquire(lock: ^SpinLock) return Bool;
+procedure SpinLockAcquire(lock: ^SpinLock);
+procedure SpinLockRelease(lock: ^SpinLock);
+function SpinLockAcquireIrqSave(lock: ^SpinLock) return USize;
+procedure SpinLockReleaseIrqRestore(lock: ^SpinLock; savedFlags: USize);
+function SpinLockIsLocked(lock: ^SpinLock) return Bool;
+
+implementation
+
+extern asm "irq_save_disable" function IrqSaveDisable return USize;
+extern asm "irq_restore" procedure IrqRestore(flags: USize);
+
+procedure SpinLockInit(lock: ^SpinLock) is
+var
+    p: ^UInt32;
+begin
+    if lock = nil then
+        return;
+    end if;
+    unsafe
+        p := PtrFromAddr<UInt32>(lock as USize);
+        AtomicStore<UInt32>(p, 0);
+    end unsafe;
+    MemoryFence();
+end SpinLockInit;
+
+function SpinLockTryAcquire(lock: ^SpinLock) return Bool is
+var
+    p: ^UInt32;
+    ok: Bool;
+begin
+    if lock = nil then
+        return false;
+    end if;
+    unsafe
+        p := PtrFromAddr<UInt32>(lock as USize);
+        ok := AtomicCompareExchange<UInt32>(p, 0, 1);
+    end unsafe;
+    if ok then
+        MemoryFence();
+    end if;
+    return ok;
+end SpinLockTryAcquire;
+
+procedure SpinLockAcquire(lock: ^SpinLock) is
+var
+    p: ^UInt32;
+begin
+    if lock = nil then
+        return;
+    end if;
+    unsafe
+        p := PtrFromAddr<UInt32>(lock as USize);
+        while not AtomicCompareExchange<UInt32>(p, 0, 1) do
+            while AtomicLoad<UInt32>(p) <> 0 do
+                CpuRelax();
+            end while;
+        end while;
+    end unsafe;
+    MemoryFence();
+end SpinLockAcquire;
+
+procedure SpinLockRelease(lock: ^SpinLock) is
+var
+    p: ^UInt32;
+begin
+    if lock = nil then
+        return;
+    end if;
+    MemoryFence();
+    unsafe
+        p := PtrFromAddr<UInt32>(lock as USize);
+        AtomicStore<UInt32>(p, 0);
+    end unsafe;
+    CompilerFence();
+end SpinLockRelease;
+
+function SpinLockAcquireIrqSave(lock: ^SpinLock) return USize is
+var
+    flags: USize;
+begin
+    flags := IrqSaveDisable();
+    SpinLockAcquire(lock);
+    return flags;
+end SpinLockAcquireIrqSave;
+
+procedure SpinLockReleaseIrqRestore(lock: ^SpinLock; savedFlags: USize) is
+begin
+    SpinLockRelease(lock);
+    IrqRestore(savedFlags);
+end SpinLockReleaseIrqRestore;
+
+function SpinLockIsLocked(lock: ^SpinLock) return Bool is
+var
+    p: ^UInt32;
+    val: UInt32;
+begin
+    if lock = nil then
+        return false;
+    end if;
+    unsafe
+        p := PtrFromAddr<UInt32>(lock as USize);
+        val := AtomicLoad<UInt32>(p);
+    end unsafe;
+    return val <> 0;
+end SpinLockIsLocked;
+
+end spinlock.

@@ -1,0 +1,262 @@
+module tarfs;
+
+interface
+
+import multiboot;
+import vfs;
+
+const
+    TARFS_MAX_FILES = 32;
+
+type
+    TarHeader = packed record
+        name: array[100] of UInt8;
+        mode: array[8] of UInt8;
+        uid: array[8] of UInt8;
+        gid: array[8] of UInt8;
+        size: array[12] of UInt8;
+        mtime: array[12] of UInt8;
+        chksum: array[8] of UInt8;
+        typeflag: UInt8;
+        linkname: array[100] of UInt8;
+        magic: array[6] of UInt8;
+        version: array[2] of UInt8;
+        uname: array[32] of UInt8;
+        gname: array[32] of UInt8;
+        devmajor: array[8] of UInt8;
+        devminor: array[8] of UInt8;
+        prefix: array[155] of UInt8;
+        pad: array[12] of UInt8;
+    end record;
+
+    TarEntry = packed record
+        dataAddr: USize;
+        size: USize;
+    end record;
+
+function TarFsVerifyLayout return Bool;
+function TarFsMountFromMultiboot(mbMagic: UInt32; mbInfoAddr: USize) return Int32;
+
+implementation
+
+var
+    TarEntries: array[32] of TarEntry;
+    TarEntryCount: Int32;
+
+function TarFsVerifyLayout return Bool is
+begin
+    return (SizeOf(TarHeader) = 512) and
+           (OffsetOf(TarHeader, size) = 124) and
+           (OffsetOf(TarHeader, typeflag) = 156) and
+           (OffsetOf(TarHeader, magic) = 257);
+end TarFsVerifyLayout;
+
+function TarParseOctal(hdr: ^TarHeader) return USize is
+var
+    i: Int32;
+    b: UInt8;
+    val: USize;
+begin
+    val := 0;
+    for i := 0 to 10 do
+        unsafe
+            b := hdr^.size[i];
+        end unsafe;
+        if b = 0 then
+            break;
+        end if;
+        if (b >= 48) and (b <= 55) then
+            val := (val shl 3) + ((b - 48) as USize);
+        end if;
+    end for;
+    return val;
+end TarParseOctal;
+
+function TarIsUstarMagic(hdr: ^TarHeader) return Bool is
+var
+    m0: UInt8;
+    m1: UInt8;
+    m2: UInt8;
+    m3: UInt8;
+    m4: UInt8;
+begin
+    unsafe
+        m0 := hdr^.magic[0];
+        m1 := hdr^.magic[1];
+        m2 := hdr^.magic[2];
+        m3 := hdr^.magic[3];
+        m4 := hdr^.magic[4];
+    end unsafe;
+    return (m0 = 117) and (m1 = 115) and (m2 = 116) and (m3 = 97) and (m4 = 114);
+end TarIsUstarMagic;
+
+cdecl function TarFsReadCallback(backendId: Int32; offset: USize; dst: ^UInt8; maxLen: USize) return USize is
+var
+    fileSize: USize;
+    srcBase: USize;
+    avail: USize;
+    toCopy: USize;
+    i: USize;
+    srcPtr: ^UInt8;
+    dstPtr: ^UInt8;
+begin
+    if (backendId < 0) or (backendId >= TarEntryCount) or (dst = nil) or (maxLen = 0) then
+        return 0;
+    end if;
+
+    fileSize := TarEntries[backendId].size;
+    srcBase := TarEntries[backendId].dataAddr;
+    if (srcBase = 0) or (offset >= fileSize) then
+        return 0;
+    end if;
+
+    avail := fileSize - offset;
+    if avail > maxLen then
+        toCopy := maxLen;
+    else
+        toCopy := avail;
+    end if;
+
+    unsafe
+        i := 0;
+        while i < toCopy do
+            srcPtr := PtrFromAddr<UInt8>(srcBase + offset + i);
+            dstPtr := PtrFromAddr<UInt8>((dst as USize) + i);
+            dstPtr^ := srcPtr^;
+            i := i + 1;
+        end while;
+    end unsafe;
+
+    return toCopy;
+end TarFsReadCallback;
+
+function TarFsMountFromMultiboot(mbMagic: UInt32; mbInfoAddr: USize) return Int32 is
+var
+    info: ^MultibootInfo;
+    modPtr: ^MultibootModule;
+    cur: USize;
+    modEnd: USize;
+    hdr: ^TarHeader;
+    firstCh: UInt8;
+    tFlag: UInt8;
+    fileSize: USize;
+    blocks: USize;
+    rawLen: Int32;
+    startOff: Int32;
+    outLen: Int32;
+    ch: UInt8;
+    n0: UInt8;
+    n1: UInt8;
+    tmpName: array[64] of UInt8 := Default(array[64] of UInt8);
+    i: Int32;
+    entIdx: Int32;
+    vfsIdx: Int32;
+    mounted: Int32;
+begin
+    TarEntryCount := 0;
+    for i := 0 to TARFS_MAX_FILES - 1 do
+        TarEntries[i].dataAddr := 0;
+        TarEntries[i].size := 0;
+    end for;
+
+    if not MbIsValid(mbMagic, mbInfoAddr) then
+        return 0;
+    end if;
+
+    unsafe
+        info := PtrFromAddr<MultibootInfo>(mbInfoAddr);
+    end unsafe;
+
+    if not MbHasModules(info) then
+        return 0;
+    end if;
+
+    modPtr := MbGetModulePtr(info, 0);
+    if modPtr = nil then
+        return 0;
+    end if;
+
+    unsafe
+        cur := modPtr^.modStart as USize;
+        modEnd := modPtr^.modEnd as USize;
+    end unsafe;
+
+    if (cur = 0) or (modEnd <= cur) then
+        return 0;
+    end if;
+
+    mounted := 0;
+    while (cur + 512) <= modEnd do
+        unsafe
+            hdr := PtrFromAddr<TarHeader>(cur);
+            firstCh := hdr^.name[0];
+            tFlag := hdr^.typeflag;
+        end unsafe;
+
+        if firstCh = 0 then
+            break;
+        end if;
+
+        if not TarIsUstarMagic(hdr) then
+            break;
+        end if;
+
+        fileSize := TarParseOctal(hdr);
+        blocks := (fileSize + 511) shr 9;
+
+        if ((tFlag = 0) or (tFlag = 48)) and ((cur + 512 + fileSize) <= modEnd) then
+            rawLen := 0;
+            while rawLen < 99 do
+                unsafe
+                    ch := hdr^.name[rawLen];
+                end unsafe;
+                if ch = 0 then
+                    break;
+                end if;
+                rawLen := rawLen + 1;
+            end while;
+
+            startOff := 0;
+            if rawLen >= 2 then
+                unsafe
+                    n0 := hdr^.name[0];
+                    n1 := hdr^.name[1];
+                end unsafe;
+                if (n0 = 46) and (n1 = 47) then
+                    startOff := 2;
+                end if;
+            end if;
+
+            outLen := 0;
+            while ((startOff + outLen) < rawLen) and (outLen < 63) do
+                unsafe
+                    tmpName[outLen] := hdr^.name[startOff + outLen];
+                end unsafe;
+                outLen := outLen + 1;
+            end while;
+
+            if (outLen > 0) and (TarEntryCount < TARFS_MAX_FILES) then
+                entIdx := TarEntryCount;
+                TarEntries[entIdx].dataAddr := cur + 512;
+                TarEntries[entIdx].size := fileSize;
+                TarEntryCount := TarEntryCount + 1;
+
+                vfsIdx := VfsRegisterFile(
+                    SubSpan(SpanFromArray(tmpName), 0, outLen),
+                    fileSize,
+                    entIdx,
+                    TarFsReadCallback
+                );
+                if vfsIdx >= 0 then
+                    mounted := mounted + 1;
+                end if;
+            end if;
+        end if;
+
+        cur := cur + 512 + (blocks shl 9);
+    end while;
+
+    return mounted;
+end TarFsMountFromMultiboot;
+
+end tarfs.

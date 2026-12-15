@@ -1,0 +1,188 @@
+module idt;
+
+interface
+
+import ports;
+import pic;
+import pit;
+import keyboard;
+import serial;
+import console;
+import vmm;
+import sched;
+import syscall;
+
+type
+    IdtEntry = packed record
+        offsetLow: UInt16;
+        selector: UInt16;
+        ist: UInt8;
+        typeAttr: UInt8;
+        offsetMid: UInt16;
+        offsetHigh: UInt32;
+        zero: UInt32;
+    end record;
+
+    IdtPointer = packed record
+        limit: UInt16;
+        base: UInt64;
+    end record;
+
+    InterruptFrame = packed record
+        r15: UInt64;
+        r14: UInt64;
+        r13: UInt64;
+        r12: UInt64;
+        r11: UInt64;
+        r10: UInt64;
+        r9: UInt64;
+        r8: UInt64;
+        rbp: UInt64;
+        rdi: UInt64;
+        rsi: UInt64;
+        rdx: UInt64;
+        rcx: UInt64;
+        rbx: UInt64;
+        rax: UInt64;
+        vector: UInt64;
+        errCode: UInt64;
+        rip: UInt64;
+        cs: UInt64;
+        rflags: UInt64;
+        rsp: UInt64;
+        ss: UInt64;
+    end record;
+
+procedure IdtInit;
+export cdecl function IsrDispatch(frame: ^InterruptFrame) return USize;
+
+implementation
+
+extern asm "idt_load" procedure IdtLoad(ptrAddr: USize);
+extern asm "isr_get_stub" function IsrGetStub(vec: UInt32) return USize;
+extern asm "isr_get_syscall_stub" function IsrGetSyscallStub return USize;
+
+var
+    @align(16)
+    IdtEntries: array[256] of IdtEntry;
+    IdtPtr: IdtPointer;
+
+procedure IdtSetGate(vec: UInt8; handler: USize; selector: UInt16; flags: UInt8) is
+begin
+    IdtEntries[vec].offsetLow := (handler and $FFFF) as UInt16;
+    IdtEntries[vec].selector := selector;
+    IdtEntries[vec].ist := 0;
+    IdtEntries[vec].typeAttr := flags;
+    IdtEntries[vec].offsetMid := ((handler shr 16) and $FFFF) as UInt16;
+    IdtEntries[vec].offsetHigh := ((handler shr 32) and $FFFFFFFF) as UInt32;
+    IdtEntries[vec].zero := 0;
+end IdtSetGate;
+
+procedure IdtInit is
+var
+    i: Int32;
+    stubAddr: USize;
+begin
+    for i := 0 to 255 do
+        IdtSetGate(i as UInt8, 0, 0, 0);
+    end for;
+
+    // Instalar stubs 0..31 (excecoes CPU), 32..47 (IRQs PIC remapeadas) e 48 (int 0x30 yield)
+    for i := 0 to 48 do
+        stubAddr := IsrGetStub(i as UInt32);
+        IdtSetGate(i as UInt8, stubAddr, $0008, $8E);
+    end for;
+
+    // Vetor 128 (int 0x80): Syscall Gate com DPL=3 ($EE) acessivel em Ring 3
+    IdtSetGate(128, IsrGetSyscallStub(), $0008, $EE);
+
+    IdtPtr.limit := 4095;
+    IdtPtr.base := AddrOf(@IdtEntries[0]) as UInt64;
+    IdtLoad(AddrOf(@IdtPtr));
+end IdtInit;
+
+export cdecl function IsrDispatch(frame: ^InterruptFrame) return USize is
+var
+    vec: UInt64;
+    err: UInt64;
+    ripAddr: UInt64;
+    faultAddr: USize;
+    nextRsp: USize;
+begin
+    unsafe
+        nextRsp := frame as USize;
+        vec := frame^.vector;
+        err := frame^.errCode;
+        ripAddr := frame^.rip;
+    end unsafe;
+
+    if vec = 14 then
+        faultAddr := VmmReadFaultAddr();
+        SerialWriteStr("[PAGE FAULT] #PF CR2=");
+        SerialWriteHex(faultAddr as UInt64);
+        SerialWriteStr(" | err=");
+        SerialWriteHex(err);
+        SerialWriteStr(" [");
+        if (err and 1) <> 0 then
+            SerialWriteStr("P");
+        else
+            SerialWriteStr("NP");
+        end if;
+        if (err and 2) <> 0 then
+            SerialWriteStr(" W");
+        else
+            SerialWriteStr(" R");
+        end if;
+        if (err and 4) <> 0 then
+            SerialWriteStr(" U");
+        else
+            SerialWriteStr(" K");
+        end if;
+        SerialWriteStr("] | RIP=");
+        SerialWriteHex(ripAddr);
+        SerialWriteLn("");
+
+        ConsoleSetColor(COLOR_WHITE, COLOR_RED);
+        ConsoleWriteStr(" [PAGE FAULT] CR2=");
+        ConsoleWriteHex(faultAddr as UInt64);
+        ConsoleWriteStr(" | RIP=");
+        ConsoleWriteHex(ripAddr);
+        ConsoleWriteLn("");
+
+        HaltForever();
+    else if vec < 32 then
+        SerialWriteStr("[EXCEPTION] Vetor #");
+        SerialWriteDec(vec);
+        SerialWriteStr(" | err=");
+        SerialWriteHex(err);
+        SerialWriteStr(" | RIP=");
+        SerialWriteHex(ripAddr);
+        SerialWriteLn("");
+
+        ConsoleSetColor(COLOR_WHITE, COLOR_RED);
+        ConsoleWriteStr(" [EXCEPTION] Vetor #");
+        ConsoleWriteDec(vec);
+        ConsoleWriteStr(" | RIP=");
+        ConsoleWriteHex(ripAddr);
+        ConsoleWriteLn("");
+
+        HaltForever();
+    else if vec = 32 then
+        PitOnTick();
+        PicSendEoi(0);
+        nextRsp := SchedOnTimerTick(nextRsp);
+    else if vec = 33 then
+        KeyboardOnIrq();
+        PicSendEoi(1);
+    else if vec < 48 then
+        PicSendEoi((vec - 32) as UInt8);
+    else if vec = 48 then
+        nextRsp := SchedOnYield(nextRsp);
+    else if vec = 128 then
+        nextRsp := SyscallDispatch(nextRsp);
+    end if;
+
+    return nextRsp;
+end IsrDispatch;
+
+end idt.

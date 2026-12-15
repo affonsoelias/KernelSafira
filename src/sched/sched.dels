@@ -1,0 +1,687 @@
+module sched;
+
+interface
+
+import ports;
+import gdt;
+import pmm;
+import vmm;
+import spinlock;
+
+const
+    MAX_TASKS        = 16;
+    TASK_STACK_PAGES = 4;
+    TASK_STACK_SIZE  = 16384;
+    SCHED_QUANTUM    = 2;
+
+    USER_CODE_VADDR  = $40000000;
+    USER_STACK_VADDR = $40004000;
+    USER_CS          = $001B;
+    USER_SS          = $0023;
+
+    TASK_UNUSED   = 0;
+    TASK_READY    = 1;
+    TASK_RUNNING  = 2;
+    TASK_FINISHED = 3;
+
+type
+    TaskContextFrame = packed record
+        r15: UInt64;
+        r14: UInt64;
+        r13: UInt64;
+        r12: UInt64;
+        r11: UInt64;
+        r10: UInt64;
+        r9: UInt64;
+        r8: UInt64;
+        rbp: UInt64;
+        rdi: UInt64;
+        rsi: UInt64;
+        rdx: UInt64;
+        rcx: UInt64;
+        rbx: UInt64;
+        rax: UInt64;
+        vector: UInt64;
+        errCode: UInt64;
+        rip: UInt64;
+        cs: UInt64;
+        rflags: UInt64;
+        rsp: UInt64;
+        ss: UInt64;
+    end record;
+
+    TaskControlBlock = packed record
+        id: UInt32;
+        state: UInt32;
+        savedRsp: USize;
+        stackBase: USize;
+        stackSize: USize;
+        ticksRun: UInt64;
+        entry: cdecl procedure(arg: USize);
+        arg: USize;
+        kernelStackTop: USize;
+        isUser: Bool;
+        userCodeVirt: USize;
+        userCodePhys: USize;
+        userStackVirt: USize;
+        userStackPhys: USize;
+        exitCode: Int32;
+    end record;
+
+procedure SchedInit;
+procedure SchedSetPreempt(enabled: Bool);
+function TaskSpawn(entry: cdecl procedure(arg: USize); arg: USize) return Int32;
+function TaskSpawnUser(codeSrcAddr: USize; codeLen: USize) return Int32;
+procedure TaskYield;
+@noreturn
+procedure TaskExit;
+procedure SchedMarkCurrentFinished(code: Int32);
+function SchedOnTimerTick(currentRsp: USize) return USize;
+function SchedOnYield(currentRsp: USize) return USize;
+function SchedReapFinished return USize;
+function SchedGetCurrentId return Int32;
+function SchedGetTaskState(taskId: Int32) return UInt32;
+function SchedGetTaskExitCode(taskId: Int32) return Int32;
+function SchedGetTaskTicks(taskId: Int32) return UInt64;
+function SchedGetActiveTaskCount return UInt32;
+function SchedGetCoopSwitches return UInt64;
+function SchedGetPreemptSwitches return UInt64;
+function SchedGetContextFrameSize return USize;
+
+implementation
+
+extern asm "sched_yield_int" procedure SchedYieldInt;
+
+var
+    Tasks: array[16] of TaskControlBlock;
+    SchedLock: SpinLock;
+    CurrentTask: Int32;
+    CurrentSliceTicks: UInt32;
+    SchedInitialized: Bool;
+    SchedPreemptEnabled: Bool;
+    CoopSwitches: UInt64;
+    PreemptSwitches: UInt64;
+
+function SchedLockPtr return ^SpinLock is
+var
+    p: ^SpinLock;
+begin
+    unsafe
+        p := PtrFromAddr<SpinLock>(AddrOf(@SchedLock));
+    end unsafe;
+    return p;
+end SchedLockPtr;
+
+@noreturn
+procedure TaskExit is
+var
+    flags: USize;
+begin
+    if SchedInitialized then
+        flags := SpinLockAcquireIrqSave(SchedLockPtr());
+        Tasks[CurrentTask].state := TASK_FINISHED;
+        SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
+    end if;
+    while true do
+        TaskYield();
+        HaltCpu();
+    end while;
+end TaskExit;
+
+@noreturn
+procedure TaskTrampoline is
+var
+    flags: USize;
+    entryFn: cdecl procedure(arg: USize);
+    taskArg: USize;
+begin
+    flags := SpinLockAcquireIrqSave(SchedLockPtr());
+    entryFn := Tasks[CurrentTask].entry;
+    taskArg := Tasks[CurrentTask].arg;
+    SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
+
+    if entryFn <> nil then
+        entryFn(taskArg);
+    end if;
+
+    TaskExit();
+end TaskTrampoline;
+
+procedure SchedInit is
+var
+    i: Int32;
+begin
+    SpinLockInit(SchedLockPtr());
+
+    for i := 0 to MAX_TASKS - 1 do
+        Tasks[i].id := i as UInt32;
+        Tasks[i].state := TASK_UNUSED;
+        Tasks[i].savedRsp := 0;
+        Tasks[i].stackBase := 0;
+        Tasks[i].stackSize := 0;
+        Tasks[i].ticksRun := 0;
+        Tasks[i].entry := nil;
+        Tasks[i].arg := 0;
+        Tasks[i].kernelStackTop := 0;
+        Tasks[i].isUser := false;
+        Tasks[i].userCodeVirt := 0;
+        Tasks[i].userCodePhys := 0;
+        Tasks[i].userStackVirt := 0;
+        Tasks[i].userStackPhys := 0;
+        Tasks[i].exitCode := 0;
+    end for;
+
+    // Tarefa 0 representa o fluxo principal (kmain)
+    Tasks[0].id := 0;
+    Tasks[0].state := TASK_RUNNING;
+    CurrentTask := 0;
+    CurrentSliceTicks := 0;
+    CoopSwitches := 0;
+    PreemptSwitches := 0;
+    SchedPreemptEnabled := false;
+    MemoryFence();
+    SchedInitialized := true;
+end SchedInit;
+
+procedure SchedSetPreempt(enabled: Bool) is
+var
+    flags: USize;
+begin
+    if not SchedInitialized then
+        return;
+    end if;
+    flags := SpinLockAcquireIrqSave(SchedLockPtr());
+    SchedPreemptEnabled := enabled;
+    CurrentSliceTicks := 0;
+    SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
+end SchedSetPreempt;
+
+function TaskSpawn(entry: cdecl procedure(arg: USize); arg: USize) return Int32 is
+var
+    stackBase: USize;
+    stackTop: USize;
+    frameAddr: USize;
+    frame: ^TaskContextFrame;
+    flags: USize;
+    i: Int32;
+    slot: Int32;
+    k: USize;
+begin
+    if (not SchedInitialized) or (entry = nil) then
+        return -1;
+    end if;
+
+    stackBase := PmmAllocContiguous(TASK_STACK_PAGES);
+    if stackBase = 0 then
+        return -1;
+    end if;
+
+    stackTop := stackBase + TASK_STACK_SIZE;
+    frameAddr := stackTop - (SizeOf(TaskContextFrame) as USize);
+
+    unsafe
+        frame := PtrFromAddr<TaskContextFrame>(frameAddr);
+        frame^.r15 := 0;
+        frame^.r14 := 0;
+        frame^.r13 := 0;
+        frame^.r12 := 0;
+        frame^.r11 := 0;
+        frame^.r10 := 0;
+        frame^.r9 := 0;
+        frame^.r8 := 0;
+        frame^.rbp := 0;
+        frame^.rdi := 0;
+        frame^.rsi := 0;
+        frame^.rdx := 0;
+        frame^.rcx := 0;
+        frame^.rbx := 0;
+        frame^.rax := 0;
+        frame^.vector := 0;
+        frame^.errCode := 0;
+        frame^.rip := AddrOf(@TaskTrampoline) as UInt64;
+        frame^.cs := $0008;
+        frame^.rflags := $0202;
+        frame^.rsp := (stackTop - 8) as UInt64;
+        frame^.ss := $0010;
+    end unsafe;
+
+    flags := SpinLockAcquireIrqSave(SchedLockPtr());
+    slot := -1;
+    for i := 1 to MAX_TASKS - 1 do
+        if Tasks[i].state = TASK_UNUSED then
+            slot := i;
+            break;
+        end if;
+    end for;
+
+    if slot >= 0 then
+        Tasks[slot].id := slot as UInt32;
+        Tasks[slot].state := TASK_READY;
+        Tasks[slot].savedRsp := frameAddr;
+        Tasks[slot].stackBase := stackBase;
+        Tasks[slot].stackSize := TASK_STACK_SIZE;
+        Tasks[slot].ticksRun := 0;
+        Tasks[slot].entry := entry;
+        Tasks[slot].arg := arg;
+        Tasks[slot].kernelStackTop := stackTop;
+        Tasks[slot].isUser := false;
+        Tasks[slot].userCodeVirt := 0;
+        Tasks[slot].userCodePhys := 0;
+        Tasks[slot].userStackVirt := 0;
+        Tasks[slot].userStackPhys := 0;
+        Tasks[slot].exitCode := 0;
+    end if;
+    SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
+
+    if slot < 0 then
+        k := 0;
+        while k < TASK_STACK_PAGES do
+            PmmFreeFrame(stackBase + (k shl 12));
+            k := k + 1;
+        end while;
+        return -1;
+    end if;
+
+    return slot;
+end TaskSpawn;
+
+function TaskSpawnUser(codeSrcAddr: USize; codeLen: USize) return Int32 is
+var
+    stackBase: USize;
+    stackTop: USize;
+    uCodePhys: USize;
+    uStackPhys: USize;
+    frameAddr: USize;
+    frame: ^TaskContextFrame;
+    flags: USize;
+    i: Int32;
+    slot: Int32;
+    k: USize;
+    srcPtr: ^UInt8;
+    dstPtr: ^UInt8;
+begin
+    if (not SchedInitialized) or (codeSrcAddr = 0) or (codeLen = 0) or (codeLen > PAGE_SIZE) then
+        return -1;
+    end if;
+
+    stackBase := PmmAllocContiguous(TASK_STACK_PAGES);
+    if stackBase = 0 then
+        return -1;
+    end if;
+
+    uCodePhys := PmmAllocFrame();
+    uStackPhys := PmmAllocFrame();
+    if (uCodePhys = 0) or (uStackPhys = 0) then
+        if uCodePhys <> 0 then
+            PmmFreeFrame(uCodePhys);
+        end if;
+        if uStackPhys <> 0 then
+            PmmFreeFrame(uStackPhys);
+        end if;
+        k := 0;
+        while k < TASK_STACK_PAGES do
+            PmmFreeFrame(stackBase + (k shl 12));
+            k := k + 1;
+        end while;
+        return -1;
+    end if;
+
+    // Copiar codigo de usuario para a pagina fisica alocada
+    unsafe
+        k := 0;
+        while k < codeLen do
+            srcPtr := PtrFromAddr<UInt8>(codeSrcAddr + k);
+            dstPtr := PtrFromAddr<UInt8>(uCodePhys + k);
+            dstPtr^ := srcPtr^;
+            k := k + 1;
+        end while;
+    end unsafe;
+
+    if (not VmmMapPage(USER_CODE_VADDR, uCodePhys, VMM_PRESENT or VMM_WRITABLE or VMM_USER)) or
+       (not VmmMapPage(USER_STACK_VADDR, uStackPhys, VMM_PRESENT or VMM_WRITABLE or VMM_USER)) then
+        VmmUnmapPage(USER_CODE_VADDR);
+        VmmUnmapPage(USER_STACK_VADDR);
+        PmmFreeFrame(uCodePhys);
+        PmmFreeFrame(uStackPhys);
+        k := 0;
+        while k < TASK_STACK_PAGES do
+            PmmFreeFrame(stackBase + (k shl 12));
+            k := k + 1;
+        end while;
+        return -1;
+    end if;
+
+    stackTop := stackBase + TASK_STACK_SIZE;
+    frameAddr := stackTop - (SizeOf(TaskContextFrame) as USize);
+
+    unsafe
+        frame := PtrFromAddr<TaskContextFrame>(frameAddr);
+        frame^.r15 := 0;
+        frame^.r14 := 0;
+        frame^.r13 := 0;
+        frame^.r12 := 0;
+        frame^.r11 := 0;
+        frame^.r10 := 0;
+        frame^.r9 := 0;
+        frame^.r8 := 0;
+        frame^.rbp := 0;
+        frame^.rdi := 0;
+        frame^.rsi := 0;
+        frame^.rdx := 0;
+        frame^.rcx := 0;
+        frame^.rbx := 0;
+        frame^.rax := 0;
+        frame^.vector := 0;
+        frame^.errCode := 0;
+        frame^.rip := USER_CODE_VADDR as UInt64;
+        frame^.cs := USER_CS;
+        frame^.rflags := $0202;
+        frame^.rsp := ((USER_STACK_VADDR + PAGE_SIZE - 16) as UInt64);
+        frame^.ss := USER_SS;
+    end unsafe;
+
+    flags := SpinLockAcquireIrqSave(SchedLockPtr());
+    slot := -1;
+    for i := 1 to MAX_TASKS - 1 do
+        if Tasks[i].state = TASK_UNUSED then
+            slot := i;
+            break;
+        end if;
+    end for;
+
+    if slot >= 0 then
+        Tasks[slot].id := slot as UInt32;
+        Tasks[slot].state := TASK_READY;
+        Tasks[slot].savedRsp := frameAddr;
+        Tasks[slot].stackBase := stackBase;
+        Tasks[slot].stackSize := TASK_STACK_SIZE;
+        Tasks[slot].ticksRun := 0;
+        Tasks[slot].entry := nil;
+        Tasks[slot].arg := 0;
+        Tasks[slot].kernelStackTop := stackTop;
+        Tasks[slot].isUser := true;
+        Tasks[slot].userCodeVirt := USER_CODE_VADDR;
+        Tasks[slot].userCodePhys := uCodePhys;
+        Tasks[slot].userStackVirt := USER_STACK_VADDR;
+        Tasks[slot].userStackPhys := uStackPhys;
+        Tasks[slot].exitCode := 0;
+    end if;
+    SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
+
+    if slot < 0 then
+        VmmUnmapPage(USER_CODE_VADDR);
+        VmmUnmapPage(USER_STACK_VADDR);
+        PmmFreeFrame(uCodePhys);
+        PmmFreeFrame(uStackPhys);
+        k := 0;
+        while k < TASK_STACK_PAGES do
+            PmmFreeFrame(stackBase + (k shl 12));
+            k := k + 1;
+        end while;
+        return -1;
+    end if;
+
+    return slot;
+end TaskSpawnUser;
+
+procedure SchedMarkCurrentFinished(code: Int32) is
+var
+    flags: USize;
+begin
+    if not SchedInitialized then
+        return;
+    end if;
+    flags := SpinLockAcquireIrqSave(SchedLockPtr());
+    Tasks[CurrentTask].exitCode := code;
+    Tasks[CurrentTask].state := TASK_FINISHED;
+    SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
+end SchedMarkCurrentFinished;
+
+procedure TaskYield is
+begin
+    if SchedInitialized then
+        SchedYieldInt();
+    end if;
+end TaskYield;
+
+function SchedSelectNextAndSwitch(currentRsp: USize; isTimer: Bool) return USize is
+var
+    flags: USize;
+    nextRsp: USize;
+    step: Int32;
+    cand: Int32;
+    found: Int32;
+begin
+    if not SchedInitialized then
+        return currentRsp;
+    end if;
+
+    flags := SpinLockAcquireIrqSave(SchedLockPtr());
+    Tasks[CurrentTask].savedRsp := currentRsp;
+    nextRsp := currentRsp;
+
+    if isTimer then
+        Tasks[CurrentTask].ticksRun := Tasks[CurrentTask].ticksRun + 1;
+        if not SchedPreemptEnabled then
+            SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
+            return currentRsp;
+        end if;
+        CurrentSliceTicks := CurrentSliceTicks + 1;
+        if (Tasks[CurrentTask].state = TASK_RUNNING) and (CurrentSliceTicks < SCHED_QUANTUM) then
+            SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
+            return currentRsp;
+        end if;
+    end if;
+
+    found := -1;
+    for step := 1 to MAX_TASKS - 1 do
+        cand := (CurrentTask + step) mod MAX_TASKS;
+        if Tasks[cand].state = TASK_READY then
+            found := cand;
+            break;
+        end if;
+    end for;
+
+    if found >= 0 then
+        CurrentSliceTicks := 0;
+        if Tasks[CurrentTask].state = TASK_RUNNING then
+            Tasks[CurrentTask].state := TASK_READY;
+        end if;
+        Tasks[found].state := TASK_RUNNING;
+        CurrentTask := found;
+        nextRsp := Tasks[found].savedRsp;
+        if Tasks[found].kernelStackTop <> 0 then
+            GdtSetKernelStack(Tasks[found].kernelStackTop);
+        end if;
+        if isTimer then
+            PreemptSwitches := PreemptSwitches + 1;
+        else
+            CoopSwitches := CoopSwitches + 1;
+        end if;
+    else
+        CurrentSliceTicks := 0;
+    end if;
+
+    SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
+    return nextRsp;
+end SchedSelectNextAndSwitch;
+
+function SchedOnTimerTick(currentRsp: USize) return USize is
+begin
+    return SchedSelectNextAndSwitch(currentRsp, true);
+end SchedOnTimerTick;
+
+function SchedOnYield(currentRsp: USize) return USize is
+begin
+    return SchedSelectNextAndSwitch(currentRsp, false);
+end SchedOnYield;
+
+function SchedReapFinished return USize is
+var
+    flags: USize;
+    i: Int32;
+    reapCount: USize;
+    foundBase: USize;
+    wasUser: Bool;
+    uCodeV: USize;
+    uCodeP: USize;
+    uStackV: USize;
+    uStackP: USize;
+    didFind: Bool;
+    k: USize;
+begin
+    if not SchedInitialized then
+        return 0;
+    end if;
+
+    reapCount := 0;
+    didFind := true;
+    while didFind do
+        didFind := false;
+        foundBase := 0;
+        wasUser := false;
+        uCodeV := 0;
+        uCodeP := 0;
+        uStackV := 0;
+        uStackP := 0;
+
+        flags := SpinLockAcquireIrqSave(SchedLockPtr());
+        for i := 1 to MAX_TASKS - 1 do
+            if Tasks[i].state = TASK_FINISHED then
+                foundBase := Tasks[i].stackBase;
+                wasUser := Tasks[i].isUser;
+                uCodeV := Tasks[i].userCodeVirt;
+                uCodeP := Tasks[i].userCodePhys;
+                uStackV := Tasks[i].userStackVirt;
+                uStackP := Tasks[i].userStackPhys;
+
+                Tasks[i].state := TASK_UNUSED;
+                Tasks[i].savedRsp := 0;
+                Tasks[i].stackBase := 0;
+                Tasks[i].stackSize := 0;
+                Tasks[i].entry := nil;
+                Tasks[i].arg := 0;
+                Tasks[i].kernelStackTop := 0;
+                Tasks[i].isUser := false;
+                Tasks[i].userCodeVirt := 0;
+                Tasks[i].userCodePhys := 0;
+                Tasks[i].userStackVirt := 0;
+                Tasks[i].userStackPhys := 0;
+                didFind := true;
+                break;
+            end if;
+        end for;
+        SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
+
+        if didFind then
+            reapCount := reapCount + 1;
+            if wasUser then
+                if uCodeV <> 0 then
+                    VmmUnmapPage(uCodeV);
+                end if;
+                if uStackV <> 0 then
+                    VmmUnmapPage(uStackV);
+                end if;
+                if uCodeP <> 0 then
+                    PmmFreeFrame(uCodeP);
+                end if;
+                if uStackP <> 0 then
+                    PmmFreeFrame(uStackP);
+                end if;
+            end if;
+            if foundBase <> 0 then
+                k := 0;
+                while k < TASK_STACK_PAGES do
+                    PmmFreeFrame(foundBase + (k shl 12));
+                    k := k + 1;
+                end while;
+            end if;
+        end if;
+    end while;
+
+    return reapCount;
+end SchedReapFinished;
+
+function SchedGetCurrentId return Int32 is
+begin
+    return CurrentTask;
+end SchedGetCurrentId;
+
+function SchedGetTaskState(taskId: Int32) return UInt32 is
+var
+    flags: USize;
+    st: UInt32;
+begin
+    if (not SchedInitialized) or (taskId < 0) or (taskId >= MAX_TASKS) then
+        return TASK_UNUSED;
+    end if;
+    flags := SpinLockAcquireIrqSave(SchedLockPtr());
+    st := Tasks[taskId].state;
+    SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
+    return st;
+end SchedGetTaskState;
+
+function SchedGetTaskExitCode(taskId: Int32) return Int32 is
+var
+    flags: USize;
+    code: Int32;
+begin
+    if (not SchedInitialized) or (taskId < 0) or (taskId >= MAX_TASKS) then
+        return -1;
+    end if;
+    flags := SpinLockAcquireIrqSave(SchedLockPtr());
+    code := Tasks[taskId].exitCode;
+    SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
+    return code;
+end SchedGetTaskExitCode;
+
+function SchedGetCoopSwitches return UInt64 is
+begin
+    return CoopSwitches;
+end SchedGetCoopSwitches;
+
+function SchedGetPreemptSwitches return UInt64 is
+begin
+    return PreemptSwitches;
+end SchedGetPreemptSwitches;
+
+function SchedGetContextFrameSize return USize is
+begin
+    return SizeOf(TaskContextFrame) as USize;
+end SchedGetContextFrameSize;
+
+function SchedGetTaskTicks(taskId: Int32) return UInt64 is
+var
+    flags: USize;
+    t: UInt64;
+begin
+    if (not SchedInitialized) or (taskId < 0) or (taskId >= MAX_TASKS) then
+        return 0;
+    end if;
+    flags := SpinLockAcquireIrqSave(SchedLockPtr());
+    t := Tasks[taskId].ticksRun;
+    SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
+    return t;
+end SchedGetTaskTicks;
+
+function SchedGetActiveTaskCount return UInt32 is
+var
+    flags: USize;
+    i: Int32;
+    cnt: UInt32;
+begin
+    if not SchedInitialized then
+        return 0;
+    end if;
+    cnt := 0;
+    flags := SpinLockAcquireIrqSave(SchedLockPtr());
+    for i := 0 to MAX_TASKS - 1 do
+        if Tasks[i].state <> TASK_UNUSED then
+            cnt := cnt + 1;
+        end if;
+    end for;
+    SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
+    return cnt;
+end SchedGetActiveTaskCount;
+
+end sched.

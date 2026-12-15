@@ -1,0 +1,314 @@
+module heap;
+
+interface
+
+import pmm;
+
+const
+    HEAP_MAGIC         = $53414648;
+    HEAP_INITIAL_PAGES = 16;
+
+type
+    HeapBlock = packed record
+        magic: UInt32;
+        isFree: UInt32;
+        size: USize;
+        nextAddr: USize;
+        prevAddr: USize;
+    end record;
+
+procedure HeapInit;
+function GetMem(size: USize) return Pointer;
+procedure FreeMem(ptr: Pointer);
+function HeapGetUsedBytes return USize;
+function HeapGetFreeBytes return USize;
+function HeapGetBlockCount return USize;
+function HeapGetBaseAddr return USize;
+
+implementation
+
+var
+    HeapHeadAddr: USize;
+
+function HeapHeaderSize return USize is
+begin
+    return SizeOf(HeapBlock) as USize;
+end HeapHeaderSize;
+
+function HeapAlign16(n: USize) return USize is
+begin
+    return (n + 15) and ($FFFFFFFFFFFFFFF0 as USize);
+end HeapAlign16;
+
+function HeapExpand(minPayload: USize) return USize is
+var
+    hdrSize: USize;
+    neededBytes: USize;
+    pages: USize;
+    newRegion: USize;
+    newBlock: ^HeapBlock;
+    tailAddr: USize;
+    tailBlock: ^HeapBlock;
+begin
+    hdrSize := HeapHeaderSize();
+    neededBytes := minPayload + hdrSize;
+    pages := (neededBytes + PAGE_SIZE - 1) shr 12;
+    if pages < HEAP_INITIAL_PAGES then
+        pages := HEAP_INITIAL_PAGES;
+    end if;
+
+    newRegion := PmmAllocContiguous(pages);
+    if newRegion = 0 then
+        return 0;
+    end if;
+
+    unsafe
+        newBlock := PtrFromAddr<HeapBlock>(newRegion);
+        newBlock^.magic := HEAP_MAGIC;
+        newBlock^.isFree := 1;
+        newBlock^.size := (pages shl 12) - hdrSize;
+        newBlock^.nextAddr := 0;
+        newBlock^.prevAddr := 0;
+
+        if HeapHeadAddr = 0 then
+            HeapHeadAddr := newRegion;
+        else
+            tailAddr := HeapHeadAddr;
+            tailBlock := PtrFromAddr<HeapBlock>(tailAddr);
+            while tailBlock^.nextAddr <> 0 do
+                tailAddr := tailBlock^.nextAddr;
+                tailBlock := PtrFromAddr<HeapBlock>(tailAddr);
+            end while;
+            tailBlock^.nextAddr := newRegion;
+            newBlock^.prevAddr := tailAddr;
+        end if;
+    end unsafe;
+
+    return newRegion;
+end HeapExpand;
+
+procedure HeapInit is
+var
+    hdrSize: USize;
+    region: USize;
+    firstBlock: ^HeapBlock;
+begin
+    HeapHeadAddr := 0;
+    hdrSize := HeapHeaderSize();
+    region := PmmAllocContiguous(HEAP_INITIAL_PAGES);
+    if region = 0 then
+        return;
+    end if;
+
+    unsafe
+        firstBlock := PtrFromAddr<HeapBlock>(region);
+        firstBlock^.magic := HEAP_MAGIC;
+        firstBlock^.isFree := 1;
+        firstBlock^.size := (HEAP_INITIAL_PAGES shl 12) - hdrSize;
+        firstBlock^.nextAddr := 0;
+        firstBlock^.prevAddr := 0;
+    end unsafe;
+
+    HeapHeadAddr := region;
+end HeapInit;
+
+function GetMem(size: USize) return Pointer is
+var
+    alignedSize: USize;
+    hdrSize: USize;
+    currAddr: USize;
+    curr: ^HeapBlock;
+    splitAddr: USize;
+    splitBlock: ^HeapBlock;
+    afterBlock: ^HeapBlock;
+    res: Pointer;
+begin
+    if (size = 0) or (HeapHeadAddr = 0) then
+        return nil;
+    end if;
+
+    alignedSize := HeapAlign16(size);
+    hdrSize := HeapHeaderSize();
+    currAddr := HeapHeadAddr;
+
+    unsafe
+        while currAddr <> 0 do
+            curr := PtrFromAddr<HeapBlock>(currAddr);
+            if curr^.magic <> HEAP_MAGIC then
+                return nil;
+            end if;
+
+            if (curr^.isFree = 1) and (curr^.size >= alignedSize) then
+                if curr^.size >= (alignedSize + hdrSize + 16) then
+                    splitAddr := currAddr + hdrSize + alignedSize;
+                    splitBlock := PtrFromAddr<HeapBlock>(splitAddr);
+                    splitBlock^.magic := HEAP_MAGIC;
+                    splitBlock^.isFree := 1;
+                    splitBlock^.size := curr^.size - alignedSize - hdrSize;
+                    splitBlock^.prevAddr := currAddr;
+                    splitBlock^.nextAddr := curr^.nextAddr;
+
+                    if curr^.nextAddr <> 0 then
+                        afterBlock := PtrFromAddr<HeapBlock>(curr^.nextAddr);
+                        afterBlock^.prevAddr := splitAddr;
+                    end if;
+
+                    curr^.nextAddr := splitAddr;
+                    curr^.size := alignedSize;
+                end if;
+
+                curr^.isFree := 0;
+                res := PtrFromAddr<UInt8>(currAddr + hdrSize) as Pointer;
+                return res;
+            end if;
+
+            currAddr := curr^.nextAddr;
+        end while;
+    end unsafe;
+
+    // Sem espaco livre suficiente: tentar expandir o heap via PMM
+    currAddr := HeapExpand(alignedSize);
+    if currAddr = 0 then
+        return nil;
+    end if;
+
+    return GetMem(size);
+end GetMem;
+
+procedure FreeMem(ptr: Pointer) is
+var
+    hdrSize: USize;
+    ptrAddr: USize;
+    blockAddr: USize;
+    block: ^HeapBlock;
+    nextAddr: USize;
+    nextBlock: ^HeapBlock;
+    prevAddr: USize;
+    prevBlock: ^HeapBlock;
+    afterBlock: ^HeapBlock;
+begin
+    if (ptr = nil) or (HeapHeadAddr = 0) then
+        return;
+    end if;
+
+    hdrSize := HeapHeaderSize();
+    unsafe
+        ptrAddr := ptr as USize;
+        if ptrAddr <= hdrSize then
+            return;
+        end if;
+        blockAddr := ptrAddr - hdrSize;
+        block := PtrFromAddr<HeapBlock>(blockAddr);
+        if (block^.magic <> HEAP_MAGIC) or (block^.isFree <> 0) then
+            return;
+        end if;
+
+        block^.isFree := 1;
+
+        // Coalizao para frente (se o proximo bloco for livre e contiguo)
+        if block^.nextAddr <> 0 then
+            nextAddr := block^.nextAddr;
+            nextBlock := PtrFromAddr<HeapBlock>(nextAddr);
+            if (nextBlock^.magic = HEAP_MAGIC) and (nextBlock^.isFree = 1) and
+               ((blockAddr + hdrSize + block^.size) = nextAddr) then
+                block^.size := block^.size + hdrSize + nextBlock^.size;
+                block^.nextAddr := nextBlock^.nextAddr;
+                if nextBlock^.nextAddr <> 0 then
+                    afterBlock := PtrFromAddr<HeapBlock>(nextBlock^.nextAddr);
+                    afterBlock^.prevAddr := blockAddr;
+                end if;
+                nextBlock^.magic := 0;
+            end if;
+        end if;
+
+        // Coalizao para tras (se o bloco anterior for livre e contiguo)
+        if block^.prevAddr <> 0 then
+            prevAddr := block^.prevAddr;
+            prevBlock := PtrFromAddr<HeapBlock>(prevAddr);
+            if (prevBlock^.magic = HEAP_MAGIC) and (prevBlock^.isFree = 1) and
+               ((prevAddr + hdrSize + prevBlock^.size) = blockAddr) then
+                prevBlock^.size := prevBlock^.size + hdrSize + block^.size;
+                prevBlock^.nextAddr := block^.nextAddr;
+                if block^.nextAddr <> 0 then
+                    afterBlock := PtrFromAddr<HeapBlock>(block^.nextAddr);
+                    afterBlock^.prevAddr := prevAddr;
+                end if;
+                block^.magic := 0;
+            end if;
+        end if;
+    end unsafe;
+end FreeMem;
+
+function HeapGetUsedBytes return USize is
+var
+    currAddr: USize;
+    curr: ^HeapBlock;
+    total: USize;
+begin
+    total := 0;
+    currAddr := HeapHeadAddr;
+    unsafe
+        while currAddr <> 0 do
+            curr := PtrFromAddr<HeapBlock>(currAddr);
+            if curr^.magic <> HEAP_MAGIC then
+                break;
+            end if;
+            if curr^.isFree = 0 then
+                total := total + curr^.size;
+            end if;
+            currAddr := curr^.nextAddr;
+        end while;
+    end unsafe;
+    return total;
+end HeapGetUsedBytes;
+
+function HeapGetFreeBytes return USize is
+var
+    currAddr: USize;
+    curr: ^HeapBlock;
+    total: USize;
+begin
+    total := 0;
+    currAddr := HeapHeadAddr;
+    unsafe
+        while currAddr <> 0 do
+            curr := PtrFromAddr<HeapBlock>(currAddr);
+            if curr^.magic <> HEAP_MAGIC then
+                break;
+            end if;
+            if curr^.isFree = 1 then
+                total := total + curr^.size;
+            end if;
+            currAddr := curr^.nextAddr;
+        end while;
+    end unsafe;
+    return total;
+end HeapGetFreeBytes;
+
+function HeapGetBlockCount return USize is
+var
+    currAddr: USize;
+    curr: ^HeapBlock;
+    count: USize;
+begin
+    count := 0;
+    currAddr := HeapHeadAddr;
+    unsafe
+        while currAddr <> 0 do
+            curr := PtrFromAddr<HeapBlock>(currAddr);
+            if curr^.magic <> HEAP_MAGIC then
+                break;
+            end if;
+            count := count + 1;
+            currAddr := curr^.nextAddr;
+        end while;
+    end unsafe;
+    return count;
+end HeapGetBlockCount;
+
+function HeapGetBaseAddr return USize is
+begin
+    return HeapHeadAddr;
+end HeapGetBaseAddr;
+
+end heap.

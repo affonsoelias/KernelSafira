@@ -1,0 +1,73 @@
+module ports;
+
+interface
+
+procedure OutPortB(port: UInt16; val: UInt8);
+function InPortB(port: UInt16) return UInt8;
+procedure IoWait;
+procedure EnableInterrupts;
+procedure DisableInterrupts;
+procedure HaltCpu;
+@noreturn
+procedure HaltForever;
+
+implementation
+
+procedure OutPortB(port: UInt16; val: UInt8) is
+begin
+    asm
+        mov dx, port
+        mov al, val
+        out dx, al
+    end asm;
+end OutPortB;
+
+function InPortB(port: UInt16) return UInt8 is
+var
+    res: UInt8;
+begin
+    res := 0;
+    asm
+        mov dx, port
+        in al, dx
+        mov res, al
+    end asm;
+    return res;
+end InPortB;
+
+procedure IoWait is
+begin
+    OutPortB($80, 0);
+end IoWait;
+
+procedure EnableInterrupts is
+begin
+    asm
+        sti
+    end asm;
+end EnableInterrupts;
+
+procedure DisableInterrupts is
+begin
+    asm
+        cli
+    end asm;
+end DisableInterrupts;
+
+procedure HaltCpu is
+begin
+    asm
+        hlt
+    end asm;
+end HaltCpu;
+
+@noreturn
+procedure HaltForever is
+begin
+    DisableInterrupts();
+    while true do
+        HaltCpu();
+    end while;
+end HaltForever;
+
+end ports.
