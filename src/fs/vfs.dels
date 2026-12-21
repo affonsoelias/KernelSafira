@@ -9,7 +9,7 @@ const
 
 type
     VfsOps = packed record
-        readFn: cdecl function(nodeId: Int32; offset: USize; dst: ^UInt8; maxLen: USize) return USize;
+        readFn: extern c function(nodeId: Int32; offset: USize; dst: ^UInt8; maxLen: USize) return USize;
     end record;
 
     VfsNode = packed record
@@ -27,7 +27,7 @@ function VfsRegisterFile(
     nameSpan: Span<UInt8>;
     size: USize;
     backendId: Int32;
-    readHandler: cdecl function(nodeId: Int32; offset: USize; dst: ^UInt8; maxLen: USize) return USize
+    readHandler: extern c function(nodeId: Int32; offset: USize; dst: ^UInt8; maxLen: USize) return USize
 ) return Int32;
 function VfsGetNodeCount return Int32;
 function VfsGetNodeSize(idx: Int32) return USize;
@@ -64,7 +64,7 @@ function VfsRegisterFile(
     nameSpan: Span<UInt8>;
     size: USize;
     backendId: Int32;
-    readHandler: cdecl function(nodeId: Int32; offset: USize; dst: ^UInt8; maxLen: USize) return USize
+    readHandler: extern c function(nodeId: Int32; offset: USize; dst: ^UInt8; maxLen: USize) return USize
 ) return Int32 is
 var
     idx: Int32;
@@ -167,7 +167,7 @@ end VfsFindBySpan;
 
 function VfsRead(nodeIdx: Int32; offset: USize; dst: ^UInt8; maxLen: USize) return USize is
 var
-    rd: cdecl function(nodeId: Int32; offset: USize; dst: ^UInt8; maxLen: USize) return USize;
+    rd: extern c function(nodeId: Int32; offset: USize; dst: ^UInt8; maxLen: USize) return USize;
 begin
     if (nodeIdx < 0) or (nodeIdx >= VfsCount) or (not VfsNodes[nodeIdx].used) then
         return 0;

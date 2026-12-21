@@ -54,7 +54,7 @@ type
     end record;
 
 procedure IdtInit;
-export cdecl function IsrDispatch(frame: ^InterruptFrame) return USize;
+export extern c function IsrDispatch(frame: ^InterruptFrame) return USize;
 
 implementation
 
@@ -101,7 +101,7 @@ begin
     IdtLoad(AddrOf(@IdtPtr));
 end IdtInit;
 
-export cdecl function IsrDispatch(frame: ^InterruptFrame) return USize is
+export extern c function IsrDispatch(frame: ^InterruptFrame) return USize is
 var
     vec: UInt64;
     err: UInt64;

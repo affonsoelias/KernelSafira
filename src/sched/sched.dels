@@ -58,7 +58,7 @@ type
         stackBase: USize;
         stackSize: USize;
         ticksRun: UInt64;
-        entry: cdecl procedure(arg: USize);
+        entry: extern c procedure(arg: USize);
         arg: USize;
         kernelStackTop: USize;
         isUser: Bool;
@@ -70,7 +70,7 @@ type
 
 procedure SchedInit;
 procedure SchedSetPreempt(enabled: Bool);
-function TaskSpawn(entry: cdecl procedure(arg: USize); arg: USize) return Int32;
+function TaskSpawn(entry: extern c procedure(arg: USize); arg: USize) return Int32;
 function TaskSpawnUser(codeSrcAddr: USize; codeLen: USize) return Int32;
 function TaskSpawnUserMapped(entryRip: USize; userRsp: USize; virtPages: Span<USize>; physPages: Span<USize>; pageCount: UInt32) return Int32;
 procedure TaskYield;
@@ -133,7 +133,7 @@ end TaskExit;
 procedure TaskTrampoline is
 var
     flags: USize;
-    entryFn: cdecl procedure(arg: USize);
+    entryFn: extern c procedure(arg: USize);
     taskArg: USize;
 begin
     flags := SpinLockAcquireIrqSave(SchedLockPtr());
@@ -205,7 +205,7 @@ begin
     SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
 end SchedSetPreempt;
 
-function TaskSpawn(entry: cdecl procedure(arg: USize); arg: USize) return Int32 is
+function TaskSpawn(entry: extern c procedure(arg: USize); arg: USize) return Int32 is
 var
     stackBase: USize;
     stackTop: USize;

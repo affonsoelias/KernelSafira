@@ -90,7 +90,7 @@ begin
     return (m0 = 117) and (m1 = 115) and (m2 = 116) and (m3 = 97) and (m4 = 114);
 end TarIsUstarMagic;
 
-cdecl function TarFsReadCallback(backendId: Int32; offset: USize; dst: ^UInt8; maxLen: USize) return USize is
+extern c function TarFsReadCallback(backendId: Int32; offset: USize; dst: ^UInt8; maxLen: USize) return USize is
 var
     fileSize: USize;
     srcBase: USize;

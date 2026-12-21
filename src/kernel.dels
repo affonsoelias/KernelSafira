@@ -23,8 +23,8 @@ import syscall;
 import shell;
 
 @noreturn
-export cdecl procedure DelSafePanic(msg: CStr; fileName: CStr; line: Int32);
-export cdecl procedure kmain(mbMagic: UInt32; mbInfoAddr: USize);
+export extern c procedure DelSafePanic(msg: CStr; fileName: CStr; line: Int32);
+export extern c procedure kmain(mbMagic: UInt32; mbInfoAddr: USize);
 
 implementation
 
@@ -41,7 +41,7 @@ begin
 end KernelProfileName;
 
 @noreturn
-export cdecl procedure DelSafePanic(msg: CStr; fileName: CStr; line: Int32) is
+export extern c procedure DelSafePanic(msg: CStr; fileName: CStr; line: Int32) is
 begin
     SerialWriteStr("[PANIC] ");
     SerialWriteStr(msg);
@@ -222,7 +222,7 @@ var
     AtomicTestCounter: UInt64;
     TestLock: SpinLock;
 
-cdecl procedure CoopWorker(arg: USize) is
+extern c procedure CoopWorker(arg: USize) is
 var
     step: Int32;
 begin
@@ -238,7 +238,7 @@ begin
     end for;
 end CoopWorker;
 
-cdecl procedure PreemptWorker(arg: USize) is
+extern c procedure PreemptWorker(arg: USize) is
 begin
     unsafe
         while AtomicLoad<UInt32>(@PreemptStop) = 0 do
@@ -403,7 +403,7 @@ begin
     SchedSetPreempt(false);
 end RunElf64SelfTests;
 
-export cdecl procedure kmain(mbMagic: UInt32; mbInfoAddr: USize) is
+export extern c procedure kmain(mbMagic: UInt32; mbInfoAddr: USize) is
 var
     vgaAddr: USize;
     kmainAddr: USize;

@@ -23,7 +23,7 @@ function ShellSpanEqualsCStr(sp: Span<UInt8>; literal: CStr) return Bool;
 function ShellMatchCommandId(line: Span<UInt8>) return Int32;
 function ShellExecuteLine(line: Span<UInt8>) return Bool;
 procedure ShellRunSelfTests;
-cdecl procedure ShellTaskMain(arg: USize);
+extern c procedure ShellTaskMain(arg: USize);
 
 implementation
 
@@ -610,7 +610,7 @@ begin
     Assert(ShellMatchCommandId(SubSpan(SpanFromArray(testBuf), 0, testLen)) = CMD_UNKNOWN, "Span match desconhecido falhou");
 end ShellRunSelfTests;
 
-cdecl procedure ShellTaskMain(arg: USize) is
+extern c procedure ShellTaskMain(arg: USize) is
 var
     lineBuf: array[128] of UInt8 := Default(array[128] of UInt8);
     lineLen: Int32;
