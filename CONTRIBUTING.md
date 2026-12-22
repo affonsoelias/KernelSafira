@@ -12,6 +12,8 @@ Make sure the following tools are installed (Windows + PowerShell + MSYS2 UCRT64
 - Free Pascal `3.2.2` (`ppcx64.exe`)
 - MSYS2 UCRT64: `clang.exe` (or `x86_64-elf-gcc.exe`), `x86_64-elf-as.exe`, `x86_64-elf-ld.exe`, `x86_64-elf-objcopy.exe`, and `qemu-system-x86_64.exe`
 
+For step-by-step installation instructions (including MSYS2 packages), see [Windows Setup (Step-by-Step)](README.md#windows-setup-step-by-step).
+
 You can verify QEMU's transitive DLL health (especially after MSYS2 updates) with:
 ```powershell
 delsafec doctor --check-dlls=C:\msys64\ucrt64\bin\qemu-system-x86_64.exe

@@ -148,6 +148,39 @@ Verified environment on Windows (PowerShell + MSYS2 UCRT64):
 
 > **Note:** Tool paths are defined at the top of [`scripts/build.ps1`](scripts/build.ps1) and [`scripts/run.ps1`](scripts/run.ps1) (`delsafec` is resolved from `PATH` with a local fallback). Update those variables if your tools are installed elsewhere.
 
+### Windows Setup (Step-by-Step)
+
+1. **Install MSYS2 (`C:\msys64`):**
+   - Download and install MSYS2 from https://www.msys2.org/.
+   - Open the **MSYS2 UCRT64** terminal and update packages:
+     ```bash
+     pacman -Syu
+     ```
+     *(If MSYS2 closes after updating core packages, reopen **MSYS2 UCRT64** and run `pacman -Syu` again.)*
+   - Install the cross-binutils, Clang, and QEMU packages:
+     ```bash
+     pacman -S --needed \
+       mingw-w64-ucrt-x86_64-x86_64-elf-binutils \
+       mingw-w64-ucrt-x86_64-clang \
+       mingw-w64-ucrt-x86_64-qemu
+     ```
+   - *(Optional)* Add `C:\msys64\ucrt64\bin` to your Windows `PATH` so tools are accessible directly from PowerShell.
+
+2. **Install DelSafe (`delsafec`):**
+   - Clone or install DelSafe from https://github.com/affonsoelias/DelSafe.
+   - Add its `bin/` directory to your Windows `PATH`.
+
+3. **Install Free Pascal 3.2.2 (`ppcx64.exe`, optional for C99-only builds):**
+   - Install Lazarus (https://www.lazarus-ide.org/) or standalone Free Pascal `3.2.2`.
+   - Default expected path: `C:\lazarus\fpc\3.2.2\bin\x86_64-win64\ppcx64.exe`.
+   - Required only for the default Pascal backend (`-Backend pascal`); not needed if you only build with `-Backend c`.
+
+4. **Verify the environment (PowerShell):**
+   ```powershell
+   delsafec doctor --check-dlls=C:\msys64\ucrt64\bin\qemu-system-x86_64.exe
+   ```
+   - *Troubleshooting:* If QEMU fails to launch with exit code `-1073741515` (`STATUS_DLL_NOT_FOUND`) after an MSYS2 update, run `pacman -Syu` in **MSYS2 UCRT64**. If a specific DLL remains out of sync (e.g., `libcurl-4.dll` expecting an older OpenSSL ABI), reinstall the owning package reported by `pacman -Qo` (for example: `pacman -S mingw-w64-ucrt-x86_64-curl`).
+
 ---
 
 ## Building, Running & Testing
