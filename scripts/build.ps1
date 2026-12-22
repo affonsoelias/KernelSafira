@@ -1,6 +1,6 @@
 # ==============================================================================
 # Kernel Safira — build.ps1
-# Script PowerShell para compilacao e linkagem automatizada do Kernel
+# PowerShell script for automated kernel build and linking
 # Pipeline: GAS (Intel) + DelSafe -> Free Pascal ou C99 (Clang/GCC ELF) + GNU LD
 # ==============================================================================
 
@@ -18,7 +18,7 @@ $GenDir = Join-Path $ProjectDir "generated"
 $GenCDir = Join-Path $ProjectDir "generated_c"
 $BuildDir = Join-Path $ProjectDir "build"
 
-# Ferramentas detectadas no ambiente local
+# Tools detected in the local environment
 $DELSAFEC_BIN = (Get-Command "delsafec" -ErrorAction SilentlyContinue).Source
 if (-not $DELSAFEC_BIN) {
     $DELSAFEC_BIN = "C:\Users\Pichau\Documents\DelSafe\bin\delsafec.exe"
@@ -36,10 +36,10 @@ if ($Backend -eq "pascal") {
 }
 
 Write-Host "============================================================" -ForegroundColor Cyan
-Write-Host "  Compilando Kernel Safira (GAS Intel + DelSafe -> $BackendLabel)" -ForegroundColor Cyan
+Write-Host "  Building Kernel Safira (GAS Intel + DelSafe -> $BackendLabel)" -ForegroundColor Cyan
 Write-Host "============================================================" -ForegroundColor Cyan
 
-# 1. Preparar pastas build e generated/generated_c
+# 1. Prepare build and generated/generated_c directories
 if (-not (Test-Path $BuildDir)) {
     New-Item -ItemType Directory -Path $BuildDir | Out-Null
 } else {
@@ -51,17 +51,17 @@ if ($Backend -eq "pascal") {
     if (-not (Test-Path $GenCDir)) { New-Item -ItemType Directory -Path $GenCDir | Out-Null }
 }
 
-# 2. Montar Assembly de Boot e ISRs com GNU Assembler (GAS - Sintaxe Intel)
-Write-Host "[1/6] Montando boot.s e isr.s com GNU Assembler (GAS - Intel)..." -ForegroundColor Yellow
+# 2. Assemble boot and ISR routines with GNU Assembler (GAS - Intel syntax)
+Write-Host "[1/6] Assembling boot.s and isr.s with GNU Assembler (GAS - Intel)..." -ForegroundColor Yellow
 $bootSource = Join-Path $SrcDir "boot\boot.s"
 $bootObj = Join-Path $BuildDir "boot.o"
 & $AS_BIN $bootSource -o $bootObj
-if ($LASTEXITCODE -ne 0) { throw "Falha ao montar boot.s com GAS" }
+if ($LASTEXITCODE -ne 0) { throw "Failed to assemble boot.s with GAS" }
 
 $isrSource = Join-Path $SrcDir "arch\isr.s"
 $isrObj = Join-Path $BuildDir "isr.o"
 & $AS_BIN $isrSource -o $isrObj
-if ($LASTEXITCODE -ne 0) { throw "Falha ao montar isr.s com GAS" }
+if ($LASTEXITCODE -ne 0) { throw "Failed to assemble isr.s with GAS" }
 
 $delsModules = @(
     (Join-Path $SrcDir "arch\ports.dels"),
@@ -91,26 +91,26 @@ $kernel64Elf = Join-Path $BuildDir "kernel64.elf"
 $kernelElf = Join-Path $BuildDir "kernel.elf"
 
 if ($Backend -eq "pascal") {
-    # 3. Transpilar modulos DelSafe -> Object Pascal Bare-Metal (--freestanding)
-    Write-Host "[2/6] Transpilando modulos DelSafe -> Pascal (--freestanding)..." -ForegroundColor Yellow
+    # 3. Transpile DelSafe modules -> bare-metal Object Pascal (--freestanding)
+    Write-Host "[2/6] Transpiling DelSafe modules -> Pascal (--freestanding)..." -ForegroundColor Yellow
     Push-Location $ProjectDir
     try {
         foreach ($mod in $delsModules) {
             & $DELSAFEC_BIN emit pascal $mod --unit --freestanding --silent --out-dir="$GenDir"
-            if ($LASTEXITCODE -ne 0) { throw "Falha ao transpilar $mod com DelSafe" }
+            if ($LASTEXITCODE -ne 0) { throw "Failed to transpile $mod with DelSafe" }
         }
     } finally {
         Pop-Location
     }
 
-    # 4. Compilar unidade System bare-metal (-Us)
-    Write-Host "[3/6] Compilando RTL bare-metal (system.pas)..." -ForegroundColor Yellow
+    # 4. Compile bare-metal System unit (-Us)
+    Write-Host "[3/6] Compiling bare-metal RTL (system.pas)..." -ForegroundColor Yellow
     $systemPas = Join-Path $SrcDir "rtl\system.pas"
     & $FPC_BIN -n -Tlinux -Us -Cn -FD"$BINUTILS_DIR" -XPx86_64-elf- -Fu"$BuildDir" -FE"$BuildDir" -FU"$BuildDir" $systemPas
-    if ($LASTEXITCODE -ne 0) { throw "Falha ao compilar system.pas" }
+    if ($LASTEXITCODE -ne 0) { throw "Failed to compile system.pas" }
 
-    # 5. Compilar Units Pascal geradas pelo DelSafe na ordem de dependencias
-    Write-Host "[4/6] Compilando units Pascal geradas (ports, spinlock, serial, console, gdt, pic, pit, keyboard, multiboot, pmm, heap, vmm, vfs, tarfs, sched, elf64, syscall, idt, shell, kernel)..." -ForegroundColor Yellow
+    # 5. Compile DelSafe-generated Pascal units in dependency order
+    Write-Host "[4/6] Compiling generated Pascal units (ports, spinlock, serial, console, gdt, pic, pit, keyboard, multiboot, pmm, heap, vmm, vfs, tarfs, sched, elf64, syscall, idt, shell, kernel)..." -ForegroundColor Yellow
     $genUnits = @(
         (Join-Path $GenDir "ports.pas"),
         (Join-Path $GenDir "spinlock.pas"),
@@ -135,7 +135,7 @@ if ($Backend -eq "pascal") {
     )
     foreach ($unitPas in $genUnits) {
         & $FPC_BIN -n -Tlinux -Cn -O1 -FD"$BINUTILS_DIR" -XPx86_64-elf- -Fu"$BuildDir" -FE"$BuildDir" -FU"$BuildDir" $unitPas
-        if ($LASTEXITCODE -ne 0) { throw "Falha ao compilar $unitPas com FPC" }
+        if ($LASTEXITCODE -ne 0) { throw "Failed to compile $unitPas with FPC" }
     }
 
     $objects = @(
@@ -164,20 +164,20 @@ if ($Backend -eq "pascal") {
         (Join-Path $BuildDir "system.o")
     )
 } else {
-    # 3. Transpilar modulos DelSafe -> C99 Bare-Metal (--unit --freestanding)
-    Write-Host "[2/6] Transpilando modulos DelSafe -> C99 (.h/.c --freestanding)..." -ForegroundColor Yellow
+    # 3. Transpile DelSafe modules -> bare-metal C99 (--unit --freestanding)
+    Write-Host "[2/6] Transpiling DelSafe modules -> C99 (.h/.c --freestanding)..." -ForegroundColor Yellow
     Push-Location $ProjectDir
     try {
         foreach ($mod in $delsModules) {
             & $DELSAFEC_BIN emit c $mod --unit --freestanding --silent --out-dir="$GenCDir"
-            if ($LASTEXITCODE -ne 0) { throw "Falha ao transpilar $mod para C99 com DelSafe" }
+            if ($LASTEXITCODE -ne 0) { throw "Failed to transpile $mod to C99 with DelSafe" }
         }
     } finally {
         Pop-Location
     }
 
-    # 4. Localizar Cross-Compiler C99 (Clang padrão + deteccao opcional de x86_64-elf-gcc)
-    Write-Host "[3/6] Localizando compilador C99 freestanding..." -ForegroundColor Yellow
+    # 4. Locate C99 cross-compiler (Clang default + optional x86_64-elf-gcc fallback)
+    Write-Host "[3/6] Locating freestanding C99 compiler..." -ForegroundColor Yellow
     $CLANG_BIN = "C:\msys64\ucrt64\bin\clang.exe"
     if (-not (Test-Path $CLANG_BIN)) {
         $clangCmd = Get-Command "clang" -ErrorAction SilentlyContinue
@@ -201,17 +201,17 @@ if ($Backend -eq "pascal") {
     } elseif ($XGCC_BIN) {
         $CC_BIN = $XGCC_BIN
     } else {
-        throw "Nenhum compilador C99 cross-ELF encontrado (clang.exe ou x86_64-elf-gcc.exe)."
+        throw "No cross-ELF C99 compiler found (clang.exe or x86_64-elf-gcc.exe)."
     }
 
-    # 5. Compilar unidades C geradas para objetos ELF64
-    Write-Host "[4/6] Compilando unidades C99 geradas (ports, spinlock, serial, console, gdt, pic, pit, keyboard, multiboot, pmm, heap, vmm, vfs, tarfs, sched, elf64, syscall, idt, shell, kernel)..." -ForegroundColor Yellow
+    # 5. Compile generated C units into ELF64 objects
+    Write-Host "[4/6] Compiling generated C99 units (ports, spinlock, serial, console, gdt, pic, pit, keyboard, multiboot, pmm, heap, vmm, vfs, tarfs, sched, elf64, syscall, idt, shell, kernel)..." -ForegroundColor Yellow
     $cModules = @("ports", "spinlock", "serial", "console", "gdt", "pic", "pit", "keyboard", "multiboot", "pmm", "heap", "vmm", "vfs", "tarfs", "sched", "elf64", "syscall", "idt", "shell", "kernel")
     foreach ($m in $cModules) {
         $srcC = Join-Path $GenCDir "$m.c"
         $outObj = Join-Path $BuildDir "$m.o"
         & $CC_BIN @ccArgsBase $srcC -o $outObj
-        if ($LASTEXITCODE -ne 0) { throw "Falha ao compilar $srcC com $CC_BIN" }
+        if ($LASTEXITCODE -ne 0) { throw "Failed to compile $srcC with $CC_BIN" }
     }
 
     $objects = @(
@@ -240,19 +240,19 @@ if ($Backend -eq "pascal") {
     )
 }
 
-# 6. Linkagem final com script linker.ld
-Write-Host "[5/6] Linkando kernel64.elf..." -ForegroundColor Yellow
+# 6. Final link with linker.ld
+Write-Host "[5/6] Linking kernel64.elf..." -ForegroundColor Yellow
 & $LD_BIN -T $linkerScript $objects -o $kernel64Elf
-if ($LASTEXITCODE -ne 0) { throw "Falha na linkagem com x86_64-elf-ld" }
+if ($LASTEXITCODE -ne 0) { throw "Linking failed with x86_64-elf-ld" }
 
-# 7. Converter para container ELF32 compativel com o Multiboot 1 do QEMU
-Write-Host "[6/6] Gerando kernel.elf Multiboot 1..." -ForegroundColor Yellow
+# 7. Convert to ELF32 container compatible with QEMU Multiboot 1
+Write-Host "[6/6] Generating Multiboot 1 kernel.elf..." -ForegroundColor Yellow
 & $OBJCOPY_BIN -O elf32-i386 $kernel64Elf $kernelElf
-if ($LASTEXITCODE -ne 0) { throw "Falha no objcopy para container Multiboot" }
+if ($LASTEXITCODE -ne 0) { throw "objcopy failed while wrapping Multiboot container" }
 
 $size = (Get-Item $kernelElf).Length
 
-# 8. Compilar binario de usuario Ring 3 (hello.elf) e empacotar initrd.tar (USTAR POSIX)
+# 8. Build Ring 3 user program (hello.elf) and pack initrd.tar (POSIX USTAR)
 $UserDir = Join-Path $ProjectDir "user"
 $UserHelloS = Join-Path $UserDir "hello.s"
 $UserLd = Join-Path $UserDir "user.ld"
@@ -260,9 +260,9 @@ $UserHelloObj = Join-Path $BuildDir "hello_user.o"
 $UserHelloElf = Join-Path $BuildDir "hello.elf"
 if ((Test-Path $UserHelloS) -and (Test-Path $UserLd)) {
     & $AS_BIN $UserHelloS -o $UserHelloObj
-    if ($LASTEXITCODE -ne 0) { throw "Falha ao montar user\hello.s com GAS" }
+    if ($LASTEXITCODE -ne 0) { throw "Failed to assemble user\hello.s with GAS" }
     & $LD_BIN -T $UserLd -z "max-page-size=0x1000" -static $UserHelloObj -o $UserHelloElf
-    if ($LASTEXITCODE -ne 0) { throw "Falha ao linkar user\hello.elf com ld" }
+    if ($LASTEXITCODE -ne 0) { throw "Failed to link user\hello.elf with ld" }
 }
 
 $InitrdDir = Join-Path $ProjectDir "initrd"
@@ -317,9 +317,9 @@ if (Test-Path $InitrdDir) {
     [System.IO.File]::WriteAllBytes($InitrdTar, $tarStream.ToArray())
     $tarStream.Dispose()
     $tarSize = (Get-Item $InitrdTar).Length
-    Write-Host "[INITRD] Arquivo USTAR gerado em: $InitrdTar ($tarSize bytes)" -ForegroundColor Cyan
+    Write-Host "[INITRD] USTAR archive generated at: $InitrdTar ($tarSize bytes)" -ForegroundColor Cyan
 }
 
 Write-Host ""
-Write-Host "[SUCESSO] Binario ($Backend) gerado em: $kernelElf ($size bytes)" -ForegroundColor Green
+Write-Host "[SUCCESS] Binary ($Backend) generated at: $kernelElf ($size bytes)" -ForegroundColor Green
 Write-Host "============================================================" -ForegroundColor Green

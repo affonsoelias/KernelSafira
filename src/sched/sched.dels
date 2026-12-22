@@ -180,7 +180,7 @@ begin
         Tasks[i].exitCode := 0;
     end for;
 
-    // Tarefa 0 representa o fluxo principal (kmain)
+    // Task 0 represents the main kernel flow (kmain)
     Tasks[0].id := 0;
     Tasks[0].state := TASK_RUNNING;
     CurrentTask := 0;
@@ -414,7 +414,7 @@ begin
         return -1;
     end if;
 
-    // Copiar codigo de usuario para a pagina fisica alocada
+    // Copy user code into the allocated physical page
     unsafe
         k := 0;
         while k < codeLen do

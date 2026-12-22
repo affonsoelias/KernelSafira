@@ -19,7 +19,7 @@ function KeyboardGetCount return UInt64;
 implementation
 
 const
-    // Scancodes US Set 1 (indices 0..57): '.' marca teclas nao imprimiveis tratadas a parte
+    // US Set 1 scancodes (indices 0..57): '.' marks non-printable keys handled separately
     KEYMAP_LOWER: CStr = "..1234567890-=..qwertyuiop[]..asdfghjkl;'`.\\zxcvbnm,./.*. ";
     KEYMAP_UPPER: CStr = "..!@#$%^&*()_+..QWERTYUIOP{}..ASDFGHJKL:\"~.|ZXCVBNM<>?.*. ";
 
@@ -120,7 +120,7 @@ var
 begin
     scancode := InPortB(KBD_DATA_PORT);
 
-    // Left/Right Shift make ($2A / $36) e break ($AA / $B6)
+    // Left/Right Shift make ($2A / $36) and break ($AA / $B6)
     if (scancode = $2A) or (scancode = $36) then
         ShiftPressed := true;
         return;
@@ -129,7 +129,7 @@ begin
         return;
     end if;
 
-    // Ignorar break codes (bit 7 ativo)
+    // Ignore break codes (bit 7 set)
     if (scancode and $80) <> 0 then
         return;
     end if;
@@ -150,7 +150,7 @@ begin
         return;
     end if;
 
-    // Intervalo principal de teclas imprimiveis Set 1: $02..'9'/$0D('='), $10..$1B, $1E..$29, $2B..$35
+    // Main printable Set 1 key range: $02..'9'/$0D('='), $10..$1B, $1E..$29, $2B..$35
     if ((scancode >= $02) and (scancode <= $0D)) or
        ((scancode >= $10) and (scancode <= $1B)) or
        ((scancode >= $1E) and (scancode <= $29)) or

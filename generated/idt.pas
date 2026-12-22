@@ -233,7 +233,7 @@ begin
   begin
     if (vec < UInt64(32)) then
     begin
-      SerialWriteStr(PChar('[EXCEPTION] Vetor #'#0));
+      SerialWriteStr(PChar('[EXCEPTION] Vector #'#0));
       SerialWriteDec(vec);
       SerialWriteStr(PChar(' | err='#0));
       SerialWriteHex(err);
@@ -241,7 +241,7 @@ begin
       SerialWriteHex(ripAddr);
       SerialWriteLn(PChar(#0));
       ConsoleSetColor(COLOR_WHITE, COLOR_RED);
-      ConsoleWriteStr(PChar(' [EXCEPTION] Vetor #'#0));
+      ConsoleWriteStr(PChar(' [EXCEPTION] Vector #'#0));
       ConsoleWriteDec(vec);
       ConsoleWriteStr(PChar(' | RIP='#0));
       ConsoleWriteHex(ripAddr);

@@ -206,7 +206,7 @@ bool ShellExecuteLine(DelSafeSpan_UInt8 line) {
                         if ((cmdId == CMD_CLEAR)) {
                             ConsoleClear();
                             ConsoleSetColor(COLOR_LIGHT_CYAN, COLOR_BLUE);
-                            ConsoleWriteLn(" KERNEL SAFIRA v1.0 - Shell Interativo (Ring 0 + Ring 3 ELF64)");
+                            ConsoleWriteLn(" KERNEL SAFIRA v1.0 - Interactive Shell (Ring 0 + Ring 3 ELF64)");
                             ConsoleSetColor(COLOR_WHITE, COLOR_BLUE);
                             return true;
                         } else {
@@ -233,7 +233,7 @@ bool ShellExecuteLine(DelSafeSpan_UInt8 line) {
                                                 return true;
                                             } else {
                                                 if ((cmdId == CMD_REBOOT)) {
-                                                    ShellWriteBothLn("Reiniciando sistema via controlador 8042...");
+                                                    ShellWriteBothLn("Rebooting system via 8042 controller...");
                                                     OutPortB(0x64, 0xFE);
                                                     HaltForever();
                                                 }
@@ -248,7 +248,7 @@ bool ShellExecuteLine(DelSafeSpan_UInt8 line) {
             }
         }
     }
-    ShellWriteBothLn("Comando desconhecido. Digite 'help'.");
+    ShellWriteBothLn("Unknown command. Type 'help'.");
     return false;
     return result;
 }
@@ -263,47 +263,47 @@ void ShellRunSelfTests(void) {
     testLen = 0;
     while (KeyboardTryReadChar((&(ch)))) {
     }
-    do { if (!((!KeyboardHasChar()))) { DelSafePanic("Buffer de teclado deveria iniciar vazio", "shell", 551); } } while (0);
-    do { if (!(KeyboardPushChar('A'))) { DelSafePanic("Falha push A", "shell", 554); } } while (0);
-    do { if (!(KeyboardPushChar('B'))) { DelSafePanic("Falha push B", "shell", 555); } } while (0);
-    do { if (!(KeyboardPushChar('C'))) { DelSafePanic("Falha push C", "shell", 556); } } while (0);
-    do { if (!(KeyboardHasChar())) { DelSafePanic("Buffer deveria ter caracteres", "shell", 557); } } while (0);
-    do { if (!((KeyboardTryReadChar((&(ch))) && (ch == 'A')))) { DelSafePanic("FIFO teclado esperava A", "shell", 559); } } while (0);
-    do { if (!((KeyboardTryReadChar((&(ch))) && (ch == 'B')))) { DelSafePanic("FIFO teclado esperava B", "shell", 560); } } while (0);
-    do { if (!((KeyboardTryReadChar((&(ch))) && (ch == 'C')))) { DelSafePanic("FIFO teclado esperava C", "shell", 561); } } while (0);
-    do { if (!((!KeyboardHasChar()))) { DelSafePanic("Buffer deveria esvaziar apos 3 reads", "shell", 562); } } while (0);
+    do { if (!((!KeyboardHasChar()))) { DelSafePanic("Keyboard buffer should start empty", "shell", 551); } } while (0);
+    do { if (!(KeyboardPushChar('A'))) { DelSafePanic("Failed to push A", "shell", 554); } } while (0);
+    do { if (!(KeyboardPushChar('B'))) { DelSafePanic("Failed to push B", "shell", 555); } } while (0);
+    do { if (!(KeyboardPushChar('C'))) { DelSafePanic("Failed to push C", "shell", 556); } } while (0);
+    do { if (!(KeyboardHasChar())) { DelSafePanic("Buffer should contain characters", "shell", 557); } } while (0);
+    do { if (!((KeyboardTryReadChar((&(ch))) && (ch == 'A')))) { DelSafePanic("Keyboard FIFO expected A", "shell", 559); } } while (0);
+    do { if (!((KeyboardTryReadChar((&(ch))) && (ch == 'B')))) { DelSafePanic("Keyboard FIFO expected B", "shell", 560); } } while (0);
+    do { if (!((KeyboardTryReadChar((&(ch))) && (ch == 'C')))) { DelSafePanic("Keyboard FIFO expected C", "shell", 561); } } while (0);
+    do { if (!((!KeyboardHasChar()))) { DelSafePanic("Buffer should be empty after 3 reads", "shell", 562); } } while (0);
     for (i = 0; i <= 149; i++) {
-        do { if (!(KeyboardPushChar('X'))) { DelSafePanic("Falha push wrap-around", "shell", 566); } } while (0);
-        do { if (!((KeyboardTryReadChar((&(ch))) && (ch == 'X')))) { DelSafePanic("Falha pop wrap-around", "shell", 567); } } while (0);
+        do { if (!(KeyboardPushChar('X'))) { DelSafePanic("Failed push during wrap-around", "shell", 566); } } while (0);
+        do { if (!((KeyboardTryReadChar((&(ch))) && (ch == 'X')))) { DelSafePanic("Failed pop during wrap-around", "shell", 567); } } while (0);
     }
-    do { if (!((!KeyboardHasChar()))) { DelSafePanic("Buffer deveria estar vazio apos wrap-around", "shell", 569); } } while (0);
+    do { if (!((!KeyboardHasChar()))) { DelSafePanic("Buffer should be empty after wrap-around", "shell", 569); } } while (0);
     testLen = ShellLoadTestSpan(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), "  help  ");
     sp = DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 573);
-    do { if (!((ShellMatchCommandId(sp) == CMD_HELP))) { DelSafePanic("Span match help falhou", "shell", 574); } } while (0);
+    do { if (!((ShellMatchCommandId(sp) == CMD_HELP))) { DelSafePanic("Span match help failed", "shell", 574); } } while (0);
     testLen = ShellLoadTestSpan(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), "mem");
-    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 577)) == CMD_MEM))) { DelSafePanic("Span match mem falhou", "shell", 577); } } while (0);
+    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 577)) == CMD_MEM))) { DelSafePanic("Span match mem failed", "shell", 577); } } while (0);
     testLen = ShellLoadTestSpan(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), "\ttasks\r");
-    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 580)) == CMD_TASKS))) { DelSafePanic("Span match tasks falhou", "shell", 580); } } while (0);
+    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 580)) == CMD_TASKS))) { DelSafePanic("Span match tasks failed", "shell", 580); } } while (0);
     testLen = ShellLoadTestSpan(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), "uptime");
-    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 583)) == CMD_UPTIME))) { DelSafePanic("Span match uptime falhou", "shell", 583); } } while (0);
+    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 583)) == CMD_UPTIME))) { DelSafePanic("Span match uptime failed", "shell", 583); } } while (0);
     testLen = ShellLoadTestSpan(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), "clear");
-    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 586)) == CMD_CLEAR))) { DelSafePanic("Span match clear falhou", "shell", 586); } } while (0);
+    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 586)) == CMD_CLEAR))) { DelSafePanic("Span match clear failed", "shell", 586); } } while (0);
     testLen = ShellLoadTestSpan(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), "test");
-    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 589)) == CMD_TEST))) { DelSafePanic("Span match test falhou", "shell", 589); } } while (0);
+    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 589)) == CMD_TEST))) { DelSafePanic("Span match test failed", "shell", 589); } } while (0);
     testLen = ShellLoadTestSpan(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), "reboot");
-    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 592)) == CMD_REBOOT))) { DelSafePanic("Span match reboot falhou", "shell", 592); } } while (0);
+    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 592)) == CMD_REBOOT))) { DelSafePanic("Span match reboot failed", "shell", 592); } } while (0);
     testLen = ShellLoadTestSpan(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), "ls");
-    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 595)) == CMD_LS))) { DelSafePanic("Span match ls falhou", "shell", 595); } } while (0);
+    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 595)) == CMD_LS))) { DelSafePanic("Span match ls failed", "shell", 595); } } while (0);
     testLen = ShellLoadTestSpan(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), "cat readme.txt");
-    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 598)) == CMD_CAT))) { DelSafePanic("Span match cat falhou", "shell", 598); } } while (0);
+    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 598)) == CMD_CAT))) { DelSafePanic("Span match cat failed", "shell", 598); } } while (0);
     testLen = ShellLoadTestSpan(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), "user");
-    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 601)) == CMD_USER))) { DelSafePanic("Span match user falhou", "shell", 601); } } while (0);
+    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 601)) == CMD_USER))) { DelSafePanic("Span match user failed", "shell", 601); } } while (0);
     testLen = ShellLoadTestSpan(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), "exec hello.elf");
-    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 604)) == CMD_EXEC))) { DelSafePanic("Span match exec falhou", "shell", 604); } } while (0);
+    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 604)) == CMD_EXEC))) { DelSafePanic("Span match exec failed", "shell", 604); } } while (0);
     testLen = ShellLoadTestSpan(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), "   ");
-    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 607)) == CMD_EMPTY))) { DelSafePanic("Span match vazio falhou", "shell", 607); } } while (0);
-    testLen = ShellLoadTestSpan(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), "invalido");
-    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 610)) == CMD_UNKNOWN))) { DelSafePanic("Span match desconhecido falhou", "shell", 610); } } while (0);
+    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 607)) == CMD_EMPTY))) { DelSafePanic("Span match empty failed", "shell", 607); } } while (0);
+    testLen = ShellLoadTestSpan(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), "invalid");
+    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 610)) == CMD_UNKNOWN))) { DelSafePanic("Span match unknown failed", "shell", 610); } } while (0);
 }
 
 void ShellTaskMain(uintptr_t arg) {
@@ -413,18 +413,18 @@ static DelSafeSpan_UInt8 ShellArgsAfterFirstToken(DelSafeSpan_UInt8 trimmed) {
 }
 
 static void ShellCmdHelp(void) {
-    ShellWriteBothLn("Comandos disponiveis no Kernel Safira:");
-    ShellWriteBothLn("  help       - Lista os comandos suportados");
-    ShellWriteBothLn("  mem        - Exibe estatisticas de PMM, Heap e VMM (4 KB)");
-    ShellWriteBothLn("  tasks      - Exibe tarefas ativas e contadores do Scheduler");
-    ShellWriteBothLn("  uptime     - Exibe tempo decorrido e ticks do PIT (100 Hz)");
-    ShellWriteBothLn("  ls         - Lista os arquivos montados no VFS/InitRD");
-    ShellWriteBothLn("  cat <arq>  - Exibe o conteudo de um arquivo no VFS");
-    ShellWriteBothLn("  user       - Executa tarefa demo em Ring 3 via int 0x80");
-    ShellWriteBothLn("  exec <arq> - Carrega e executa binario ELF64 do VFS em Ring 3");
-    ShellWriteBothLn("  clear      - Limpa o console VGA");
-    ShellWriteBothLn("  test       - Executa verificacao ao vivo de PMM + Heap");
-    ShellWriteBothLn("  reboot     - Reinicia a maquina via controlador 8042");
+    ShellWriteBothLn("Available commands in Kernel Safira:");
+    ShellWriteBothLn("  help       - List supported commands");
+    ShellWriteBothLn("  mem        - Show PMM, Heap, and VMM (4 KB) statistics");
+    ShellWriteBothLn("  tasks      - Show active tasks and Scheduler counters");
+    ShellWriteBothLn("  uptime     - Show elapsed time and PIT ticks (100 Hz)");
+    ShellWriteBothLn("  ls         - List files mounted in VFS/InitRD");
+    ShellWriteBothLn("  cat <file> - Display the contents of a file in VFS");
+    ShellWriteBothLn("  user       - Run demo task in Ring 3 via int 0x80");
+    ShellWriteBothLn("  exec <elf> - Load and execute an ELF64 binary from VFS in Ring 3");
+    ShellWriteBothLn("  clear      - Clear the VGA console");
+    ShellWriteBothLn("  test       - Run live PMM + Heap self-check");
+    ShellWriteBothLn("  reboot     - Reboot the machine via the 8042 controller");
 }
 
 static void ShellCmdMem(void) {
@@ -434,27 +434,27 @@ static void ShellCmdMem(void) {
     freeF = PmmGetFreeFrames();
     usedF = PmmGetUsedFrames();
     totalF = PmmGetTotalFrames();
-    ShellWriteBothStr("PMM (4 KB): livres=");
+    ShellWriteBothStr("PMM (4 KB): free=");
     ShellWriteBothDec(((uint64_t)(freeF)));
-    ShellWriteBothStr(" | usados=");
+    ShellWriteBothStr(" | used=");
     ShellWriteBothDec(((uint64_t)(usedF)));
     ShellWriteBothStr(" | total=");
     ShellWriteBothDec(((uint64_t)(totalF)));
     ShellWriteBothStr(" (");
     ShellWriteBothDec((((uint64_t)(freeF)) * 4));
-    ShellWriteBothLn(" KB livres)");
-    ShellWriteBothStr("Heap      : usados=");
+    ShellWriteBothLn(" KB free)");
+    ShellWriteBothStr("Heap      : used=");
     ShellWriteBothDec(((uint64_t)(HeapGetUsedBytes())));
-    ShellWriteBothStr(" B | livres=");
+    ShellWriteBothStr(" B | free=");
     ShellWriteBothDec(((uint64_t)(HeapGetFreeBytes())));
-    ShellWriteBothStr(" B | blocos=");
+    ShellWriteBothStr(" B | blocks=");
     ShellWriteBothDec(((uint64_t)(HeapGetBlockCount())));
     ShellWriteBothStr(" | base=");
     ShellWriteBothHex(((uint64_t)(HeapGetBaseAddr())));
     ShellWriteBothNewLine();
     ShellWriteBothStr("VMM (4 KB): cr3=");
     ShellWriteBothHex(((uint64_t)(VmmGetCr3())));
-    ShellWriteBothStr(" | paginas_mapeadas=");
+    ShellWriteBothStr(" | mapped_pages=");
     ShellWriteBothDec(((uint64_t)(VmmGetMappedPages())));
     ShellWriteBothNewLine();
 }
@@ -462,9 +462,9 @@ static void ShellCmdMem(void) {
 static void ShellCmdTasks(void) {
     int32_t i;
     uint32_t st;
-    ShellWriteBothStr("Scheduler : atual=");
+    ShellWriteBothStr("Scheduler : current=");
     ShellWriteBothDec(((uint64_t)(SchedGetCurrentId())));
-    ShellWriteBothStr(" | ativas=");
+    ShellWriteBothStr(" | active=");
     ShellWriteBothDec(((uint64_t)(SchedGetActiveTaskCount())));
     ShellWriteBothStr(" | coop=");
     ShellWriteBothDec(SchedGetCoopSwitches());
@@ -476,7 +476,7 @@ static void ShellCmdTasks(void) {
         if ((st != TASK_UNUSED)) {
             ShellWriteBothStr("  TCB #");
             ShellWriteBothDec(((uint64_t)(i)));
-            ShellWriteBothStr(" : estado=");
+            ShellWriteBothStr(" : state=");
             if ((st == TASK_RUNNING)) {
                 ShellWriteBothStr("RUNNING ");
             } else {
@@ -522,24 +522,24 @@ static void ShellCmdTest(void) {
     void* blk = NULL;
     uint64_t* q = NULL;
     f = PmmAllocFrame();
-    do { if (!((f != 0))) { DelSafePanic("Falha PMM em comando test", "shell", 310); } } while (0);
+    do { if (!((f != 0))) { DelSafePanic("PMM allocation failed in test command", "shell", 310); } } while (0);
     // unsafe block
     {
         p = ((uint64_t*)(uintptr_t)(f));
         ((*(volatile uint64_t*)(p)) = (0x0053414649524121));
-        do { if (!(((*(volatile uint64_t*)(p)) == 0x0053414649524121))) { DelSafePanic("Falha R/W PMM em test", "shell", 314); } } while (0);
+        do { if (!(((*(volatile uint64_t*)(p)) == 0x0053414649524121))) { DelSafePanic("PMM R/W check failed in test command", "shell", 314); } } while (0);
     }
     PmmFreeFrame(f);
     blk = GetMem(128);
-    do { if (!((blk != NULL))) { DelSafePanic("Falha Heap em comando test", "shell", 319); } } while (0);
+    do { if (!((blk != NULL))) { DelSafePanic("Heap allocation failed in test command", "shell", 319); } } while (0);
     // unsafe block
     {
         q = ((uint64_t*)(uintptr_t)(((uintptr_t)(uintptr_t)(blk))));
         ((*(volatile uint64_t*)(q)) = (0x123456789ABCDEF0));
-        do { if (!(((*(volatile uint64_t*)(q)) == 0x123456789ABCDEF0))) { DelSafePanic("Falha R/W Heap em test", "shell", 323); } } while (0);
+        do { if (!(((*(volatile uint64_t*)(q)) == 0x123456789ABCDEF0))) { DelSafePanic("Heap R/W check failed in test command", "shell", 323); } } while (0);
     }
     FreeMem(blk);
-    ShellWriteBothLn("[OK] PMM (1 frame 4 KB) + Heap (128 B) validados ao vivo.");
+    ShellWriteBothLn("[OK] PMM (1x 4 KB frame) + Heap (128 B) verified live.");
 }
 
 static void ShellCmdLs(void) {
@@ -551,7 +551,7 @@ static void ShellCmdLs(void) {
     cnt = VfsGetNodeCount();
     ShellWriteBothStr("VFS InitRD (");
     ShellWriteBothDec(((uint64_t)(cnt)));
-    ShellWriteBothLn(" arquivos):");
+    ShellWriteBothLn(" files):");
     for (i = 0; i <= (cnt - 1); i++) {
         nLen = VfsGetNodeName(i, ((DelSafeSpan_UInt8){ &((nameBuf)[0]), (size_t)64 }));
         ShellWriteBothStr("  ");
@@ -573,12 +573,12 @@ static void ShellCmdCat(DelSafeSpan_UInt8 argSpan) {
     uint8_t b;
     bool lastWasNewline;
     if ((((int32_t)(argSpan.len)) == 0)) {
-        ShellWriteBothLn("Uso: cat <arquivo>");
+        ShellWriteBothLn("Usage: cat <file>");
         return;
     }
     nodeIdx = VfsFindBySpan(argSpan);
     if ((nodeIdx < 0)) {
-        ShellWriteBothLn("Arquivo nao encontrado no VFS.");
+        ShellWriteBothLn("File not found in VFS.");
         return;
     }
     offset = 0;
@@ -618,7 +618,7 @@ static void ShellCmdUser(void) {
     int32_t code;
     tid = SyscallSpawnUserDemo();
     if ((tid <= 0)) {
-        ShellWriteBothLn("Falha ao criar tarefa Ring 3.");
+        ShellWriteBothLn("Failed to create Ring 3 task.");
         return;
     }
     guard = 0;
@@ -629,9 +629,9 @@ static void ShellCmdUser(void) {
     }
     code = SchedGetTaskExitCode(tid);
     SchedReapFinished();
-    ShellWriteBothStr("[USER] Tarefa Ring 3 #");
+    ShellWriteBothStr("[USER] Ring 3 task #");
     ShellWriteBothDec(((uint64_t)(tid)));
-    ShellWriteBothStr(" finalizada (exit=");
+    ShellWriteBothStr(" finished (exit=");
     ShellWriteBothDec(((uint64_t)(code)));
     ShellWriteBothStr(", syscalls=");
     ShellWriteBothDec(SyscallGetTotalCount());
@@ -643,12 +643,12 @@ static void ShellCmdExec(DelSafeSpan_UInt8 argSpan) {
     int32_t guard;
     int32_t code;
     if ((((int32_t)(argSpan.len)) == 0)) {
-        ShellWriteBothLn("Uso: exec <arquivo.elf>");
+        ShellWriteBothLn("Usage: exec <file.elf>");
         return;
     }
     tid = Elf64SpawnFromVfs(argSpan);
     if ((tid <= 0)) {
-        ShellWriteBothLn("Falha ao carregar ELF64 do VFS.");
+        ShellWriteBothLn("Failed to load ELF64 from VFS.");
         return;
     }
     guard = 0;
@@ -659,9 +659,9 @@ static void ShellCmdExec(DelSafeSpan_UInt8 argSpan) {
     }
     code = SchedGetTaskExitCode(tid);
     SchedReapFinished();
-    ShellWriteBothStr("[EXEC] Programa ELF64 #");
+    ShellWriteBothStr("[EXEC] ELF64 program #");
     ShellWriteBothDec(((uint64_t)(tid)));
-    ShellWriteBothStr(" finalizado (exit=");
+    ShellWriteBothStr(" finished (exit=");
     ShellWriteBothDec(((uint64_t)(code)));
     ShellWriteBothLn(").");
 }

@@ -146,18 +146,18 @@ begin
     VmmInitialized := false;
 
     KernelPml4Phys := PmmAllocFrame();
-    Assert(KernelPml4Phys <> 0, "Falha ao alocar PML4 no VmmInit");
+    Assert(KernelPml4Phys <> 0, "Failed to allocate PML4 in VmmInit");
 
     pdptPhys := VmmGetOrCreateSubTable(KernelPml4Phys, 0, false);
-    Assert(pdptPhys <> 0, "Falha ao alocar PDPT no VmmInit");
+    Assert(pdptPhys <> 0, "Failed to allocate PDPT in VmmInit");
 
     pdPhys := VmmGetOrCreateSubTable(pdptPhys, 0, false);
-    Assert(pdPhys <> 0, "Falha ao alocar PD no VmmInit");
+    Assert(pdPhys <> 0, "Failed to allocate PD in VmmInit");
 
-    // Mapear 128 MB (64 tabelas PT x 512 paginas de 4 KB), pulando pagina 0x0 (NULL guard)
+    // Map 128 MB (64 PT tables x 512 4 KB pages), skipping page 0x0 (NULL guard)
     for pdIdx := 0 to 63 do
         ptPhys := VmmGetOrCreateSubTable(pdPhys, pdIdx, false);
-        Assert(ptPhys <> 0, "Falha ao alocar PT no VmmInit");
+        Assert(ptPhys <> 0, "Failed to allocate PT in VmmInit");
 
         if pdIdx = 0 then
             startPt := 1;

@@ -190,18 +190,18 @@ end ShellMatchCommandId;
 
 procedure ShellCmdHelp is
 begin
-    ShellWriteBothLn("Comandos disponiveis no Kernel Safira:");
-    ShellWriteBothLn("  help       - Lista os comandos suportados");
-    ShellWriteBothLn("  mem        - Exibe estatisticas de PMM, Heap e VMM (4 KB)");
-    ShellWriteBothLn("  tasks      - Exibe tarefas ativas e contadores do Scheduler");
-    ShellWriteBothLn("  uptime     - Exibe tempo decorrido e ticks do PIT (100 Hz)");
-    ShellWriteBothLn("  ls         - Lista os arquivos montados no VFS/InitRD");
-    ShellWriteBothLn("  cat <arq>  - Exibe o conteudo de um arquivo no VFS");
-    ShellWriteBothLn("  user       - Executa tarefa demo em Ring 3 via int 0x80");
-    ShellWriteBothLn("  exec <arq> - Carrega e executa binario ELF64 do VFS em Ring 3");
-    ShellWriteBothLn("  clear      - Limpa o console VGA");
-    ShellWriteBothLn("  test       - Executa verificacao ao vivo de PMM + Heap");
-    ShellWriteBothLn("  reboot     - Reinicia a maquina via controlador 8042");
+    ShellWriteBothLn("Available commands in Kernel Safira:");
+    ShellWriteBothLn("  help       - List supported commands");
+    ShellWriteBothLn("  mem        - Show PMM, Heap, and VMM (4 KB) statistics");
+    ShellWriteBothLn("  tasks      - Show active tasks and Scheduler counters");
+    ShellWriteBothLn("  uptime     - Show elapsed time and PIT ticks (100 Hz)");
+    ShellWriteBothLn("  ls         - List files mounted in VFS/InitRD");
+    ShellWriteBothLn("  cat <file> - Display the contents of a file in VFS");
+    ShellWriteBothLn("  user       - Run demo task in Ring 3 via int 0x80");
+    ShellWriteBothLn("  exec <elf> - Load and execute an ELF64 binary from VFS in Ring 3");
+    ShellWriteBothLn("  clear      - Clear the VGA console");
+    ShellWriteBothLn("  test       - Run live PMM + Heap self-check");
+    ShellWriteBothLn("  reboot     - Reboot the machine via the 8042 controller");
 end ShellCmdHelp;
 
 procedure ShellCmdMem is
@@ -214,21 +214,21 @@ begin
     usedF := PmmGetUsedFrames();
     totalF := PmmGetTotalFrames();
 
-    ShellWriteBothStr("PMM (4 KB): livres=");
+    ShellWriteBothStr("PMM (4 KB): free=");
     ShellWriteBothDec(freeF as UInt64);
-    ShellWriteBothStr(" | usados=");
+    ShellWriteBothStr(" | used=");
     ShellWriteBothDec(usedF as UInt64);
     ShellWriteBothStr(" | total=");
     ShellWriteBothDec(totalF as UInt64);
     ShellWriteBothStr(" (");
     ShellWriteBothDec((freeF as UInt64) * 4);
-    ShellWriteBothLn(" KB livres)");
+    ShellWriteBothLn(" KB free)");
 
-    ShellWriteBothStr("Heap      : usados=");
+    ShellWriteBothStr("Heap      : used=");
     ShellWriteBothDec(HeapGetUsedBytes() as UInt64);
-    ShellWriteBothStr(" B | livres=");
+    ShellWriteBothStr(" B | free=");
     ShellWriteBothDec(HeapGetFreeBytes() as UInt64);
-    ShellWriteBothStr(" B | blocos=");
+    ShellWriteBothStr(" B | blocks=");
     ShellWriteBothDec(HeapGetBlockCount() as UInt64);
     ShellWriteBothStr(" | base=");
     ShellWriteBothHex(HeapGetBaseAddr() as UInt64);
@@ -236,7 +236,7 @@ begin
 
     ShellWriteBothStr("VMM (4 KB): cr3=");
     ShellWriteBothHex(VmmGetCr3() as UInt64);
-    ShellWriteBothStr(" | paginas_mapeadas=");
+    ShellWriteBothStr(" | mapped_pages=");
     ShellWriteBothDec(VmmGetMappedPages() as UInt64);
     ShellWriteBothNewLine();
 end ShellCmdMem;
@@ -246,9 +246,9 @@ var
     i: Int32;
     st: UInt32;
 begin
-    ShellWriteBothStr("Scheduler : atual=");
+    ShellWriteBothStr("Scheduler : current=");
     ShellWriteBothDec(SchedGetCurrentId() as UInt64);
-    ShellWriteBothStr(" | ativas=");
+    ShellWriteBothStr(" | active=");
     ShellWriteBothDec(SchedGetActiveTaskCount() as UInt64);
     ShellWriteBothStr(" | coop=");
     ShellWriteBothDec(SchedGetCoopSwitches());
@@ -261,7 +261,7 @@ begin
         if st <> TASK_UNUSED then
             ShellWriteBothStr("  TCB #");
             ShellWriteBothDec(i as UInt64);
-            ShellWriteBothStr(" : estado=");
+            ShellWriteBothStr(" : state=");
             if st = TASK_RUNNING then
                 ShellWriteBothStr("RUNNING ");
             else if st = TASK_READY then
@@ -307,24 +307,24 @@ var
     q: ^UInt64;
 begin
     f := PmmAllocFrame();
-    Assert(f <> 0, "Falha PMM em comando test");
+    Assert(f <> 0, "PMM allocation failed in test command");
     unsafe
         p := PtrFromAddr<UInt64>(f);
         VolatileWrite<UInt64>(p, $0053414649524121);
-        Assert(VolatileRead<UInt64>(p) = $0053414649524121, "Falha R/W PMM em test");
+        Assert(VolatileRead<UInt64>(p) = $0053414649524121, "PMM R/W check failed in test command");
     end unsafe;
     PmmFreeFrame(f);
 
     blk := GetMem(128);
-    Assert(blk <> nil, "Falha Heap em comando test");
+    Assert(blk <> nil, "Heap allocation failed in test command");
     unsafe
         q := PtrFromAddr<UInt64>(blk as USize);
         VolatileWrite<UInt64>(q, $123456789ABCDEF0);
-        Assert(VolatileRead<UInt64>(q) = $123456789ABCDEF0, "Falha R/W Heap em test");
+        Assert(VolatileRead<UInt64>(q) = $123456789ABCDEF0, "Heap R/W check failed in test command");
     end unsafe;
     FreeMem(blk);
 
-    ShellWriteBothLn("[OK] PMM (1 frame 4 KB) + Heap (128 B) validados ao vivo.");
+    ShellWriteBothLn("[OK] PMM (1x 4 KB frame) + Heap (128 B) verified live.");
 end ShellCmdTest;
 
 procedure ShellCmdLs is
@@ -338,7 +338,7 @@ begin
     cnt := VfsGetNodeCount();
     ShellWriteBothStr("VFS InitRD (");
     ShellWriteBothDec(cnt as UInt64);
-    ShellWriteBothLn(" arquivos):");
+    ShellWriteBothLn(" files):");
 
     for i := 0 to cnt - 1 do
         nLen := VfsGetNodeName(i, SpanFromArray(nameBuf));
@@ -363,13 +363,13 @@ var
     lastWasNewline: Bool;
 begin
     if (argSpan.len as Int32) = 0 then
-        ShellWriteBothLn("Uso: cat <arquivo>");
+        ShellWriteBothLn("Usage: cat <file>");
         return;
     end if;
 
     nodeIdx := VfsFindBySpan(argSpan);
     if nodeIdx < 0 then
-        ShellWriteBothLn("Arquivo nao encontrado no VFS.");
+        ShellWriteBothLn("File not found in VFS.");
         return;
     end if;
 
@@ -410,7 +410,7 @@ var
 begin
     tid := SyscallSpawnUserDemo();
     if tid <= 0 then
-        ShellWriteBothLn("Falha ao criar tarefa Ring 3.");
+        ShellWriteBothLn("Failed to create Ring 3 task.");
         return;
     end if;
 
@@ -424,9 +424,9 @@ begin
     code := SchedGetTaskExitCode(tid);
     SchedReapFinished();
 
-    ShellWriteBothStr("[USER] Tarefa Ring 3 #");
+    ShellWriteBothStr("[USER] Ring 3 task #");
     ShellWriteBothDec(tid as UInt64);
-    ShellWriteBothStr(" finalizada (exit=");
+    ShellWriteBothStr(" finished (exit=");
     ShellWriteBothDec(code as UInt64);
     ShellWriteBothStr(", syscalls=");
     ShellWriteBothDec(SyscallGetTotalCount());
@@ -440,13 +440,13 @@ var
     code: Int32;
 begin
     if (argSpan.len as Int32) = 0 then
-        ShellWriteBothLn("Uso: exec <arquivo.elf>");
+        ShellWriteBothLn("Usage: exec <file.elf>");
         return;
     end if;
 
     tid := Elf64SpawnFromVfs(argSpan);
     if tid <= 0 then
-        ShellWriteBothLn("Falha ao carregar ELF64 do VFS.");
+        ShellWriteBothLn("Failed to load ELF64 from VFS.");
         return;
     end if;
 
@@ -460,9 +460,9 @@ begin
     code := SchedGetTaskExitCode(tid);
     SchedReapFinished();
 
-    ShellWriteBothStr("[EXEC] Programa ELF64 #");
+    ShellWriteBothStr("[EXEC] ELF64 program #");
     ShellWriteBothDec(tid as UInt64);
-    ShellWriteBothStr(" finalizado (exit=");
+    ShellWriteBothStr(" finished (exit=");
     ShellWriteBothDec(code as UInt64);
     ShellWriteBothLn(").");
 end ShellCmdExec;
@@ -492,7 +492,7 @@ begin
     else if cmdId = CMD_CLEAR then
         ConsoleClear();
         ConsoleSetColor(COLOR_LIGHT_CYAN, COLOR_BLUE);
-        ConsoleWriteLn(" KERNEL SAFIRA v1.0 - Shell Interativo (Ring 0 + Ring 3 ELF64)");
+        ConsoleWriteLn(" KERNEL SAFIRA v1.0 - Interactive Shell (Ring 0 + Ring 3 ELF64)");
         ConsoleSetColor(COLOR_WHITE, COLOR_BLUE);
         return true;
     else if cmdId = CMD_TEST then
@@ -513,12 +513,12 @@ begin
         ShellCmdExec(argSpan);
         return true;
     else if cmdId = CMD_REBOOT then
-        ShellWriteBothLn("Reiniciando sistema via controlador 8042...");
+        ShellWriteBothLn("Rebooting system via 8042 controller...");
         OutPortB($64, $FE);
         HaltForever();
     end if;
 
-    ShellWriteBothLn("Comando desconhecido. Digite 'help'.");
+    ShellWriteBothLn("Unknown command. Type 'help'.");
     return false;
 end ShellExecuteLine;
 
@@ -545,69 +545,69 @@ begin
     ch := '\0';
     testLen := 0;
 
-    // Drenar qualquer caractere residual
+    // Drain any residual characters
     while KeyboardTryReadChar(@ch) do
     end while;
-    Assert(not KeyboardHasChar(), "Buffer de teclado deveria iniciar vazio");
+    Assert(not KeyboardHasChar(), "Keyboard buffer should start empty");
 
-    // 1) Teste FIFO simples do ring buffer IRQ-safe
-    Assert(KeyboardPushChar('A'), "Falha push A");
-    Assert(KeyboardPushChar('B'), "Falha push B");
-    Assert(KeyboardPushChar('C'), "Falha push C");
-    Assert(KeyboardHasChar(), "Buffer deveria ter caracteres");
+    // 1) Simple FIFO test for the IRQ-safe ring buffer
+    Assert(KeyboardPushChar('A'), "Failed to push A");
+    Assert(KeyboardPushChar('B'), "Failed to push B");
+    Assert(KeyboardPushChar('C'), "Failed to push C");
+    Assert(KeyboardHasChar(), "Buffer should contain characters");
 
-    Assert(KeyboardTryReadChar(@ch) and (ch = 'A'), "FIFO teclado esperava A");
-    Assert(KeyboardTryReadChar(@ch) and (ch = 'B'), "FIFO teclado esperava B");
-    Assert(KeyboardTryReadChar(@ch) and (ch = 'C'), "FIFO teclado esperava C");
-    Assert(not KeyboardHasChar(), "Buffer deveria esvaziar apos 3 reads");
+    Assert(KeyboardTryReadChar(@ch) and (ch = 'A'), "Keyboard FIFO expected A");
+    Assert(KeyboardTryReadChar(@ch) and (ch = 'B'), "Keyboard FIFO expected B");
+    Assert(KeyboardTryReadChar(@ch) and (ch = 'C'), "Keyboard FIFO expected C");
+    Assert(not KeyboardHasChar(), "Buffer should be empty after 3 reads");
 
-    // 2) Teste de wrap-around circular (> 128 ciclos)
+    // 2) Circular wrap-around test (> 128 cycles)
     for i := 0 to 149 do
-        Assert(KeyboardPushChar('X'), "Falha push wrap-around");
-        Assert(KeyboardTryReadChar(@ch) and (ch = 'X'), "Falha pop wrap-around");
+        Assert(KeyboardPushChar('X'), "Failed push during wrap-around");
+        Assert(KeyboardTryReadChar(@ch) and (ch = 'X'), "Failed pop during wrap-around");
     end for;
-    Assert(not KeyboardHasChar(), "Buffer deveria estar vazio apos wrap-around");
+    Assert(not KeyboardHasChar(), "Buffer should be empty after wrap-around");
 
-    // 3) Testes zero-copy de parsing com Span<UInt8> e SubSpan
+    // 3) Zero-copy parsing tests using Span<UInt8> and SubSpan
     testLen := ShellLoadTestSpan(SpanFromArray(testBuf), "  help  ");
     sp := SubSpan(SpanFromArray(testBuf), 0, testLen);
-    Assert(ShellMatchCommandId(sp) = CMD_HELP, "Span match help falhou");
+    Assert(ShellMatchCommandId(sp) = CMD_HELP, "Span match help failed");
 
     testLen := ShellLoadTestSpan(SpanFromArray(testBuf), "mem");
-    Assert(ShellMatchCommandId(SubSpan(SpanFromArray(testBuf), 0, testLen)) = CMD_MEM, "Span match mem falhou");
+    Assert(ShellMatchCommandId(SubSpan(SpanFromArray(testBuf), 0, testLen)) = CMD_MEM, "Span match mem failed");
 
     testLen := ShellLoadTestSpan(SpanFromArray(testBuf), "\ttasks\r");
-    Assert(ShellMatchCommandId(SubSpan(SpanFromArray(testBuf), 0, testLen)) = CMD_TASKS, "Span match tasks falhou");
+    Assert(ShellMatchCommandId(SubSpan(SpanFromArray(testBuf), 0, testLen)) = CMD_TASKS, "Span match tasks failed");
 
     testLen := ShellLoadTestSpan(SpanFromArray(testBuf), "uptime");
-    Assert(ShellMatchCommandId(SubSpan(SpanFromArray(testBuf), 0, testLen)) = CMD_UPTIME, "Span match uptime falhou");
+    Assert(ShellMatchCommandId(SubSpan(SpanFromArray(testBuf), 0, testLen)) = CMD_UPTIME, "Span match uptime failed");
 
     testLen := ShellLoadTestSpan(SpanFromArray(testBuf), "clear");
-    Assert(ShellMatchCommandId(SubSpan(SpanFromArray(testBuf), 0, testLen)) = CMD_CLEAR, "Span match clear falhou");
+    Assert(ShellMatchCommandId(SubSpan(SpanFromArray(testBuf), 0, testLen)) = CMD_CLEAR, "Span match clear failed");
 
     testLen := ShellLoadTestSpan(SpanFromArray(testBuf), "test");
-    Assert(ShellMatchCommandId(SubSpan(SpanFromArray(testBuf), 0, testLen)) = CMD_TEST, "Span match test falhou");
+    Assert(ShellMatchCommandId(SubSpan(SpanFromArray(testBuf), 0, testLen)) = CMD_TEST, "Span match test failed");
 
     testLen := ShellLoadTestSpan(SpanFromArray(testBuf), "reboot");
-    Assert(ShellMatchCommandId(SubSpan(SpanFromArray(testBuf), 0, testLen)) = CMD_REBOOT, "Span match reboot falhou");
+    Assert(ShellMatchCommandId(SubSpan(SpanFromArray(testBuf), 0, testLen)) = CMD_REBOOT, "Span match reboot failed");
 
     testLen := ShellLoadTestSpan(SpanFromArray(testBuf), "ls");
-    Assert(ShellMatchCommandId(SubSpan(SpanFromArray(testBuf), 0, testLen)) = CMD_LS, "Span match ls falhou");
+    Assert(ShellMatchCommandId(SubSpan(SpanFromArray(testBuf), 0, testLen)) = CMD_LS, "Span match ls failed");
 
     testLen := ShellLoadTestSpan(SpanFromArray(testBuf), "cat readme.txt");
-    Assert(ShellMatchCommandId(SubSpan(SpanFromArray(testBuf), 0, testLen)) = CMD_CAT, "Span match cat falhou");
+    Assert(ShellMatchCommandId(SubSpan(SpanFromArray(testBuf), 0, testLen)) = CMD_CAT, "Span match cat failed");
 
     testLen := ShellLoadTestSpan(SpanFromArray(testBuf), "user");
-    Assert(ShellMatchCommandId(SubSpan(SpanFromArray(testBuf), 0, testLen)) = CMD_USER, "Span match user falhou");
+    Assert(ShellMatchCommandId(SubSpan(SpanFromArray(testBuf), 0, testLen)) = CMD_USER, "Span match user failed");
 
     testLen := ShellLoadTestSpan(SpanFromArray(testBuf), "exec hello.elf");
-    Assert(ShellMatchCommandId(SubSpan(SpanFromArray(testBuf), 0, testLen)) = CMD_EXEC, "Span match exec falhou");
+    Assert(ShellMatchCommandId(SubSpan(SpanFromArray(testBuf), 0, testLen)) = CMD_EXEC, "Span match exec failed");
 
     testLen := ShellLoadTestSpan(SpanFromArray(testBuf), "   ");
-    Assert(ShellMatchCommandId(SubSpan(SpanFromArray(testBuf), 0, testLen)) = CMD_EMPTY, "Span match vazio falhou");
+    Assert(ShellMatchCommandId(SubSpan(SpanFromArray(testBuf), 0, testLen)) = CMD_EMPTY, "Span match empty failed");
 
-    testLen := ShellLoadTestSpan(SpanFromArray(testBuf), "invalido");
-    Assert(ShellMatchCommandId(SubSpan(SpanFromArray(testBuf), 0, testLen)) = CMD_UNKNOWN, "Span match desconhecido falhou");
+    testLen := ShellLoadTestSpan(SpanFromArray(testBuf), "invalid");
+    Assert(ShellMatchCommandId(SubSpan(SpanFromArray(testBuf), 0, testLen)) = CMD_UNKNOWN, "Span match unknown failed");
 end ShellRunSelfTests;
 
 extern c procedure ShellTaskMain(arg: USize) is

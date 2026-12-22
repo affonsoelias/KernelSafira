@@ -284,7 +284,7 @@ begin
             offset := offset + eSize + 4;
         end while;
 
-        // Proteger o proprio buffer do mapa de memoria Multiboot
+        // Protect the Multiboot memory map buffer itself
         PmmMarkRangeUsed(mmapBase as UInt64, mmapLen as UInt64);
     else
         maxAddr := MbTotalRamBytes(info);
@@ -302,12 +302,12 @@ begin
         end if;
     end if;
 
-    // Proteger os primeiros 1 MB + toda a imagem do kernel ate _kernel_end
+    // Protect the first 1 MB and the entire kernel image up to _kernel_end
     PmmMarkRangeUsed(0, PmmKernelEnd as UInt64);
-    // Proteger a pagina da estrutura MultibootInfo
+    // Protect the MultibootInfo structure page
     PmmMarkRangeUsed(mbInfoAddr as UInt64, PAGE_SIZE);
 
-    // Proteger tabela de modulos Multiboot e blocos carregados via -initrd
+    // Protect the Multiboot module table and blocks loaded via -initrd
     if MbHasModules(info) then
         unsafe
             modsCnt := MbGetModuleCount(info);

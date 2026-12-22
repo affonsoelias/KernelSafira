@@ -87,13 +87,13 @@ begin
         IdtSetGate(i as UInt8, 0, 0, 0);
     end for;
 
-    // Instalar stubs 0..31 (excecoes CPU), 32..47 (IRQs PIC remapeadas) e 48 (int 0x30 yield)
+    // Install stubs 0..31 (CPU exceptions), 32..47 (remapped PIC IRQs), and 48 (int 0x30 yield)
     for i := 0 to 48 do
         stubAddr := IsrGetStub(i as UInt32);
         IdtSetGate(i as UInt8, stubAddr, $0008, $8E);
     end for;
 
-    // Vetor 128 (int 0x80): Syscall Gate com DPL=3 ($EE) acessivel em Ring 3
+    // Vector 128 (int 0x80): Syscall gate with DPL=3 ($EE) accessible from Ring 3
     IdtSetGate(128, IsrGetSyscallStub(), $0008, $EE);
 
     IdtPtr.limit := 4095;
@@ -151,7 +151,7 @@ begin
 
         HaltForever();
     else if vec < 32 then
-        SerialWriteStr("[EXCEPTION] Vetor #");
+        SerialWriteStr("[EXCEPTION] Vector #");
         SerialWriteDec(vec);
         SerialWriteStr(" | err=");
         SerialWriteHex(err);
@@ -160,7 +160,7 @@ begin
         SerialWriteLn("");
 
         ConsoleSetColor(COLOR_WHITE, COLOR_RED);
-        ConsoleWriteStr(" [EXCEPTION] Vetor #");
+        ConsoleWriteStr(" [EXCEPTION] Vector #");
         ConsoleWriteDec(vec);
         ConsoleWriteStr(" | RIP=");
         ConsoleWriteHex(ripAddr);

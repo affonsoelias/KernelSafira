@@ -29,7 +29,7 @@ begin
     PitTicks := 0;
     divisor := PIT_BASE_HZ div freqHz;
 
-    // Canal 0, LSB/MSB, Modo 3 (Onda Quadrada), Binario
+    // Channel 0, LSB/MSB, Mode 3 (square wave), binary
     OutPortB(PIT_CMD, $36);
     OutPortB(PIT_CHANNEL0, (divisor and $FF) as UInt8);
     OutPortB(PIT_CHANNEL0, ((divisor shr 8) and $FF) as UInt8);

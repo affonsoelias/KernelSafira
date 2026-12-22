@@ -30,7 +30,7 @@ function PmmGetKernelEnd(): PtrUInt;
 implementation
 
 var
-  // Note: Free Pascal 3.2.2 caps global .bss/.data alignment at 16 bytes; @align(4096) on "PmmBitmapStorage" requires --target=c or linker-script placement for >16B global alignment.
+  // Note: Free Pascal 3.2.2 caps global .bss/.data alignment at 16 bytes; @align(4096) on "PmmBitmapStorage" requires --emit-sections-asm, --target=c, or linker-script placement for >16B global alignment.
   {$PUSH}{$CODEALIGN VARMIN=4096}{$CODEALIGN VARMAX=4096}
   PmmBitmapStorage: array[0..1023] of UInt64;
   {$POP}

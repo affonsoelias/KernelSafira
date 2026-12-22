@@ -1,27 +1,27 @@
 ========================================
    Kernel Safira (x86_64) - Free Pascal 
 ========================================
-[INFO] UART COM1 inicializada com sucesso (38400 baud, 8N1).
-[INFO] Console VGA (0xB8000) inicializado em 80x25 (cursor + scroll).
-[INFO] Transicao para Long Mode 64-bit concluida com sucesso.
-[INFO] CPU executando em Ring 0.
-[INFO] GDT 64-bit recarregada (seletores 0x08/0x10).
-[INFO] Multiboot 1 validado e PMM (bitmap 4 KB @align(4096)) inicializado.
-[INFO] Heap do kernel (GetMem/FreeMem) inicializado e auto-testes aprovados.
-[INFO] VMM 4 KB (PML4/PDPT/PD/PT + union/bitfield PTE + #PF CR2) validado.
-[INFO] VFS + InitRD (TarFS USTAR via Multiboot) montado e validado.
-[INFO] IDT carregada (49 vetores) e PIC 8259A remapeado (0x20/0x28).
-[INFO] PIT 8254 ativo a 100 Hz (ticks iniciais confirmados) e PS/2 IRQ 1 habilitado.
-[INFO] Spinlock freestanding (atomics + fences) e TCB/Scheduler inicializados.
-[INFO] Multitarefa cooperativa (Yield int 0x30) e preemptiva (PIT IRQ 0) validadas.
-[RING3] Ola do User Mode via int 0x80 (sys_write)!
-[RING3] Ola do User Mode via int 0x80 (sys_write)!
-[INFO] TSS 64-bit, isolamento Ring 3 (User Mode) e Syscalls (int 0x80) validados.
-[ELF64] Ola de hello.elf carregado do TarFS em Ring 3!
-[ELF64] Retomei apos sys_yield e saindo com codigo 77.
-[ELF64] Ola de hello.elf carregado do TarFS em Ring 3!
-[ELF64] Retomei apos sys_yield e saindo com codigo 77.
-[INFO] Loader ELF64 (PT_LOAD + Ring 3 via TarFS/VFS) validado.
-[INFO] Fila de teclado IRQ-safe (ring buffer + SpinLock) e Shell (Span<UInt8>) validados.
-[INFO] Inicializacao da Fase 10 finalizada. Shell interativo ativo em tarefa dedicada.
+[INFO] UART COM1 initialized successfully (38400 baud, 8N1).
+[INFO] VGA console (0xB8000) initialized at 80x25 (cursor + scroll).
+[INFO] Transition to 64-bit Long Mode completed.
+[INFO] CPU running in Ring 0.
+[INFO] 64-bit GDT reloaded (selectors 0x08/0x10).
+[INFO] Multiboot 1 verified and PMM (4 KB bitmap @align(4096)) initialized.
+[INFO] Kernel heap (GetMem/FreeMem) initialized and self-tests passed.
+[INFO] 4 KB VMM (PML4/PDPT/PD/PT + union/bitfield PTE + #PF CR2) verified.
+[INFO] VFS + InitRD (TarFS USTAR via Multiboot) mounted and verified.
+[INFO] IDT loaded (49 vectors) and PIC 8259A remapped (0x20/0x28).
+[INFO] PIT 8254 active at 100 Hz (initial ticks confirmed) and PS/2 IRQ 1 enabled.
+[INFO] Freestanding spinlock (atomics + fences) and TCB/Scheduler initialized.
+[INFO] Cooperative (Yield int 0x30) and preemptive (PIT IRQ 0) multitasking verified.
+[RING3] Hello from User Mode via int 0x80 (sys_write)!
+[RING3] Hello from User Mode via int 0x80 (sys_write)!
+[INFO] 64-bit TSS, Ring 3 isolation (User Mode), and Syscalls (int 0x80) verified.
+[ELF64] Hello from hello.elf loaded from TarFS in Ring 3!
+[ELF64] Resumed after sys_yield and exiting with code 77.
+[ELF64] Hello from hello.elf loaded from TarFS in Ring 3!
+[ELF64] Resumed after sys_yield and exiting with code 77.
+[INFO] ELF64 loader (PT_LOAD + Ring 3 via TarFS/VFS) verified.
+[INFO] IRQ-safe keyboard queue (ring buffer + SpinLock) and Shell (Span<UInt8>) verified.
+[INFO] Phase 10 initialization complete. Interactive shell running in dedicated task.
 safira>

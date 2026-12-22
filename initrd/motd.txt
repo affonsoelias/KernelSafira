@@ -1,2 +1,2 @@
-Bem-vindo ao Kernel Safira!
-Boot Multiboot 1 + VMM 4 KB + Scheduler Preemptivo + VFS/TarFS ativos.
+Welcome to Kernel Safira!
+Multiboot 1 boot + 4 KB VMM + Preemptive Scheduler + VFS/TarFS active.

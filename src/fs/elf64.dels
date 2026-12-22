@@ -187,7 +187,7 @@ begin
         ePhnum := ehdr^.ePhnum;
     end unsafe;
 
-    // Validar cabecalho ELF64 x86_64 ET_EXEC little-endian
+    // Validate ELF64 x86_64 ET_EXEC little-endian header
     if (magic0 <> $7F) or (magic1 <> 69) or (magic2 <> 76) or (magic3 <> 70) then
         FreeMem(filePtr);
         return -1;
@@ -259,7 +259,7 @@ begin
                 curPage := curPage + PAGE_SIZE;
             end while;
 
-            // Copiar bytes do segmento para as paginas mapeadas (.bss ja zerado pelo PmmAllocFrame)
+            // Copy segment bytes into mapped pages (.bss already zeroed by PmmAllocFrame)
             unsafe
                 k := 0;
                 while k < pFilesz do

@@ -102,15 +102,15 @@ begin
   VmmMappedPages := 0;
   VmmInitialized := false;
   KernelPml4Phys := PmmAllocFrame();
-  if not ((KernelPml4Phys <> 0)) then DelSafePanic(PChar('Falha ao alocar PML4 no VmmInit'#0), PChar('vmm'#0), 149);
+  if not ((KernelPml4Phys <> 0)) then DelSafePanic(PChar('Failed to allocate PML4 in VmmInit'#0), PChar('vmm'#0), 149);
   pdptPhys := VmmGetOrCreateSubTable(KernelPml4Phys, 0, false);
-  if not ((pdptPhys <> 0)) then DelSafePanic(PChar('Falha ao alocar PDPT no VmmInit'#0), PChar('vmm'#0), 152);
+  if not ((pdptPhys <> 0)) then DelSafePanic(PChar('Failed to allocate PDPT in VmmInit'#0), PChar('vmm'#0), 152);
   pdPhys := VmmGetOrCreateSubTable(pdptPhys, 0, false);
-  if not ((pdPhys <> 0)) then DelSafePanic(PChar('Falha ao alocar PD no VmmInit'#0), PChar('vmm'#0), 155);
+  if not ((pdPhys <> 0)) then DelSafePanic(PChar('Failed to allocate PD in VmmInit'#0), PChar('vmm'#0), 155);
   for pdIdx := 0 to 63 do
   begin
     ptPhys := VmmGetOrCreateSubTable(pdPhys, pdIdx, false);
-    if not ((ptPhys <> 0)) then DelSafePanic(PChar('Falha ao alocar PT no VmmInit'#0), PChar('vmm'#0), 160);
+    if not ((ptPhys <> 0)) then DelSafePanic(PChar('Failed to allocate PT in VmmInit'#0), PChar('vmm'#0), 160);
     if (pdIdx = 0) then
     begin
       startPt := 1;

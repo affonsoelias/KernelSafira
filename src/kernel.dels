@@ -81,52 +81,52 @@ var
     p3: Pointer;
     q1: ^UInt64;
 begin
-    Assert(MbIsValid(mbMagic, mbInfoAddr), "Multiboot magic/info invalido");
-    Assert(MbVerifyLayout(), "Layout packed Multiboot invalido");
-    Assert((PmmGetBitmapAddr() and 4095) = 0, "PmmBitmap desalinhado (4096B)");
-    Assert(PmmGetTotalFrames() > 1024, "PMM total frames insuficiente");
-    Assert(PmmGetFreeFrames() > 1024, "PMM sem frames livres");
+    Assert(MbIsValid(mbMagic, mbInfoAddr), "Invalid Multiboot magic/info");
+    Assert(MbVerifyLayout(), "Invalid packed Multiboot layout");
+    Assert((PmmGetBitmapAddr() and 4095) = 0, "PmmBitmap misaligned (4096B)");
+    Assert(PmmGetTotalFrames() > 1024, "Insufficient PMM total frames");
+    Assert(PmmGetFreeFrames() > 1024, "PMM has no free frames");
 
     freeBefore := PmmGetFreeFrames();
     f1 := PmmAllocFrame();
     f2 := PmmAllocFrame();
-    Assert((f1 <> 0) and (f2 <> 0) and (f1 <> f2), "Falha PmmAllocFrame");
-    Assert((f1 >= PmmGetKernelEnd()) and (f2 >= PmmGetKernelEnd()), "Frame colidiu com kernel");
-    Assert(((f1 and 4095) = 0) and ((f2 and 4095) = 0), "Frame PMM desalinhado");
+    Assert((f1 <> 0) and (f2 <> 0) and (f1 <> f2), "PmmAllocFrame failed");
+    Assert((f1 >= PmmGetKernelEnd()) and (f2 >= PmmGetKernelEnd()), "Frame collided with kernel");
+    Assert(((f1 and 4095) = 0) and ((f2 and 4095) = 0), "PMM frame misaligned");
 
     unsafe
         pTest := PtrFromAddr<UInt64>(f1);
         VolatileWrite<UInt64>(pTest, $CAFEBABE12345678);
-        Assert(VolatileRead<UInt64>(pTest) = $CAFEBABE12345678, "Falha Volatile R/W em frame PMM");
+        Assert(VolatileRead<UInt64>(pTest) = $CAFEBABE12345678, "Volatile R/W failed on PMM frame");
     end unsafe;
 
     PmmFreeFrame(f1);
     f3 := PmmAllocFrame();
-    Assert(f3 = f1, "PMM nao reutilizou frame liberado");
+    Assert(f3 = f1, "PMM did not reuse freed frame");
     PmmFreeFrame(f3);
     PmmFreeFrame(f2);
-    Assert(PmmGetFreeFrames() = freeBefore, "PMM vazou frames fisicos");
+    Assert(PmmGetFreeFrames() = freeBefore, "PMM leaked physical frames");
 
     heapBlocksBefore := HeapGetBlockCount();
     heapFreeBefore := HeapGetFreeBytes();
     p1 := GetMem(64);
     p2 := GetMem(128);
     p3 := GetMem(256);
-    Assert((p1 <> nil) and (p2 <> nil) and (p3 <> nil), "Falha GetMem");
-    Assert(HeapGetUsedBytes() >= (64 + 128 + 256), "HeapGetUsedBytes inconsistente");
+    Assert((p1 <> nil) and (p2 <> nil) and (p3 <> nil), "GetMem failed");
+    Assert(HeapGetUsedBytes() >= (64 + 128 + 256), "Inconsistent HeapGetUsedBytes");
 
     unsafe
         q1 := PtrFromAddr<UInt64>(p1 as USize);
         VolatileWrite<UInt64>(q1, $5341464952414F53);
-        Assert(VolatileRead<UInt64>(q1) = $5341464952414F53, "Falha Volatile R/W no Heap");
+        Assert(VolatileRead<UInt64>(q1) = $5341464952414F53, "Volatile R/W failed in Heap");
     end unsafe;
 
     FreeMem(p2);
     FreeMem(p1);
     FreeMem(p3);
-    Assert(HeapGetUsedBytes() = 0, "Heap nao zerou bytes usados");
-    Assert(HeapGetBlockCount() = heapBlocksBefore, "Heap nao coalizou blocos livres");
-    Assert(HeapGetFreeBytes() = heapFreeBefore, "Heap perdeu bytes na coalizao");
+    Assert(HeapGetUsedBytes() = 0, "Heap did not zero used bytes");
+    Assert(HeapGetBlockCount() = heapBlocksBefore, "Heap did not coalesce free blocks");
+    Assert(HeapGetFreeBytes() = heapFreeBefore, "Heap lost bytes during coalescing");
 end RunMemorySelfTests;
 
 procedure RunVmmSelfTests is
@@ -137,30 +137,30 @@ var
     pPhys: ^UInt64;
     valRead: UInt64;
 begin
-    Assert(VmmVerifyPteLayout(), "Layout bitfield/union PteEntry invalido");
-    Assert(VmmGetCr3() = VmmGetPml4Phys(), "CR3 nao aponta para KernelPml4Phys");
-    Assert(VmmVirtToPhys(0) = 0, "Pagina 0x0 deveria estar nao mapeada (NULL guard)");
-    Assert(VmmVirtToPhys(VGA_MEMORY as USize) = (VGA_MEMORY as USize), "Identidade 4 KB VGA falhou");
-    Assert(VmmGetMappedPages() = 32767, "Contagem inicial de paginas 4 KB inesperada");
+    Assert(VmmVerifyPteLayout(), "Invalid bitfield/union PteEntry layout");
+    Assert(VmmGetCr3() = VmmGetPml4Phys(), "CR3 does not point to KernelPml4Phys");
+    Assert(VmmVirtToPhys(0) = 0, "Page 0x0 should be unmapped (NULL guard)");
+    Assert(VmmVirtToPhys(VGA_MEMORY as USize) = (VGA_MEMORY as USize), "4 KB VGA identity mapping failed");
+    Assert(VmmGetMappedPages() = 32767, "Unexpected initial 4 KB mapped page count");
 
-    // Mapear pagina fora dos 128 MB (512 MB = 0x20000000) -> frame fisico alocado no PMM
+    // Map a page above 128 MB (512 MB = 0x20000000) -> physical frame allocated from PMM
     phys := PmmAllocFrame();
-    Assert(phys <> 0, "Falha PmmAllocFrame para teste VMM");
+    Assert(phys <> 0, "PmmAllocFrame failed for VMM test");
     testVirt := $20000000;
 
-    Assert(VmmMapPage(testVirt, phys, VMM_PRESENT or VMM_WRITABLE), "Falha VmmMapPage em 0x20000000");
-    Assert(VmmVirtToPhys(testVirt) = phys, "VmmVirtToPhys divergente apos VmmMapPage");
+    Assert(VmmMapPage(testVirt, phys, VMM_PRESENT or VMM_WRITABLE), "VmmMapPage failed at 0x20000000");
+    Assert(VmmVirtToPhys(testVirt) = phys, "VmmVirtToPhys mismatch after VmmMapPage");
 
     unsafe
         pVirt := PtrFromAddr<UInt64>(testVirt);
         pPhys := PtrFromAddr<UInt64>(phys);
         VolatileWrite<UInt64>(pVirt, $DEADBEEFCAFE1234);
         valRead := VolatileRead<UInt64>(pPhys);
-        Assert(valRead = $DEADBEEFCAFE1234, "Escrita virtual 0x20000000 nao refletiu no frame fisico");
+        Assert(valRead = $DEADBEEFCAFE1234, "Virtual write at 0x20000000 did not reflect in physical frame");
     end unsafe;
 
-    Assert(VmmUnmapPage(testVirt), "Falha VmmUnmapPage");
-    Assert(VmmVirtToPhys(testVirt) = 0, "Pagina 0x20000000 ainda mapeada apos unmap");
+    Assert(VmmUnmapPage(testVirt), "VmmUnmapPage failed");
+    Assert(VmmVirtToPhys(testVirt) = 0, "Page 0x20000000 still mapped after unmap");
     PmmFreeFrame(phys);
 end RunVmmSelfTests;
 
@@ -185,32 +185,32 @@ var
     nodeMissing: Int32;
     nRead: USize;
 begin
-    Assert(TarFsVerifyLayout(), "Layout TarHeader USTAR invalido");
-    Assert(mounted >= 3, "InitRD deveria conter ao menos 3 arquivos");
+    Assert(TarFsVerifyLayout(), "Invalid USTAR TarHeader layout");
+    Assert(mounted >= 3, "InitRD should contain at least 3 files");
 
     VfsFillTestName(SpanFromArray(nameBuf), "readme.txt");
     nodeReadme := VfsFindBySpan(SubSpan(SpanFromArray(nameBuf), 0, 10));
-    Assert(nodeReadme >= 0, "readme.txt nao encontrado no VFS");
+    Assert(nodeReadme >= 0, "readme.txt not found in VFS");
 
     VfsFillTestName(SpanFromArray(nameBuf), "motd.txt");
     nodeMotd := VfsFindBySpan(SubSpan(SpanFromArray(nameBuf), 0, 8));
-    Assert(nodeMotd >= 0, "motd.txt nao encontrado no VFS");
+    Assert(nodeMotd >= 0, "motd.txt not found in VFS");
 
     VfsFillTestName(SpanFromArray(nameBuf), "version.txt");
     nodeVer := VfsFindBySpan(SubSpan(SpanFromArray(nameBuf), 0, 11));
-    Assert(nodeVer >= 0, "version.txt nao encontrado no VFS");
+    Assert(nodeVer >= 0, "version.txt not found in VFS");
 
     VfsFillTestName(SpanFromArray(nameBuf), "nope.txt");
     nodeMissing := VfsFindBySpan(SubSpan(SpanFromArray(nameBuf), 0, 8));
-    Assert(nodeMissing < 0, "Arquivo inexistente nao deveria existir no VFS");
+    Assert(nodeMissing < 0, "Non-existent file should not exist in VFS");
 
     unsafe
         nRead := VfsRead(nodeVer, 0, PtrFromAddr<UInt8>(AddrOf(@readBuf[0])), 32);
     end unsafe;
-    Assert(nRead >= 10, "Falha leitura de version.txt via VfsRead");
+    Assert(nRead >= 10, "Failed to read version.txt via VfsRead");
     // "safira-0.8" -> s=115, a=97, f=102, i=105, r=114, a=97, -=45, 0=48, .=46, 8=56
     Assert((readBuf[0] = 115) and (readBuf[1] = 97) and (readBuf[6] = 45) and (readBuf[7] = 48) and (readBuf[9] = 56),
-           "Conteudo de version.txt divergente");
+           "version.txt content mismatch");
 end RunVfsSelfTests;
 
 var
@@ -265,30 +265,30 @@ var
     guard: Int32;
     reaped: USize;
 begin
-    Assert(SchedGetContextFrameSize() = 176, "Tamanho TaskContextFrame invalido");
+    Assert(SchedGetContextFrameSize() = 176, "Invalid TaskContextFrame size");
 
     unsafe
         lockPtr := PtrFromAddr<SpinLock>(AddrOf(@TestLock));
         SpinLockInit(lockPtr);
-        Assert(not SpinLockIsLocked(lockPtr), "SpinLock deveria iniciar livre");
-        Assert(SpinLockTryAcquire(lockPtr), "SpinLockTryAcquire inicial falhou");
-        Assert(SpinLockIsLocked(lockPtr), "SpinLock deveria estar travado");
-        Assert(not SpinLockTryAcquire(lockPtr), "SpinLockTryAcquire reentrante deveria falhar");
+        Assert(not SpinLockIsLocked(lockPtr), "SpinLock should start unlocked");
+        Assert(SpinLockTryAcquire(lockPtr), "Initial SpinLockTryAcquire failed");
+        Assert(SpinLockIsLocked(lockPtr), "SpinLock should be locked");
+        Assert(not SpinLockTryAcquire(lockPtr), "Reentrant SpinLockTryAcquire should fail");
         SpinLockRelease(lockPtr);
-        Assert(not SpinLockIsLocked(lockPtr), "SpinLockRelease falhou");
+        Assert(not SpinLockIsLocked(lockPtr), "SpinLockRelease failed");
 
         irqFlags := SpinLockAcquireIrqSave(lockPtr);
-        Assert(SpinLockIsLocked(lockPtr), "SpinLockAcquireIrqSave falhou");
+        Assert(SpinLockIsLocked(lockPtr), "SpinLockAcquireIrqSave failed");
         SpinLockReleaseIrqRestore(lockPtr, irqFlags);
 
         AtomicStore<UInt64>(@AtomicTestCounter, 10);
         prevAtom := AtomicFetchAdd<UInt64>(@AtomicTestCounter, 5);
-        Assert((prevAtom = 10) and (AtomicLoad<UInt64>(@AtomicTestCounter) = 15), "Falha AtomicFetchAdd/Load UInt64");
+        Assert((prevAtom = 10) and (AtomicLoad<UInt64>(@AtomicTestCounter) = 15), "AtomicFetchAdd/Load UInt64 failed");
     end unsafe;
 
     freeBefore := PmmGetFreeFrames();
 
-    // 1) Teste Cooperativo (int 0x30 sem preempcao)
+    // 1) Cooperative test (int 0x30 without preemption)
     SchedSetPreempt(false);
     unsafe
         AtomicStore<UInt64>(@CoopCountA, 0);
@@ -297,7 +297,7 @@ begin
 
     t1 := TaskSpawn(CoopWorker, 1);
     t2 := TaskSpawn(CoopWorker, 2);
-    Assert((t1 > 0) and (t2 > 0) and (t1 <> t2), "Falha TaskSpawn cooperativo");
+    Assert((t1 > 0) and (t2 > 0) and (t1 <> t2), "Cooperative TaskSpawn failed");
 
     guard := 0;
     while ((SchedGetTaskState(t1) <> TASK_FINISHED) or (SchedGetTaskState(t2) <> TASK_FINISHED)) and (guard < 64) do
@@ -305,13 +305,13 @@ begin
         guard := guard + 1;
     end while;
 
-    Assert((SchedGetTaskState(t1) = TASK_FINISHED) and (SchedGetTaskState(t2) = TASK_FINISHED), "Tasks cooperativas nao finalizaram");
+    Assert((SchedGetTaskState(t1) = TASK_FINISHED) and (SchedGetTaskState(t2) = TASK_FINISHED), "Cooperative tasks did not finish");
     unsafe
-        Assert((AtomicLoad<UInt64>(@CoopCountA) = 3) and (AtomicLoad<UInt64>(@CoopCountB) = 3), "Contadores cooperativos invalidos");
+        Assert((AtomicLoad<UInt64>(@CoopCountA) = 3) and (AtomicLoad<UInt64>(@CoopCountB) = 3), "Invalid cooperative counters");
     end unsafe;
-    Assert(SchedGetCoopSwitches() >= 6, "Poucas trocas cooperativas registradas");
+    Assert(SchedGetCoopSwitches() >= 6, "Too few cooperative switches recorded");
 
-    // 2) Teste Preemptivo (IRQ 0 PIT 100 Hz sem TaskYield explicito nos workers)
+    // 2) Preemptive test (PIT IRQ 0 at 100 Hz without explicit TaskYield in workers)
     unsafe
         AtomicStore<UInt64>(@PreemptCountA, 0);
         AtomicStore<UInt64>(@PreemptCountB, 0);
@@ -320,7 +320,7 @@ begin
 
     p1 := TaskSpawn(PreemptWorker, 1);
     p2 := TaskSpawn(PreemptWorker, 2);
-    Assert((p1 > 0) and (p2 > 0) and (p1 <> p2), "Falha TaskSpawn preemptivo");
+    Assert((p1 > 0) and (p2 > 0) and (p1 <> p2), "Preemptive TaskSpawn failed");
 
     SchedSetPreempt(true);
     guard := 0;
@@ -341,16 +341,16 @@ begin
     end while;
 
     SchedSetPreempt(false);
-    Assert((SchedGetTaskState(p1) = TASK_FINISHED) and (SchedGetTaskState(p2) = TASK_FINISHED), "Tasks preemptivas nao finalizaram");
+    Assert((SchedGetTaskState(p1) = TASK_FINISHED) and (SchedGetTaskState(p2) = TASK_FINISHED), "Preemptive tasks did not finish");
     unsafe
-        Assert((AtomicLoad<UInt64>(@PreemptCountA) >= 50) and (AtomicLoad<UInt64>(@PreemptCountB) >= 50), "Preempcao nao alternou entre workers");
+        Assert((AtomicLoad<UInt64>(@PreemptCountA) >= 50) and (AtomicLoad<UInt64>(@PreemptCountB) >= 50), "Preemption did not alternate between workers");
     end unsafe;
-    Assert(SchedGetPreemptSwitches() >= 4, "Poucas trocas preemptivas no PIT");
+    Assert(SchedGetPreemptSwitches() >= 4, "Too few PIT preemptive switches");
 
     reaped := SchedReapFinished();
-    Assert(reaped = 4, "SchedReapFinished nao coletou 4 tasks");
-    Assert(PmmGetFreeFrames() = freeBefore, "Vazamento de pilhas PMM apos SchedReapFinished");
-    Assert(SchedGetCurrentId() = 0, "Retorno ao fluxo principal (Task 0) inconsistente");
+    Assert(reaped = 4, "SchedReapFinished did not reap 4 tasks");
+    Assert(PmmGetFreeFrames() = freeBefore, "PMM stack leak after SchedReapFinished");
+    Assert(SchedGetCurrentId() = 0, "Inconsistent return to main flow (Task 0)");
 end RunSchedulerSelfTests;
 
 procedure RunElf64SelfTests is
@@ -362,43 +362,43 @@ var
     guard: Int32;
     freeAfterFirst: USize;
 begin
-    // Rejeicao segura de arquivo texto nao-ELF sem vazar Heap
+    // Safe rejection of non-ELF text file without leaking Heap
     VfsFillTestName(SpanFromArray(nameBuf), "readme.txt");
     badTid := Elf64SpawnFromVfs(SubSpan(SpanFromArray(nameBuf), 0, 10));
-    Assert(badTid < 0, "readme.txt nao deveria passar no loader ELF64");
-    Assert(HeapGetUsedBytes() = 0, "Heap vazou ao rejeitar nao-ELF");
+    Assert(badTid < 0, "readme.txt should not pass the ELF64 loader");
+    Assert(HeapGetUsedBytes() = 0, "Heap leaked while rejecting non-ELF");
 
     VfsFillTestName(SpanFromArray(nameBuf), "hello.elf");
     SchedSetPreempt(true);
 
-    // 1a execucao real de hello.elf carregado do InitRD (TarFS) em Ring 3
+    // 1st real execution of hello.elf loaded from InitRD (TarFS) in Ring 3
     e1 := Elf64SpawnFromVfs(SubSpan(SpanFromArray(nameBuf), 0, 9));
-    Assert(e1 > 0, "Falha ao carregar hello.elf (1)");
+    Assert(e1 > 0, "Failed to load hello.elf (1)");
     guard := 0;
     while (SchedGetTaskState(e1) <> TASK_FINISHED) and (guard < 400) do
         HaltCpu();
         guard := guard + 1;
     end while;
-    Assert(SchedGetTaskState(e1) = TASK_FINISHED, "hello.elf (1) nao finalizou");
-    Assert(SchedGetTaskExitCode(e1) = 77, "hello.elf (1) esperava exit code 77");
-    Assert(SchedReapFinished() = 1, "SchedReapFinished falhou em hello.elf (1)");
-    Assert(VmmVirtToPhys(USER_CODE_VADDR) = 0, "USER_CODE_VADDR ainda mapeado apos reap ELF64");
+    Assert(SchedGetTaskState(e1) = TASK_FINISHED, "hello.elf (1) did not finish");
+    Assert(SchedGetTaskExitCode(e1) = 77, "hello.elf (1) expected exit code 77");
+    Assert(SchedReapFinished() = 1, "SchedReapFinished failed on hello.elf (1)");
+    Assert(VmmVirtToPhys(USER_CODE_VADDR) = 0, "USER_CODE_VADDR still mapped after ELF64 reap");
 
     freeAfterFirst := PmmGetFreeFrames();
 
-    // 2a execucao garantindo zero vazamento de frames PMM e Heap
+    // 2nd execution ensuring zero PMM frame and Heap leaks
     e2 := Elf64SpawnFromVfs(SubSpan(SpanFromArray(nameBuf), 0, 9));
-    Assert(e2 > 0, "Falha ao carregar hello.elf (2)");
+    Assert(e2 > 0, "Failed to load hello.elf (2)");
     guard := 0;
     while (SchedGetTaskState(e2) <> TASK_FINISHED) and (guard < 400) do
         HaltCpu();
         guard := guard + 1;
     end while;
-    Assert(SchedGetTaskState(e2) = TASK_FINISHED, "hello.elf (2) nao finalizou");
-    Assert(SchedGetTaskExitCode(e2) = 77, "hello.elf (2) esperava exit code 77");
-    Assert(SchedReapFinished() = 1, "SchedReapFinished falhou em hello.elf (2)");
-    Assert(PmmGetFreeFrames() = freeAfterFirst, "Vazamento de frames fisicos no loader ELF64");
-    Assert(HeapGetUsedBytes() = 0, "Vazamento no Heap apos loader ELF64");
+    Assert(SchedGetTaskState(e2) = TASK_FINISHED, "hello.elf (2) did not finish");
+    Assert(SchedGetTaskExitCode(e2) = 77, "hello.elf (2) expected exit code 77");
+    Assert(SchedReapFinished() = 1, "SchedReapFinished failed on hello.elf (2)");
+    Assert(PmmGetFreeFrames() = freeAfterFirst, "Physical frame leak in ELF64 loader");
+    Assert(HeapGetUsedBytes() = 0, "Heap leak after ELF64 loader");
 
     SchedSetPreempt(false);
 end RunElf64SelfTests;
@@ -416,28 +416,28 @@ begin
     SerialWriteLn("========================================");
     SerialWriteLn("   Kernel Safira (x86_64) - Free Pascal ");
     SerialWriteLn("========================================");
-    SerialWriteLn("[INFO] UART COM1 inicializada com sucesso (38400 baud, 8N1).");
-    SerialWriteLn("[INFO] Console VGA (0xB8000) inicializado em 80x25 (cursor + scroll).");
-    SerialWriteLn("[INFO] Transicao para Long Mode 64-bit concluida com sucesso.");
-    SerialWriteLn("[INFO] CPU executando em Ring 0.");
+    SerialWriteLn("[INFO] UART COM1 initialized successfully (38400 baud, 8N1).");
+    SerialWriteLn("[INFO] VGA console (0xB8000) initialized at 80x25 (cursor + scroll).");
+    SerialWriteLn("[INFO] Transition to 64-bit Long Mode completed.");
+    SerialWriteLn("[INFO] CPU running in Ring 0.");
 
     GdtInit();
-    SerialWriteLn("[INFO] GDT 64-bit recarregada (seletores 0x08/0x10).");
+    SerialWriteLn("[INFO] 64-bit GDT reloaded (selectors 0x08/0x10).");
 
     PmmInit(mbMagic, mbInfoAddr);
     HeapInit();
     RunMemorySelfTests(mbMagic, mbInfoAddr);
-    SerialWriteLn("[INFO] Multiboot 1 validado e PMM (bitmap 4 KB @align(4096)) inicializado.");
-    SerialWriteLn("[INFO] Heap do kernel (GetMem/FreeMem) inicializado e auto-testes aprovados.");
+    SerialWriteLn("[INFO] Multiboot 1 verified and PMM (4 KB bitmap @align(4096)) initialized.");
+    SerialWriteLn("[INFO] Kernel heap (GetMem/FreeMem) initialized and self-tests passed.");
 
     VmmInit();
     RunVmmSelfTests();
-    SerialWriteLn("[INFO] VMM 4 KB (PML4/PDPT/PD/PT + union/bitfield PTE + #PF CR2) validado.");
+    SerialWriteLn("[INFO] 4 KB VMM (PML4/PDPT/PD/PT + union/bitfield PTE + #PF CR2) verified.");
 
     VfsInit();
     vfsMounted := TarFsMountFromMultiboot(mbMagic, mbInfoAddr);
     RunVfsSelfTests(vfsMounted);
-    SerialWriteLn("[INFO] VFS + InitRD (TarFS USTAR via Multiboot) montado e validado.");
+    SerialWriteLn("[INFO] VFS + InitRD (TarFS USTAR via Multiboot) mounted and verified.");
 
     PicRemap($20, $28);
     PitInit(100);
@@ -453,56 +453,56 @@ begin
         HaltCpu();
     end while;
 
-    SerialWriteLn("[INFO] IDT carregada (49 vetores) e PIC 8259A remapeado (0x20/0x28).");
-    SerialWriteLn("[INFO] PIT 8254 ativo a 100 Hz (ticks iniciais confirmados) e PS/2 IRQ 1 habilitado.");
+    SerialWriteLn("[INFO] IDT loaded (49 vectors) and PIC 8259A remapped (0x20/0x28).");
+    SerialWriteLn("[INFO] PIT 8254 active at 100 Hz (initial ticks confirmed) and PS/2 IRQ 1 enabled.");
 
     RunSchedulerSelfTests();
-    SerialWriteLn("[INFO] Spinlock freestanding (atomics + fences) e TCB/Scheduler inicializados.");
-    SerialWriteLn("[INFO] Multitarefa cooperativa (Yield int 0x30) e preemptiva (PIT IRQ 0) validadas.");
+    SerialWriteLn("[INFO] Freestanding spinlock (atomics + fences) and TCB/Scheduler initialized.");
+    SerialWriteLn("[INFO] Cooperative (Yield int 0x30) and preemptive (PIT IRQ 0) multitasking verified.");
 
-    // Auto-testes Fase 9: TSS 64-bit, isolamento Ring 3 e Syscalls (int 0x80)
-    Assert(GdtVerifyTssLayout(), "Layout Tss64 invalido");
-    Assert(not VmmIsUserRange(VGA_MEMORY as USize, 16), "Endereco kernel nao deveria passar em VmmIsUserRange");
+    // Phase 9 self-tests: 64-bit TSS, Ring 3 isolation, and Syscalls (int 0x80)
+    Assert(GdtVerifyTssLayout(), "Invalid Tss64 layout");
+    Assert(not VmmIsUserRange(VGA_MEMORY as USize, 16), "Kernel address should not pass VmmIsUserRange");
 
     SchedSetPreempt(true);
     shellTid := SyscallSpawnUserDemo();
-    Assert(shellTid > 0, "Falha SyscallSpawnUserDemo (1)");
+    Assert(shellTid > 0, "SyscallSpawnUserDemo (1) failed");
     vgaAddr := 0;
     while (SchedGetTaskState(shellTid) <> TASK_FINISHED) and ((vgaAddr as Int32) < 400) do
         HaltCpu();
         vgaAddr := vgaAddr + 1;
     end while;
-    Assert(SchedGetTaskState(shellTid) = TASK_FINISHED, "Task Ring 3 (1) nao finalizou via sys_exit");
-    Assert(SchedGetTaskExitCode(shellTid) = 42, "Exit code Ring 3 (1) esperado = 42");
-    Assert(SyscallGetWriteCount() >= 1, "sys_write nao executado");
-    Assert(SyscallGetYieldCount() >= 1, "sys_yield nao executado");
-    Assert(SyscallGetExitCount() >= 1, "sys_exit nao executado");
-    Assert(SyscallGetTotalCount() >= 4, "Total syscalls insuficiente");
-    Assert(SchedReapFinished() = 1, "SchedReapFinished nao coletou task Ring 3 (1)");
-    Assert((VmmVirtToPhys(USER_CODE_VADDR) = 0) and (VmmVirtToPhys(USER_STACK_VADDR) = 0), "Paginas Ring 3 nao desmapeadas");
+    Assert(SchedGetTaskState(shellTid) = TASK_FINISHED, "Ring 3 task (1) did not exit via sys_exit");
+    Assert(SchedGetTaskExitCode(shellTid) = 42, "Ring 3 task (1) expected exit code 42");
+    Assert(SyscallGetWriteCount() >= 1, "sys_write did not run");
+    Assert(SyscallGetYieldCount() >= 1, "sys_yield did not run");
+    Assert(SyscallGetExitCount() >= 1, "sys_exit did not run");
+    Assert(SyscallGetTotalCount() >= 4, "Insufficient total syscall count");
+    Assert(SchedReapFinished() = 1, "SchedReapFinished did not reap Ring 3 task (1)");
+    Assert((VmmVirtToPhys(USER_CODE_VADDR) = 0) and (VmmVirtToPhys(USER_STACK_VADDR) = 0), "Ring 3 pages not unmapped");
 
     kmainAddr := PmmGetFreeFrames();
     shellTid := SyscallSpawnUserDemo();
-    Assert(shellTid > 0, "Falha SyscallSpawnUserDemo (2)");
+    Assert(shellTid > 0, "SyscallSpawnUserDemo (2) failed");
     vgaAddr := 0;
     while (SchedGetTaskState(shellTid) <> TASK_FINISHED) and ((vgaAddr as Int32) < 400) do
         HaltCpu();
         vgaAddr := vgaAddr + 1;
     end while;
-    Assert(SchedGetTaskState(shellTid) = TASK_FINISHED, "Task Ring 3 (2) nao finalizou via sys_exit");
-    Assert(SchedGetTaskExitCode(shellTid) = 42, "Exit code Ring 3 (2) esperado = 42");
-    Assert(SchedReapFinished() = 1, "SchedReapFinished nao coletou task Ring 3 (2)");
-    Assert(PmmGetFreeFrames() = kmainAddr, "Vazamento de frames fisicos em tarefa Ring 3");
+    Assert(SchedGetTaskState(shellTid) = TASK_FINISHED, "Ring 3 task (2) did not exit via sys_exit");
+    Assert(SchedGetTaskExitCode(shellTid) = 42, "Ring 3 task (2) expected exit code 42");
+    Assert(SchedReapFinished() = 1, "SchedReapFinished did not reap Ring 3 task (2)");
+    Assert(PmmGetFreeFrames() = kmainAddr, "Physical frame leak in Ring 3 task");
     SchedSetPreempt(false);
-    SerialWriteLn("[INFO] TSS 64-bit, isolamento Ring 3 (User Mode) e Syscalls (int 0x80) validados.");
+    SerialWriteLn("[INFO] 64-bit TSS, Ring 3 isolation (User Mode), and Syscalls (int 0x80) verified.");
 
-    // Auto-testes Fase 10: Loader ELF64 em Ring 3 via TarFS/VFS
-    Assert(Elf64VerifyLayout(), "Layout Elf64Ehdr/Elf64Phdr invalido");
+    // Phase 10 self-tests: ELF64 loader in Ring 3 via TarFS/VFS
+    Assert(Elf64VerifyLayout(), "Invalid Elf64Ehdr/Elf64Phdr layout");
     RunElf64SelfTests();
-    SerialWriteLn("[INFO] Loader ELF64 (PT_LOAD + Ring 3 via TarFS/VFS) validado.");
+    SerialWriteLn("[INFO] ELF64 loader (PT_LOAD + Ring 3 via TarFS/VFS) verified.");
 
     ShellRunSelfTests();
-    SerialWriteLn("[INFO] Fila de teclado IRQ-safe (ring buffer + SpinLock) e Shell (Span<UInt8>) validados.");
+    SerialWriteLn("[INFO] IRQ-safe keyboard queue (ring buffer + SpinLock) and Shell (Span<UInt8>) verified.");
 
     ConsoleSetColor(COLOR_LIGHT_CYAN, COLOR_BLUE);
     ConsoleWriteLn(" ==============================================================================");
@@ -511,13 +511,13 @@ begin
     ConsoleWriteLn("");
 
     ConsoleSetColor(COLOR_WHITE, COLOR_BLUE);
-    ConsoleWriteLn(" [OK] Multiboot 1 validado e paginacao dinamica 4 KB (VMM CR3 + #PF) ativa.");
-    ConsoleWriteLn(" [OK] PMM Bitmap 4 KB (@align(4096)), Kernel Heap e VFS + InitRD (TarFS) ativos.");
-    ConsoleWriteLn(" [OK] Scheduler Round-Robin, TSS 64-bit, Ring 3 (ELF64) e int 0x80 ativos.");
-    ConsoleWriteLn(" [OK] Teclado PS/2 IRQ-safe e Shell Interativo (ls/cat/user/exec) ativos.");
-    ConsoleWriteStr(" [OK] Perfil DelSafe: ");
+    ConsoleWriteLn(" [OK] Multiboot 1 verified and dynamic 4 KB paging (VMM CR3 + #PF) active.");
+    ConsoleWriteLn(" [OK] 4 KB PMM Bitmap (@align(4096)), Kernel Heap, and VFS + InitRD (TarFS) active.");
+    ConsoleWriteLn(" [OK] Round-Robin Scheduler, 64-bit TSS, Ring 3 (ELF64), and int 0x80 active.");
+    ConsoleWriteLn(" [OK] IRQ-safe PS/2 keyboard and interactive Shell (ls/cat/user/exec) active.");
+    ConsoleWriteStr(" [OK] DelSafe profile: ");
     ConsoleWriteStr(KernelProfileName());
-    ConsoleWriteStr(" | Trocas Coop/Preempt: ");
+    ConsoleWriteStr(" | Coop/Preempt switches: ");
     ConsoleWriteDec(SchedGetCoopSwitches());
     ConsoleWriteStr(" / ");
     ConsoleWriteDec(SchedGetPreemptSwitches());
@@ -528,10 +528,10 @@ begin
     kmainAddr := AddrOf(@kmain);
 
     ConsoleSetColor(COLOR_LIGHT_BROWN, COLOR_BLUE);
-    ConsoleWriteLn(" Enderecos fundamentais do Kernel:");
+    ConsoleWriteLn(" Core Kernel Addresses:");
 
     ConsoleSetColor(COLOR_LIGHT_GREEN, COLOR_BLUE);
-    ConsoleWriteStr("   * Buffer VGA / kmain  : ");
+    ConsoleWriteStr("   * VGA Buffer / kmain  : ");
     ConsoleWriteHex(vgaAddr as UInt64);
     ConsoleWriteStr(" / ");
     ConsoleWriteHex(kmainAddr as UInt64);
@@ -545,13 +545,13 @@ begin
     ConsoleWriteLn("");
 
     ConsoleSetColor(COLOR_WHITE, COLOR_BLUE);
-    ConsoleWriteLn(" Kernel Safira operando em Ring 0 com Shell Interativo (digite 'help').");
+    ConsoleWriteLn(" Kernel Safira running in Ring 0 with Interactive Shell (type 'help').");
 
-    SerialWriteLn("[INFO] Inicializacao da Fase 10 finalizada. Shell interativo ativo em tarefa dedicada.");
+    SerialWriteLn("[INFO] Phase 10 initialization complete. Interactive shell running in dedicated task.");
 
     SchedSetPreempt(true);
     shellTid := TaskSpawn(ShellTaskMain, 0);
-    Assert(shellTid > 0, "Falha ao criar ShellTask");
+    Assert(shellTid > 0, "Failed to spawn ShellTask");
     TaskYield();
 
     while true do

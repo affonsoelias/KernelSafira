@@ -46,14 +46,14 @@ void VmmInit(void) {
     VmmMappedPages = 0;
     VmmInitialized = false;
     KernelPml4Phys = PmmAllocFrame();
-    do { if (!((KernelPml4Phys != 0))) { DelSafePanic("Falha ao alocar PML4 no VmmInit", "vmm", 149); } } while (0);
+    do { if (!((KernelPml4Phys != 0))) { DelSafePanic("Failed to allocate PML4 in VmmInit", "vmm", 149); } } while (0);
     pdptPhys = VmmGetOrCreateSubTable(KernelPml4Phys, 0, false);
-    do { if (!((pdptPhys != 0))) { DelSafePanic("Falha ao alocar PDPT no VmmInit", "vmm", 152); } } while (0);
+    do { if (!((pdptPhys != 0))) { DelSafePanic("Failed to allocate PDPT in VmmInit", "vmm", 152); } } while (0);
     pdPhys = VmmGetOrCreateSubTable(pdptPhys, 0, false);
-    do { if (!((pdPhys != 0))) { DelSafePanic("Falha ao alocar PD no VmmInit", "vmm", 155); } } while (0);
+    do { if (!((pdPhys != 0))) { DelSafePanic("Failed to allocate PD in VmmInit", "vmm", 155); } } while (0);
     for (pdIdx = 0; pdIdx <= 63; pdIdx++) {
         ptPhys = VmmGetOrCreateSubTable(pdPhys, pdIdx, false);
-        do { if (!((ptPhys != 0))) { DelSafePanic("Falha ao alocar PT no VmmInit", "vmm", 160); } } while (0);
+        do { if (!((ptPhys != 0))) { DelSafePanic("Failed to allocate PT in VmmInit", "vmm", 160); } } while (0);
         if ((pdIdx == 0)) {
             startPt = 1;
         } else {

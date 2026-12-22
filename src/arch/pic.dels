@@ -25,31 +25,31 @@ const
 
 procedure PicRemap(offset1: UInt8; offset2: UInt8) is
 begin
-    // ICW1: iniciar sequencia de inicializacao em modo cascata
+    // ICW1: start initialization sequence in cascade mode
     OutPortB(PIC1_CMD, ICW1_INIT or ICW1_ICW4);
     IoWait();
     OutPortB(PIC2_CMD, ICW1_INIT or ICW1_ICW4);
     IoWait();
 
-    // ICW2: offsets dos vetores na IDT
+    // ICW2: IDT vector offsets
     OutPortB(PIC1_DATA, offset1);
     IoWait();
     OutPortB(PIC2_DATA, offset2);
     IoWait();
 
-    // ICW3: PIC Slave conectado na linha IRQ2 do Master
+    // ICW3: Slave PIC connected to Master IRQ2 line
     OutPortB(PIC1_DATA, $04);
     IoWait();
     OutPortB(PIC2_DATA, $02);
     IoWait();
 
-    // ICW4: modo 8086/88
+    // ICW4: 8086/88 mode
     OutPortB(PIC1_DATA, ICW4_8086);
     IoWait();
     OutPortB(PIC2_DATA, ICW4_8086);
     IoWait();
 
-    // Mascarar todas as IRQs inicialmente ate os drivers estarem prontos
+    // Mask all IRQs initially until drivers are ready
     OutPortB(PIC1_DATA, $FF);
     OutPortB(PIC2_DATA, $FF);
 end PicRemap;
@@ -83,7 +83,7 @@ begin
     else
         port := PIC2_DATA;
         line := (irqLine - 8) as UInt8;
-        // Garantir cascata IRQ2 habilitada no PIC Master
+        // Ensure IRQ2 cascade line is enabled on the Master PIC
         OutPortB(PIC1_DATA, (InPortB(PIC1_DATA) and (not (1 shl 2))) as UInt8);
     end if;
     val := (InPortB(port) and (not (1 shl line))) as UInt8;

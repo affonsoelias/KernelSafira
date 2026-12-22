@@ -166,7 +166,7 @@ begin
         end while;
     end unsafe;
 
-    // Sem espaco livre suficiente: tentar expandir o heap via PMM
+    // Not enough free space: try expanding the heap via PMM
     currAddr := HeapExpand(alignedSize);
     if currAddr = 0 then
         return nil;
@@ -205,7 +205,7 @@ begin
 
         block^.isFree := 1;
 
-        // Coalizao para frente (se o proximo bloco for livre e contiguo)
+        // Forward coalesce (if the next block is free and contiguous)
         if block^.nextAddr <> 0 then
             nextAddr := block^.nextAddr;
             nextBlock := PtrFromAddr<HeapBlock>(nextAddr);
@@ -221,7 +221,7 @@ begin
             end if;
         end if;
 
-        // Coalizao para tras (se o bloco anterior for livre e contiguo)
+        // Backward coalesce (if the previous block is free and contiguous)
         if block^.prevAddr <> 0 then
             prevAddr := block^.prevAddr;
             prevBlock := PtrFromAddr<HeapBlock>(prevAddr);

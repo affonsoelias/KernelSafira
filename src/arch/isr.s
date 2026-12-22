@@ -1,8 +1,8 @@
 /* ==============================================================================
-   KERNEL SAFIRA — ISR.S (GNU Assembler - Sintaxe Intel x86_64)
+   KERNEL SAFIRA — ISR.S (GNU Assembler - Intel Syntax x86_64)
    ==============================================================================
-   Rotinas de baixo nivel em Assembly para carga de GDT/IDT e stubs de ISR
-   (Interrupt Service Routines) compativeis com System V AMD64 ABI (`IsrDispatch`).
+   Low-level Assembly routines for loading GDT/IDT/TSS and ISR stubs
+   (Interrupt Service Routines) compatible with System V AMD64 ABI (`IsrDispatch`).
    ============================================================================== */
 
 .intel_syntax noprefix
@@ -11,7 +11,7 @@
 .section .text
 
 /* ------------------------------------------------------------------------------
-   void gdt_load(uintptr_t gdt_ptr_addr)  [rdi = ponteiro para GdtPointer]
+   void gdt_load(uintptr_t gdt_ptr_addr)  [rdi = pointer to GdtPointer]
    ------------------------------------------------------------------------------ */
 .global gdt_load
 gdt_load:
@@ -30,7 +30,7 @@ gdt_load:
     ret
 
 /* ------------------------------------------------------------------------------
-   void idt_load(uintptr_t idt_ptr_addr)  [rdi = ponteiro para IdtPointer]
+   void idt_load(uintptr_t idt_ptr_addr)  [rdi = pointer to IdtPointer]
    ------------------------------------------------------------------------------ */
 .global idt_load
 idt_load:
@@ -38,9 +38,9 @@ idt_load:
     ret
 
 /* ------------------------------------------------------------------------------
-   void sched_yield_int(void) -> dispara interrupcao de software 0x30 (vetor 48)
-   uintptr_t irq_save_disable(void) -> retorna RFLAGS e desabilita IRQs
-   void irq_restore(uintptr_t flags) -> restaura RFLAGS [rdi = flags]
+   void sched_yield_int(void) -> triggers software interrupt 0x30 (vector 48)
+   uintptr_t irq_save_disable(void) -> returns RFLAGS and disables IRQs
+   void irq_restore(uintptr_t flags) -> restores RFLAGS [rdi = flags]
    ------------------------------------------------------------------------------ */
 .global sched_yield_int
 sched_yield_int:
@@ -61,7 +61,7 @@ irq_restore:
     ret
 
 /* ------------------------------------------------------------------------------
-   Rotinas de controle de paginacao x86_64 (CR3 / CR2 / INVLPG)
+   x86_64 paging control routines (CR3 / CR2 / INVLPG)
    ------------------------------------------------------------------------------ */
 .global vmm_load_cr3
 vmm_load_cr3:
@@ -93,7 +93,7 @@ tss_load:
     ret
 
 /* ------------------------------------------------------------------------------
-   uintptr_t isr_get_syscall_stub(void) -> stub int 0x80 (vetor 128)
+   uintptr_t isr_get_syscall_stub(void) -> int 0x80 stub (vector 128)
    uintptr_t user_demo_addr(void) / uintptr_t user_demo_size(void)
    ------------------------------------------------------------------------------ */
 .global isr_get_syscall_stub
@@ -114,7 +114,7 @@ user_demo_size:
     ret
 
 /* ------------------------------------------------------------------------------
-   uintptr_t kernel_end_addr(void) -> retorna endereco de _kernel_end (linker.ld)
+   uintptr_t kernel_end_addr(void) -> returns address of _kernel_end (linker.ld)
    ------------------------------------------------------------------------------ */
 .extern _kernel_end
 .global kernel_end_addr
@@ -123,11 +123,11 @@ kernel_end_addr:
     ret
 
 /* ------------------------------------------------------------------------------
-   Stub comum de interrupcao -> chama `IsrDispatch(InterruptFrame* frame)`
-   Layout da pilha ao entrar em `IsrDispatch` (rdi = rsp):
+   Common interrupt stub -> calls `IsrDispatch(InterruptFrame* frame)`
+   Stack layout on entry to `IsrDispatch` (rdi = rsp):
      r15, r14, r13, r12, r11, r10, r9, r8, rbp, rdi, rsi, rdx, rcx, rbx, rax,
      vector, err_code, rip, cs, rflags, rsp, ss
-   Alinhamento x86_64: CPU empilha 5*8 (40B) + stub 2*8 (16B) + regs 15*8 (120B) = 176B (11 * 16B).
+   x86_64 alignment: CPU pushes 5*8 (40B) + stub 2*8 (16B) + regs 15*8 (120B) = 176B (11 * 16B).
    ------------------------------------------------------------------------------ */
 .extern IsrDispatch
 isr_common_stub:
@@ -171,7 +171,7 @@ isr_common_stub:
     add rsp, 16
     iretq
 
-/* Macros para stubs 0..47 (vetores com e sem error code da CPU) */
+/* Macros for stubs 0..47 (vectors with and without CPU error code) */
 .macro ISR_NOERR vec
 .global isr_stub_\vec
 isr_stub_\vec:
@@ -187,7 +187,7 @@ isr_stub_\vec:
     jmp isr_common_stub
 .endm
 
-/* Excecoes da CPU (0..31) */
+/* CPU exceptions (0..31) */
 ISR_NOERR 0
 ISR_NOERR 1
 ISR_NOERR 2
@@ -221,7 +221,7 @@ ISR_ERR   29
 ISR_ERR   30
 ISR_NOERR 31
 
-/* IRQs remapeadas do PIC 8259A (32..47) */
+/* Remapped PIC 8259A IRQs (32..47) */
 ISR_NOERR 32
 ISR_NOERR 33
 ISR_NOERR 34
@@ -242,7 +242,7 @@ ISR_NOERR 48
 ISR_NOERR 128
 
 /* ------------------------------------------------------------------------------
-   uintptr_t isr_get_stub(uint32_t vec)  [edi = vetor 0..48]
+   uintptr_t isr_get_stub(uint32_t vec)  [edi = vector 0..48]
    ------------------------------------------------------------------------------ */
 .global isr_get_stub
 isr_get_stub:
@@ -309,7 +309,7 @@ isr_stub_table:
     ISR_TABLE_ENTRY 48
 
 /* ------------------------------------------------------------------------------
-   Programa demo em Ring 3 (User Mode, codigo PIC copiado para 0x40000000)
+   Ring 3 demo program (User Mode, PIC code copied to 0x40000000)
    Syscalls via int 0x80: 1=SYS_WRITE, 2=SYS_YIELD, 3=SYS_EXIT, 4=SYS_GETPID
    ------------------------------------------------------------------------------ */
 .section .rodata
@@ -335,7 +335,7 @@ user_demo_start:
     jmp .Luser_hang
 
 .Luser_msg:
-    .ascii "[RING3] Ola do User Mode via int 0x80 (sys_write)!\n"
+    .ascii "[RING3] Hello from User Mode via int 0x80 (sys_write)!\n"
 .Luser_msg_end:
 .global user_demo_end
 user_demo_end:

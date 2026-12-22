@@ -110,7 +110,7 @@ DELSAFE_EXPORT uintptr_t IsrDispatch(TInterruptFrame* frame) {
         HaltForever();
     } else {
         if ((vec < 32)) {
-            SerialWriteStr("[EXCEPTION] Vetor #");
+            SerialWriteStr("[EXCEPTION] Vector #");
             SerialWriteDec(vec);
             SerialWriteStr(" | err=");
             SerialWriteHex(err);
@@ -118,7 +118,7 @@ DELSAFE_EXPORT uintptr_t IsrDispatch(TInterruptFrame* frame) {
             SerialWriteHex(ripAddr);
             SerialWriteLn("");
             ConsoleSetColor(COLOR_WHITE, COLOR_RED);
-            ConsoleWriteStr(" [EXCEPTION] Vetor #");
+            ConsoleWriteStr(" [EXCEPTION] Vector #");
             ConsoleWriteDec(vec);
             ConsoleWriteStr(" | RIP=");
             ConsoleWriteHex(ripAddr);

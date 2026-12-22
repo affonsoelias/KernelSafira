@@ -100,17 +100,17 @@ begin
     KernelTss.reserved3 := 0;
     KernelTss.iomapBase := 104;
 
-    // 0 (0x00): Descritor Nulo
+    // 0 (0x00): Null descriptor
     GdtSetGate(0, 0, 0, 0, 0);
-    // 1 (0x08): Codigo 64-bit Ring 0
+    // 1 (0x08): 64-bit Ring 0 code
     GdtSetGate(1, 0, $FFFFF, $9A, $20);
-    // 2 (0x10): Dados 64-bit Ring 0
+    // 2 (0x10): 64-bit Ring 0 data
     GdtSetGate(2, 0, $FFFFF, $92, $00);
-    // 3 (0x18 / 0x1B): Codigo 64-bit Ring 3 (DPL=3 -> $FA, L=1 -> $20)
+    // 3 (0x18 / 0x1B): 64-bit Ring 3 code (DPL=3 -> $FA, L=1 -> $20)
     GdtSetGate(3, 0, $FFFFF, $FA, $20);
-    // 4 (0x20 / 0x23): Dados 64-bit Ring 3 (DPL=3 -> $F2)
+    // 4 (0x20 / 0x23): 64-bit Ring 3 data (DPL=3 -> $F2)
     GdtSetGate(4, 0, $FFFFF, $F2, $00);
-    // 5..6 (0x28): Descritor TSS 64-bit (16 bytes)
+    // 5..6 (0x28): 64-bit TSS descriptor (16 bytes)
     tssAddr := AddrOf(@KernelTss) as UInt64;
     GdtSetTssDesc(5, tssAddr, 103);
 
