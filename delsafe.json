@@ -11,8 +11,11 @@
       "src/drivers",
       "src/mm",
       "src/fs",
+      "src/net",
       "src/sched",
-      "src/shell"
+      "src/ipc",
+      "src/shell",
+      "user"
     ]
   },
   "outputs": {

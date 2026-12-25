@@ -74,20 +74,20 @@ begin
     return -1;
 end Elf64FindMappedPage;
 
-procedure Elf64Cleanup(virtPages: Span<USize>; physPages: Span<USize>; pageCount: UInt32; filePtr: Pointer) is
+procedure Elf64Cleanup(procCr3: USize; virtPages: Span<USize>; physPages: Span<USize>; pageCount: UInt32; filePtr: Pointer) is
 var
     i: UInt32;
 begin
     i := 0;
     while i < pageCount do
-        if virtPages[i] <> 0 then
-            VmmUnmapPage(virtPages[i]);
-        end if;
         if physPages[i] <> 0 then
             PmmFreeFrame(physPages[i]);
         end if;
         i := i + 1;
     end while;
+    if procCr3 <> 0 then
+        VmmDestroyAddressSpace(procCr3);
+    end if;
     if filePtr <> nil then
         FreeMem(filePtr);
     end if;
@@ -134,6 +134,11 @@ var
     srcByte: ^UInt8;
     dstByte: ^UInt8;
     uStackPhys: USize;
+    procCr3: USize;
+    targetPageIdx: Int32;
+    curVirt: USize;
+    pageBase: USize;
+    pageOff: USize;
     slot: Int32;
 begin
     nodeIdx := VfsFindBySpan(nameSpan);
@@ -205,6 +210,12 @@ begin
         return -1;
     end if;
 
+    procCr3 := VmmCreateAddressSpace();
+    if procCr3 = 0 then
+        FreeMem(filePtr);
+        return -1;
+    end if;
+
     pageCount := 0;
     phIdx := 0;
     while phIdx < ePhnum do
@@ -221,11 +232,11 @@ begin
         if (pType = ELF_PT_LOAD) and (pMemsz > 0) then
             segEnd := pVaddr + pMemsz;
             if (segEnd < pVaddr) or (pFilesz > pMemsz) or ((pOffset + pFilesz) > totalRead) then
-                Elf64Cleanup(SpanFromArray(virtPages), SpanFromArray(physPages), pageCount, filePtr);
+                Elf64Cleanup(procCr3, SpanFromArray(virtPages), SpanFromArray(physPages), pageCount, filePtr);
                 return -1;
             end if;
             if (pVaddr < ELF_USER_MIN_VADDR) or (segEnd > ELF_USER_MAX_VADDR) then
-                Elf64Cleanup(SpanFromArray(virtPages), SpanFromArray(physPages), pageCount, filePtr);
+                Elf64Cleanup(procCr3, SpanFromArray(virtPages), SpanFromArray(physPages), pageCount, filePtr);
                 return -1;
             end if;
 
@@ -235,17 +246,17 @@ begin
             while true do
                 if Elf64FindMappedPage(SpanFromArray(virtPages), pageCount, curPage) < 0 then
                     if pageCount >= (USER_MAX_MAPPED_PAGES - 1) then
-                        Elf64Cleanup(SpanFromArray(virtPages), SpanFromArray(physPages), pageCount, filePtr);
+                        Elf64Cleanup(procCr3, SpanFromArray(virtPages), SpanFromArray(physPages), pageCount, filePtr);
                         return -1;
                     end if;
                     physFrame := PmmAllocFrame();
                     if physFrame = 0 then
-                        Elf64Cleanup(SpanFromArray(virtPages), SpanFromArray(physPages), pageCount, filePtr);
+                        Elf64Cleanup(procCr3, SpanFromArray(virtPages), SpanFromArray(physPages), pageCount, filePtr);
                         return -1;
                     end if;
-                    if not VmmMapPage(curPage, physFrame, VMM_PRESENT or VMM_WRITABLE or VMM_USER) then
+                    if not VmmMapPageIn(procCr3, curPage, physFrame, VMM_PRESENT or VMM_WRITABLE or VMM_USER) then
                         PmmFreeFrame(physFrame);
-                        Elf64Cleanup(SpanFromArray(virtPages), SpanFromArray(physPages), pageCount, filePtr);
+                        Elf64Cleanup(procCr3, SpanFromArray(virtPages), SpanFromArray(physPages), pageCount, filePtr);
                         return -1;
                     end if;
                     virtPages[pageCount] := curPage;
@@ -259,12 +270,20 @@ begin
                 curPage := curPage + PAGE_SIZE;
             end while;
 
-            // Copy segment bytes into mapped pages (.bss already zeroed by PmmAllocFrame)
+            // Copy segment bytes directly into physical frames (.bss already zeroed by PmmAllocFrame)
             unsafe
                 k := 0;
                 while k < pFilesz do
+                    curVirt := pVaddr + k;
+                    pageBase := curVirt and ($FFFFFFFFFFFFF000 as USize);
+                    pageOff := curVirt and 4095;
+                    targetPageIdx := Elf64FindMappedPage(SpanFromArray(virtPages), pageCount, pageBase);
+                    if targetPageIdx < 0 then
+                        Elf64Cleanup(procCr3, SpanFromArray(virtPages), SpanFromArray(physPages), pageCount, filePtr);
+                        return -1;
+                    end if;
                     srcByte := PtrFromAddr<UInt8>(fileBase + pOffset + k);
-                    dstByte := PtrFromAddr<UInt8>(pVaddr + k);
+                    dstByte := PtrFromAddr<UInt8>(physPages[targetPageIdx] + pageOff);
                     dstByte^ := srcByte^;
                     k := k + 1;
                 end while;
@@ -275,18 +294,18 @@ begin
     end while;
 
     if (pageCount = 0) or (pageCount >= USER_MAX_MAPPED_PAGES) then
-        Elf64Cleanup(SpanFromArray(virtPages), SpanFromArray(physPages), pageCount, filePtr);
+        Elf64Cleanup(procCr3, SpanFromArray(virtPages), SpanFromArray(physPages), pageCount, filePtr);
         return -1;
     end if;
 
     uStackPhys := PmmAllocFrame();
     if uStackPhys = 0 then
-        Elf64Cleanup(SpanFromArray(virtPages), SpanFromArray(physPages), pageCount, filePtr);
+        Elf64Cleanup(procCr3, SpanFromArray(virtPages), SpanFromArray(physPages), pageCount, filePtr);
         return -1;
     end if;
-    if not VmmMapPage(USER_STACK_VADDR, uStackPhys, VMM_PRESENT or VMM_WRITABLE or VMM_USER) then
+    if not VmmMapPageIn(procCr3, USER_STACK_VADDR, uStackPhys, VMM_PRESENT or VMM_WRITABLE or VMM_USER) then
         PmmFreeFrame(uStackPhys);
-        Elf64Cleanup(SpanFromArray(virtPages), SpanFromArray(physPages), pageCount, filePtr);
+        Elf64Cleanup(procCr3, SpanFromArray(virtPages), SpanFromArray(physPages), pageCount, filePtr);
         return -1;
     end if;
     virtPages[pageCount] := USER_STACK_VADDR;
@@ -297,6 +316,7 @@ begin
     filePtr := nil;
 
     slot := TaskSpawnUserMapped(
+        procCr3,
         eEntry,
         USER_STACK_VADDR + PAGE_SIZE - 16,
         SpanFromArray(virtPages),
@@ -304,7 +324,7 @@ begin
         pageCount
     );
     if slot < 0 then
-        Elf64Cleanup(SpanFromArray(virtPages), SpanFromArray(physPages), pageCount, nil);
+        Elf64Cleanup(procCr3, SpanFromArray(virtPages), SpanFromArray(physPages), pageCount, nil);
         return -1;
     end if;
 

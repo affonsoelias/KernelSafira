@@ -1,0 +1,399 @@
+module apic;
+
+interface
+
+import ports;
+import spinlock;
+import pit;
+import pmm;
+import vmm;
+import acpi;
+
+const
+    AP_TRAMPOLINE_PHYS = $8000;
+    AP_MAILBOX_PHYS    = $8F00;
+    AP_STACK_PAGES     = 4;
+    AP_STACK_SIZE      = 16384;
+    SMP_ITERS_PER_CPU  = 1000;
+
+    LAPIC_REG_ID       = $0020;
+    LAPIC_REG_TPR      = $0080;
+    LAPIC_REG_SVR      = $00F0;
+    LAPIC_REG_ICR_LO   = $0300;
+    LAPIC_REG_ICR_HI   = $0310;
+
+    LAPIC_SVR_ENABLE   = $000001FF;
+    ICR_INIT_ASSERT    = $0000C500;
+    ICR_INIT_DEASSERT  = $00008500;
+    ICR_SIPI_VEC08     = $00004608;
+
+procedure ApicInit;
+function ApicIsEnabled return Bool;
+function ApicGetBspId return UInt8;
+function ApicGetLapicAddr return USize;
+function ApicGetIoApicAddr return USize;
+function ApicGetIoApicMaxRedir return UInt32;
+function ApicGetOnlineCpuCount return UInt32;
+function ApicGetSmpCounter return UInt64;
+
+export extern c procedure ApMain(apicId: UInt64);
+
+implementation
+
+extern asm "ap_trampoline_addr" function ApTrampolineAddr return USize;
+extern asm "ap_trampoline_size" function ApTrampolineSize return USize;
+
+var
+    ApicEnabled: Bool;
+    LapicBase: USize;
+    IoApicBase: USize;
+    IoApicMaxRedir: UInt32;
+    BspApicId: UInt8;
+    SmpTestLock: SpinLock;
+    SmpOnlineCount: UInt32;
+    SmpGoFlag: UInt32;
+    SmpDoneCount: UInt32;
+    SmpSharedCounter: UInt64;
+
+function SmpLockPtr return ^SpinLock is
+var
+    p: ^SpinLock;
+begin
+    unsafe
+        p := PtrFromAddr<SpinLock>(AddrOf(@SmpTestLock));
+    end unsafe;
+    return p;
+end SmpLockPtr;
+
+function SmpOnlinePtr return ^UInt32 is
+var
+    p: ^UInt32;
+begin
+    unsafe
+        p := PtrFromAddr<UInt32>(AddrOf(@SmpOnlineCount));
+    end unsafe;
+    return p;
+end SmpOnlinePtr;
+
+function SmpGoPtr return ^UInt32 is
+var
+    p: ^UInt32;
+begin
+    unsafe
+        p := PtrFromAddr<UInt32>(AddrOf(@SmpGoFlag));
+    end unsafe;
+    return p;
+end SmpGoPtr;
+
+function SmpDonePtr return ^UInt32 is
+var
+    p: ^UInt32;
+begin
+    unsafe
+        p := PtrFromAddr<UInt32>(AddrOf(@SmpDoneCount));
+    end unsafe;
+    return p;
+end SmpDonePtr;
+
+function LapicRead(regOffset: USize) return UInt32 is
+var
+    p: ^UInt32;
+    res: UInt32;
+begin
+    unsafe
+        p := PtrFromAddr<UInt32>(LapicBase + regOffset);
+        res := VolatileRead<UInt32>(p);
+    end unsafe;
+    return res;
+end LapicRead;
+
+procedure LapicWrite(regOffset: USize; val: UInt32) is
+var
+    p: ^UInt32;
+begin
+    unsafe
+        p := PtrFromAddr<UInt32>(LapicBase + regOffset);
+        VolatileWrite<UInt32>(p, val);
+    end unsafe;
+end LapicWrite;
+
+function IoApicRead(reg: UInt32) return UInt32 is
+var
+    selPtr: ^UInt32;
+    winPtr: ^UInt32;
+    res: UInt32;
+begin
+    unsafe
+        selPtr := PtrFromAddr<UInt32>(IoApicBase);
+        winPtr := PtrFromAddr<UInt32>(IoApicBase + $10);
+        VolatileWrite<UInt32>(selPtr, reg);
+        res := VolatileRead<UInt32>(winPtr);
+    end unsafe;
+    return res;
+end IoApicRead;
+
+procedure WaitPitTicks(ticks: UInt64) is
+var
+    start: UInt64;
+begin
+    start := PitGetTicks();
+    while (PitGetTicks() - start) < ticks do
+        HaltCpu();
+    end while;
+end WaitPitTicks;
+
+procedure WriteMailboxQword(offset: USize; val: UInt64) is
+var
+    p: ^UInt64;
+begin
+    unsafe
+        p := PtrFromAddr<UInt64>(AP_MAILBOX_PHYS + offset);
+        VolatileWrite<UInt64>(p, val);
+    end unsafe;
+end WriteMailboxQword;
+
+procedure CopyTrampoline is
+var
+    src: USize;
+    sz: USize;
+    i: USize;
+    s: ^UInt8;
+    d: ^UInt8;
+begin
+    src := ApTrampolineAddr();
+    sz := ApTrampolineSize();
+    if (src = 0) or (sz = 0) or (sz > $0F00) then
+        return;
+    end if;
+    unsafe
+        i := 0;
+        while i < sz do
+            s := PtrFromAddr<UInt8>(src + i);
+            d := PtrFromAddr<UInt8>(AP_TRAMPOLINE_PHYS + i);
+            VolatileWrite<UInt8>(d, s^);
+            i := i + 1;
+        end while;
+    end unsafe;
+    MemoryFence();
+end CopyTrampoline;
+
+procedure RunSmpCounterWork is
+var
+    i: Int32;
+begin
+    for i := 0 to SMP_ITERS_PER_CPU - 1 do
+        SpinLockAcquire(SmpLockPtr());
+        SmpSharedCounter := SmpSharedCounter + 1;
+        SpinLockRelease(SmpLockPtr());
+    end for;
+end RunSmpCounterWork;
+
+export extern c procedure ApMain(apicId: UInt64) is
+var
+    unusedId: UInt64;
+begin
+    unusedId := apicId;
+    if unusedId > $FFFFFFFF then
+        HaltForever();
+    end if;
+
+    // Enable this core's Local APIC
+    LapicWrite(LAPIC_REG_TPR, 0);
+    LapicWrite(LAPIC_REG_SVR, LAPIC_SVR_ENABLE);
+    MemoryFence();
+
+    // Signal BSP that this AP is online
+    unsafe
+        AtomicFetchAdd<UInt32>(SmpOnlinePtr(), 1);
+    end unsafe;
+    MemoryFence();
+
+    // Wait for synchronized SpinLock stress start
+    unsafe
+        while AtomicLoad<UInt32>(SmpGoPtr()) = 0 do
+            CpuRelax();
+        end while;
+    end unsafe;
+
+    RunSmpCounterWork();
+
+    unsafe
+        AtomicFetchAdd<UInt32>(SmpDonePtr(), 1);
+    end unsafe;
+    HaltForever();
+end ApMain;
+
+procedure ApicInit is
+var
+    cpuCount: Int32;
+    i: Int32;
+    targetId: UInt8;
+    stackBase: USize;
+    prevOnline: UInt32;
+    startTick: UInt64;
+    expectedDone: UInt32;
+begin
+    ApicEnabled := false;
+    LapicBase := 0;
+    IoApicBase := 0;
+    IoApicMaxRedir := 0;
+    BspApicId := 0;
+
+    if not AcpiIsPresent() then
+        return;
+    end if;
+
+    LapicBase := AcpiGetLapicAddr();
+    if LapicBase = 0 then
+        return;
+    end if;
+
+    // Identity-map Local APIC MMIO page (4 KB)
+    if VmmVirtToPhys(LapicBase) = 0 then
+        if not VmmMapPage(LapicBase, LapicBase, VMM_PRESENT or VMM_WRITABLE) then
+            return;
+        end if;
+    end if;
+
+    // Map and probe I/O APIC MMIO page if reported by MADT
+    IoApicBase := AcpiGetIoApicAddr();
+    if IoApicBase <> 0 then
+        if VmmVirtToPhys(IoApicBase) = 0 then
+            if not VmmMapPage(IoApicBase, IoApicBase, VMM_PRESENT or VMM_WRITABLE) then
+                IoApicBase := 0;
+            end if;
+        end if;
+        if IoApicBase <> 0 then
+            IoApicMaxRedir := ((IoApicRead(1) shr 16) and $FF) + 1;
+        end if;
+    end if;
+
+    // Enable BSP Local APIC (keep 8259 PIC active in Virtual Wire mode)
+    LapicWrite(LAPIC_REG_TPR, 0);
+    LapicWrite(LAPIC_REG_SVR, LAPIC_SVR_ENABLE);
+    BspApicId := (LapicRead(LAPIC_REG_ID) shr 24) as UInt8;
+    ApicEnabled := true;
+
+    // Prepare SMP synchronization state and copy AP trampoline to 0x8000
+    SpinLockInit(SmpLockPtr());
+    unsafe
+        AtomicStore<UInt32>(SmpOnlinePtr(), 1);
+        AtomicStore<UInt32>(SmpGoPtr(), 0);
+        AtomicStore<UInt32>(SmpDonePtr(), 0);
+    end unsafe;
+    SmpSharedCounter := 0;
+
+    CopyTrampoline();
+
+    // Boot each secondary Application Processor (AP) via INIT-SIPI-SIPI
+    cpuCount := AcpiGetCpuCount();
+    for i := 0 to cpuCount - 1 do
+        targetId := AcpiGetCpuApicId(i);
+        if targetId <> BspApicId then
+            stackBase := PmmAllocContiguous(AP_STACK_PAGES);
+            if stackBase <> 0 then
+                unsafe
+                    prevOnline := AtomicLoad<UInt32>(SmpOnlinePtr());
+                end unsafe;
+
+                WriteMailboxQword(0, VmmGetPml4Phys() as UInt64);
+                WriteMailboxQword(8, (stackBase + AP_STACK_SIZE) as UInt64);
+                WriteMailboxQword(16, AddrOf(@ApMain) as UInt64);
+                WriteMailboxQword(24, targetId as UInt64);
+                MemoryFence();
+
+                // INIT assert
+                LapicWrite(LAPIC_REG_ICR_HI, (targetId as UInt32) shl 24);
+                LapicWrite(LAPIC_REG_ICR_LO, ICR_INIT_ASSERT);
+                WaitPitTicks(1);
+
+                // INIT de-assert
+                LapicWrite(LAPIC_REG_ICR_HI, (targetId as UInt32) shl 24);
+                LapicWrite(LAPIC_REG_ICR_LO, ICR_INIT_DEASSERT);
+                WaitPitTicks(1);
+
+                // SIPI #1 -> vector 0x08 (0x8000)
+                LapicWrite(LAPIC_REG_ICR_HI, (targetId as UInt32) shl 24);
+                LapicWrite(LAPIC_REG_ICR_LO, ICR_SIPI_VEC08);
+
+                startTick := PitGetTicks();
+                unsafe
+                    while (AtomicLoad<UInt32>(SmpOnlinePtr()) = prevOnline) and ((PitGetTicks() - startTick) < 5) do
+                        HaltCpu();
+                    end while;
+                end unsafe;
+
+                // SIPI #2 fallback if AP has not signaled online yet
+                unsafe
+                    if AtomicLoad<UInt32>(SmpOnlinePtr()) = prevOnline then
+                        LapicWrite(LAPIC_REG_ICR_HI, (targetId as UInt32) shl 24);
+                        LapicWrite(LAPIC_REG_ICR_LO, ICR_SIPI_VEC08);
+                        startTick := PitGetTicks();
+                        while (AtomicLoad<UInt32>(SmpOnlinePtr()) = prevOnline) and ((PitGetTicks() - startTick) < 20) do
+                            HaltCpu();
+                        end while;
+                    end if;
+                end unsafe;
+            end if;
+        end if;
+    end for;
+
+    // Release APs for synchronized SpinLock counter verification
+    unsafe
+        expectedDone := AtomicLoad<UInt32>(SmpOnlinePtr()) - 1;
+        AtomicStore<UInt32>(SmpGoPtr(), 1);
+    end unsafe;
+    MemoryFence();
+
+    RunSmpCounterWork();
+
+    startTick := PitGetTicks();
+    unsafe
+        while (AtomicLoad<UInt32>(SmpDonePtr()) < expectedDone) and ((PitGetTicks() - startTick) < 50) do
+            CpuRelax();
+        end while;
+    end unsafe;
+    MemoryFence();
+end ApicInit;
+
+function ApicIsEnabled return Bool is
+begin
+    return ApicEnabled;
+end ApicIsEnabled;
+
+function ApicGetBspId return UInt8 is
+begin
+    return BspApicId;
+end ApicGetBspId;
+
+function ApicGetLapicAddr return USize is
+begin
+    return LapicBase;
+end ApicGetLapicAddr;
+
+function ApicGetIoApicAddr return USize is
+begin
+    return IoApicBase;
+end ApicGetIoApicAddr;
+
+function ApicGetIoApicMaxRedir return UInt32 is
+begin
+    return IoApicMaxRedir;
+end ApicGetIoApicMaxRedir;
+
+function ApicGetOnlineCpuCount return UInt32 is
+var
+    res: UInt32;
+begin
+    unsafe
+        res := AtomicLoad<UInt32>(SmpOnlinePtr());
+    end unsafe;
+    return res;
+end ApicGetOnlineCpuCount;
+
+function ApicGetSmpCounter return UInt64 is
+begin
+    return SmpSharedCounter;
+end ApicGetSmpCounter;
+
+end apic.

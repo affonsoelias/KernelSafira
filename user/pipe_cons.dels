@@ -1,0 +1,52 @@
+module pipe_cons;
+
+interface
+
+import libuser;
+
+export extern c function user_main return Int32;
+
+implementation
+
+function MatchExpected(buf: Span<UInt8>; len: UInt64; expected: CStr) return Bool is
+var
+    i: UInt64;
+begin
+    i := 0;
+    while i < len do
+        if (expected[i] = '\0') or (buf[i] <> (expected[i] as UInt8)) then
+            return false;
+        end if;
+        i := i + 1;
+    end while;
+    return expected[len] = '\0';
+end MatchExpected;
+
+export extern c function user_main return Int32 is
+var
+    fd: Int32;
+    buf: array[64] of UInt8 := Default(array[64] of UInt8);
+    nRead: UInt64;
+begin
+    fd := SysPipe(3);
+    Assert(fd = 3, "pipe_cons failed to open shared pipe fd=3");
+
+    // Blocks in TASK_BLOCKED until pipe_prod wakes up and writes
+    unsafe
+        nRead := SysReadFd(fd, AddrOf(@buf[0]), 64);
+    end unsafe;
+
+    Assert(nRead = 14, "pipe_cons expected 14 bytes read");
+    Assert(MatchExpected(SpanFromArray(buf), nRead, "HELLO_IPC_PIPE"), "pipe_cons payload mismatch");
+
+    SysWriteStr("[PIPE-CONS] Received from pipe: ");
+    unsafe
+        SysWrite(AddrOf(@buf[0]), nRead as USize);
+    end unsafe;
+    SysWriteLn("");
+
+    Assert(SysCloseFd(fd) = 0, "pipe_cons failed to close pipe");
+    return nRead as Int32;
+end user_main;
+
+end pipe_cons.

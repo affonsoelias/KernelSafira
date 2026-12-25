@@ -1,0 +1,35 @@
+module pipe_prod;
+
+interface
+
+import libuser;
+
+export extern c function user_main return Int32;
+
+implementation
+
+export extern c function user_main return Int32 is
+var
+    msg: CStr;
+    msgAddr: USize;
+    fd: Int32;
+    written: UInt64;
+begin
+    // Sleep 30 ms (3 PIT ticks) so the consumer blocks in TASK_BLOCKED first
+    SysSleep(30);
+
+    fd := SysPipe(3);
+    Assert(fd = 3, "pipe_prod failed to open shared pipe fd=3");
+
+    msg := "HELLO_IPC_PIPE";
+    unsafe
+        msgAddr := msg as USize;
+    end unsafe;
+
+    written := SysWriteFd(fd, msgAddr, 14);
+    Assert(written = 14, "pipe_prod expected 14 bytes written");
+
+    return written as Int32;
+end user_main;
+
+end pipe_prod.

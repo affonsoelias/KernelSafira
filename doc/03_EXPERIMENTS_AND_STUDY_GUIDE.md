@@ -2,19 +2,19 @@
 
 The best way to learn Operating Systems is to **change the code, watch what happens in QEMU, and inspect the generated binary**.
 
-Below are **5 hands-on experiments** updated for **Kernel Safira v1.0** (DelSafe `.dels` + GAS Intel + dual-backend Pascal/C99).
+Below are **7 hands-on experiments** updated for **Kernel Safira v1.5** (DelSafe `.dels` + GAS Intel + dual-backend Pascal/C99 + SMP + BGA framebuffer).
 
 > **Tip:** `.\scripts\run.ps1 -Test` compares COM1 serial boot output against [`tests/expected_serial.log`](../tests/expected_serial.log). Use `.\scripts\run.ps1` (interactive mode) while experimenting, and revert or update the baseline when you are done.
 
 ---
 
-## Experiment 1: Customize VGA Console Colors and Banner
+## Experiment 1: Customize Framebuffer & VGA Console Colors and Banner
 
-**Goal:** practice safe MMIO writes (`VolatileWrite`) against the `0xB8000` VGA text buffer.
+**Goal:** practice safe MMIO writes (`VolatileWrite`) against both the `640x480x32` Bochs VBE linear framebuffer ([`src/drivers/fb.dels`](../src/drivers/fb.dels)) and the fallback `0xB8000` VGA text buffer ([`src/drivers/console.dels`](../src/drivers/console.dels)).
 
 ### Steps
-1. Open [`src/drivers/console.dels`](../src/drivers/console.dels) and find the default color setup inside `ConsoleInit`.
-2. Swap the palette (for example, light green text on black, or cyan on blue).
+1. Open [`src/drivers/fb.dels`](../src/drivers/fb.dels) and tweak `FB_BG_SAPPHIRE`, `FB_HEADER_BG`, `FB_ACCENT_CYAN`, or `FbPaletteRgb`.
+2. Also check `ConsoleInit` in [`src/drivers/console.dels`](../src/drivers/console.dels) (used as VGA fallback).
 3. Optionally customize the boot banner `ConsoleWriteLn` calls in [`src/kernel.dels`](../src/kernel.dels).
 4. Build and run in QEMU:
    ```powershell
@@ -34,7 +34,7 @@ Open [`src/shell/shell.dels`](../src/shell/shell.dels) and follow the existing c
 
 1. Add a constant in `implementation`:
    ```pascal
-   CMD_HELLO = 12;
+   CMD_HELLO = 20;
    ```
 2. Match the token inside `ShellMatchCommandId`:
    ```pascal
@@ -127,3 +127,34 @@ Get-Item .\build\kernel.elf | Select-Object Name, Length
 ```
 
 You can also inspect the transpiled files under `generated/*.pas` and `generated_c/*.{h,c}` to see the exact low-level source emitted by `delsafec`.
+
+---
+
+## Experiment 6: Write or Modify a DelSafe Ring 3 Program (`user/fib.dels`)
+
+**Goal:** see how freestanding user-mode apps are written in DelSafe instead of assembly, linked at `0x40000000`, and isolated with per-process `CR3` page tables.
+
+### Steps
+1. Open [`user/fib.dels`](../user/fib.dels) and [`user/libuser.dels`](../user/libuser.dels).
+2. Change the loop limit from `10` to `12` (so `fib(12) = 144`), or add a `SysSleep(100);` call before printing.
+3. Rebuild (`.\scripts\build.ps1`), run `.\scripts\run.ps1`, and execute `exec fib.elf` (or try the interactive Ring 3 shell with `exec shell_user.elf`).
+4. Restore `fib(10)` before running `.\scripts\run.ps1 -Test`, since `RunPhase11SelfTests` checks for `fib(10)=55`.
+
+---
+
+## Experiment 7: Explore SMP, Persistent DiskFS & Live ICMP `ping`
+
+**Goal:** test real OS subsystems interactively from the `safira>` prompt.
+
+### Steps
+1. Run `.\scripts\run.ps1` and try:
+   ```text
+   safira> cpuinfo
+   safira> fbinfo
+   safira> lspci
+   safira> write hello.txt SAFIRA_PERSISTS
+   safira> cat hello.txt
+   safira> netinfo
+   safira> ping 10.0.2.2
+   ```
+2. Run `reboot` inside the shell (or restart `.\scripts\run.ps1`), then type `cat hello.txt` — your file is still there because **SafiraFS** flushed it to `build/disk.img` via ATA PIO!

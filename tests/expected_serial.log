@@ -10,6 +10,7 @@
 [INFO] Kernel heap (GetMem/FreeMem) initialized and self-tests passed.
 [INFO] 4 KB VMM (PML4/PDPT/PD/PT + union/bitfield PTE + #PF CR2) verified.
 [INFO] VFS + InitRD (TarFS USTAR via Multiboot) mounted and verified.
+[INFO] PCI bus, ATA PIO disk, and persistent writable DiskFS (write/rm) verified.
 [INFO] IDT loaded (49 vectors) and PIC 8259A remapped (0x20/0x28).
 [INFO] PIT 8254 active at 100 Hz (initial ticks confirmed) and PS/2 IRQ 1 enabled.
 [INFO] Freestanding spinlock (atomics + fences) and TCB/Scheduler initialized.
@@ -23,5 +24,18 @@
 [ELF64] Resumed after sys_yield and exiting with code 77.
 [INFO] ELF64 loader (PT_LOAD + Ring 3 via TarFS/VFS) verified.
 [INFO] IRQ-safe keyboard queue (ring buffer + SpinLock) and Shell (Span<UInt8>) verified.
-[INFO] Phase 10 initialization complete. Interactive shell running in dedicated task.
+[RING3] Hello from User Mode via int 0x80 (sys_write)!
+[RING3] Hello from User Mode via int 0x80 (sys_write)!
+[FIB] DelSafe Ring 3 fib(10)=55 (pid/uptime ok).
+[USER-SHELL] Ring 3 DelSafe shell ready (help/pid/uptime/fib/exit).
+user> exit
+[USER-SHELL] Exiting Ring 3 shell.
+[INFO] Per-process CR3, DelSafe userland (fib/shell_user), and SYS_UPTIME/SYS_READ verified.
+[PIPE-CONS] Received from pipe: HELLO_IPC_PIPE
+[INFO] Sleep/blocking scheduler (TASK_SLEEPING/TASK_BLOCKED) and IPC pipes verified.
+[INFO] E1000 NIC, Ethernet/ARP/IPv4/ICMP stack, and SLIRP ping (10.0.2.2) verified.
+[INFO] ACPI (RSDP/RSDT/MADT) parsed: Local APIC, IOAPIC, and SMP CPUs discovered.
+[INFO] Local APIC + SMP multi-core boot (INIT-SIPI-SIPI) and SpinLock sync verified.
+[INFO] Linear framebuffer (BGA 640x480x32) and 8x16 bitmap font console active.
+[INFO] Phase 15 initialization complete. Interactive shell running in dedicated task.
 safira>

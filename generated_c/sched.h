@@ -8,6 +8,7 @@
 #include <stddef.h>
 #include "ports.h"
 #include "gdt.h"
+#include "pit.h"
 #include "pmm.h"
 #include "vmm.h"
 #include "spinlock.h"
@@ -35,6 +36,8 @@ static const int32_t TASK_UNUSED = 0;
 static const int32_t TASK_READY = 1;
 static const int32_t TASK_RUNNING = 2;
 static const int32_t TASK_FINISHED = 3;
+static const int32_t TASK_SLEEPING = 4;
+static const int32_t TASK_BLOCKED = 5;
 
 typedef struct TTaskContextFrame TTaskContextFrame;
 typedef TTaskContextFrame* PTTaskContextFrame;
@@ -81,14 +84,17 @@ struct __attribute__((packed)) TTaskControlBlock {
     DelSafeCFn_P1_2776E65A entry;
     uintptr_t arg;
     uintptr_t kernelStackTop;
+    uintptr_t cr3;
     bool isUser;
     uint32_t userPageCount;
     uintptr_t userVirtPages[16];
     uintptr_t userPhysPages[16];
     int32_t exitCode;
+    uint64_t wakeTick;
+    uint32_t blockChannel;
 };
 
-static inline TTaskControlBlock TaskControlBlock(uint32_t a_id, uint32_t a_state, uintptr_t a_savedRsp, uintptr_t a_stackBase, uintptr_t a_stackSize, uint64_t a_ticksRun, DelSafeCFn_P1_2776E65A a_entry, uintptr_t a_arg, uintptr_t a_kernelStackTop, bool a_isUser, uint32_t a_userPageCount, const void* a_userVirtPages, const void* a_userPhysPages, int32_t a_exitCode) {
+static inline TTaskControlBlock TaskControlBlock(uint32_t a_id, uint32_t a_state, uintptr_t a_savedRsp, uintptr_t a_stackBase, uintptr_t a_stackSize, uint64_t a_ticksRun, DelSafeCFn_P1_2776E65A a_entry, uintptr_t a_arg, uintptr_t a_kernelStackTop, uintptr_t a_cr3, bool a_isUser, uint32_t a_userPageCount, const void* a_userVirtPages, const void* a_userPhysPages, int32_t a_exitCode, uint64_t a_wakeTick, uint32_t a_blockChannel) {
     TTaskControlBlock _r = {0};
     _r.id = a_id;
     _r.state = a_state;
@@ -99,6 +105,7 @@ static inline TTaskControlBlock TaskControlBlock(uint32_t a_id, uint32_t a_state
     _r.entry = a_entry;
     _r.arg = a_arg;
     _r.kernelStackTop = a_kernelStackTop;
+    _r.cr3 = a_cr3;
     _r.isUser = a_isUser;
     _r.userPageCount = a_userPageCount;
     if (a_userVirtPages) {
@@ -110,6 +117,8 @@ static inline TTaskControlBlock TaskControlBlock(uint32_t a_id, uint32_t a_state
         for (size_t _fi = 0; _fi < _n; _fi++) ((uint8_t*)&_r.userPhysPages)[_fi] = ((const uint8_t*)a_userPhysPages)[_fi];
     }
     _r.exitCode = a_exitCode;
+    _r.wakeTick = a_wakeTick;
+    _r.blockChannel = a_blockChannel;
     return _r;
 }
 
@@ -121,20 +130,26 @@ void SchedInit(void);
 void SchedSetPreempt(bool enabled);
 int32_t TaskSpawn(DelSafeCFn_P1_2776E65A entry, uintptr_t arg);
 int32_t TaskSpawnUser(uintptr_t codeSrcAddr, uintptr_t codeLen);
-int32_t TaskSpawnUserMapped(uintptr_t entryRip, uintptr_t userRsp, DelSafeSpan_USize virtPages, DelSafeSpan_USize physPages, uint32_t pageCount);
+int32_t TaskSpawnUserMapped(uintptr_t procCr3, uintptr_t entryRip, uintptr_t userRsp, DelSafeSpan_USize virtPages, DelSafeSpan_USize physPages, uint32_t pageCount);
 void TaskYield(void);
 __attribute__((noreturn)) void TaskExit(void);
 void SchedMarkCurrentFinished(int32_t code);
+void SchedSleepCurrent(uint64_t ticks);
+void SchedBlockCurrent(uint32_t channel);
+uint32_t SchedWakeChannel(uint32_t channel);
 uintptr_t SchedOnTimerTick(uintptr_t currentRsp);
 uintptr_t SchedOnYield(uintptr_t currentRsp);
 uintptr_t SchedReapFinished(void);
 int32_t SchedGetCurrentId(void);
 uint32_t SchedGetTaskState(int32_t taskId);
 int32_t SchedGetTaskExitCode(int32_t taskId);
+uintptr_t SchedGetTaskCr3(int32_t taskId);
 uint64_t SchedGetTaskTicks(int32_t taskId);
 uint32_t SchedGetActiveTaskCount(void);
 uint64_t SchedGetCoopSwitches(void);
 uint64_t SchedGetPreemptSwitches(void);
+uint64_t SchedGetSleepCount(void);
+uint64_t SchedGetBlockCount(void);
 uintptr_t SchedGetContextFrameSize(void);
 
 #endif // DELSAFE_SCHED_H

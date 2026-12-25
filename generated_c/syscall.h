@@ -8,8 +8,11 @@
 #include <stddef.h>
 #include "serial.h"
 #include "console.h"
+#include "pit.h"
+#include "keyboard.h"
 #include "vmm.h"
 #include "sched.h"
+#include "pipe.h"
 
 #ifndef DELSAFE_BITPACKED
 #if defined(_WIN32) && defined(__GNUC__) && !defined(__clang__)
@@ -25,6 +28,13 @@ static const int32_t SYS_WRITE = 1;
 static const int32_t SYS_YIELD = 2;
 static const int32_t SYS_EXIT = 3;
 static const int32_t SYS_GETPID = 4;
+static const int32_t SYS_UPTIME = 5;
+static const int32_t SYS_READ = 6;
+static const int32_t SYS_SLEEP = 7;
+static const int32_t SYS_PIPE = 8;
+static const int32_t SYS_READ_FD = 9;
+static const int32_t SYS_WRITE_FD = 10;
+static const int32_t SYS_CLOSE_FD = 11;
 
 void SyscallInit(void);
 uintptr_t SyscallDispatch(uintptr_t frameAddr);
@@ -33,6 +43,12 @@ uint64_t SyscallGetTotalCount(void);
 uint64_t SyscallGetWriteCount(void);
 uint64_t SyscallGetYieldCount(void);
 uint64_t SyscallGetExitCount(void);
+uint64_t SyscallGetUptimeCount(void);
+uint64_t SyscallGetReadCount(void);
+uint64_t SyscallGetSleepCount(void);
+uint64_t SyscallGetPipeCount(void);
+uint64_t SyscallGetReadFdCount(void);
+uint64_t SyscallGetWriteFdCount(void);
 int32_t SyscallGetLastExitCode(void);
 
 #endif // DELSAFE_SYSCALL_H

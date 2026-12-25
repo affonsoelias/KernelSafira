@@ -1,0 +1,139 @@
+module shell_user;
+
+interface
+
+import libuser;
+
+export extern c function user_main return Int32;
+
+implementation
+
+const
+    USER_LINE_MAX = 64;
+
+function BufEqualsCStr(buf: Span<UInt8>; len: Int32; literal: CStr) return Bool is
+var
+    litLen: Int32;
+    i: Int32;
+begin
+    litLen := 0;
+    while literal[litLen] <> '\0' do
+        litLen := litLen + 1;
+    end while;
+
+    if len <> litLen then
+        return false;
+    end if;
+
+    for i := 0 to len - 1 do
+        if buf[i] <> (literal[i] as UInt8) then
+            return false;
+        end if;
+    end for;
+    return true;
+end BufEqualsCStr;
+
+function UserFib10 return Int32 is
+var
+    a: Int32;
+    b: Int32;
+    tmp: Int32;
+    i: Int32;
+begin
+    a := 0;
+    b := 1;
+    for i := 2 to 10 do
+        tmp := a + b;
+        a := b;
+        b := tmp;
+    end for;
+    return b;
+end UserFib10;
+
+export extern c function user_main return Int32 is
+var
+    lineBuf: array[64] of UInt8 := Default(array[64] of UInt8);
+    rxBuf: array[16] of UInt8 := Default(array[16] of UInt8);
+    lineLen: Int32;
+    got: UInt64;
+    i: UInt64;
+    b: UInt8;
+    nl: UInt8;
+    bs: array[3] of UInt8 := Default(array[3] of UInt8);
+    running: Bool;
+begin
+    SysWriteLn("[USER-SHELL] Ring 3 DelSafe shell ready (help/pid/uptime/fib/exit).");
+    SysWriteStr("user> ");
+
+    lineLen := 0;
+    nl := 10;
+    bs[0] := 8;
+    bs[1] := 32;
+    bs[2] := 8;
+    running := true;
+
+    while running do
+        unsafe
+            got := SysRead(AddrOf(@rxBuf[0]), 16);
+        end unsafe;
+
+        if (got = 0) or (got = $FFFFFFFFFFFFFFFF) then
+            SysYield();
+        else
+            i := 0;
+            while i < got do
+                b := rxBuf[i];
+                if (b = 10) or (b = 13) then
+                    unsafe
+                        SysWrite(AddrOf(@nl), 1);
+                    end unsafe;
+                    if lineLen > 0 then
+                        if BufEqualsCStr(SpanFromArray(lineBuf), lineLen, "help") then
+                            SysWriteLn("User shell commands: help, pid, uptime, fib, exit");
+                        else if BufEqualsCStr(SpanFromArray(lineBuf), lineLen, "pid") then
+                            SysWriteStr("PID: ");
+                            SysWriteDec(SysGetPid());
+                            SysWriteLn("");
+                        else if BufEqualsCStr(SpanFromArray(lineBuf), lineLen, "uptime") then
+                            SysWriteStr("Ticks (100 Hz): ");
+                            SysWriteDec(SysUptime());
+                            SysWriteLn("");
+                        else if BufEqualsCStr(SpanFromArray(lineBuf), lineLen, "fib") then
+                            SysWriteStr("fib(10)=");
+                            SysWriteDec(UserFib10() as UInt64);
+                            SysWriteLn("");
+                        else if BufEqualsCStr(SpanFromArray(lineBuf), lineLen, "exit") then
+                            SysWriteLn("[USER-SHELL] Exiting Ring 3 shell.");
+                            running := false;
+                            break;
+                        else
+                            SysWriteLn("Unknown user command. Type 'help'.");
+                        end if;
+                    end if;
+                    lineLen := 0;
+                    if running then
+                        SysWriteStr("user> ");
+                    end if;
+                else if (b = 8) or (b = 127) then
+                    if lineLen > 0 then
+                        lineLen := lineLen - 1;
+                        unsafe
+                            SysWrite(AddrOf(@bs[0]), 3);
+                        end unsafe;
+                    end if;
+                else if (b >= 32) and (b <= 126) and (lineLen < (USER_LINE_MAX - 1)) then
+                    lineBuf[lineLen] := b;
+                    lineLen := lineLen + 1;
+                    unsafe
+                        SysWrite(AddrOf(@rxBuf[i]), 1);
+                    end unsafe;
+                end if;
+                i := i + 1;
+            end while;
+        end if;
+    end while;
+
+    return 0;
+end user_main;
+
+end shell_user.

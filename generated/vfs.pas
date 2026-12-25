@@ -20,6 +20,7 @@ type
 
   TVfsOps = packed record
     readFn: TDelSafeCFn_P4_400F366A;
+    writeFn: TDelSafeCFn_P4_400F366A;
   end;
 
   TVfsNode = packed record
@@ -32,6 +33,10 @@ type
     name: array[0..63] of UInt8;
   end;
 
+  TDelSafeCFn_P4_DED78E1C = function(const _p0: PUInt8; const _p1: Int32; const _p2: PUInt8; const _p3: PtrUInt): Int32; cdecl;
+
+  TDelSafeCFn_P1_D28C2F06 = function(const _p0: Int32): Boolean; cdecl;
+
   PDelSafeSpanElem_UInt8 = ^UInt8;
   TDelSafeSpan_UInt8 = record
     ptr: PDelSafeSpanElem_UInt8;
@@ -39,29 +44,40 @@ type
   end;
 
 
-function VfsOps(const A_readFn: TDelSafeCFn_P4_400F366A): TVfsOps;
+function VfsOps(const A_readFn: TDelSafeCFn_P4_400F366A; const A_writeFn: TDelSafeCFn_P4_400F366A): TVfsOps;
 
 
 procedure VfsInit();
 function VfsRegisterFile(const nameSpan: TDelSafeSpan_UInt8; const size: PtrUInt; const backendId: Int32; const readHandler: TDelSafeCFn_P4_400F366A): Int32;
+function VfsRegisterWritableFile(const nameSpan: TDelSafeSpan_UInt8; const size: PtrUInt; const backendId: Int32; const readHandler: TDelSafeCFn_P4_400F366A; const writeHandler: TDelSafeCFn_P4_400F366A): Int32;
+procedure VfsSetWritableBackend(const createHandler: TDelSafeCFn_P4_DED78E1C; const removeHandler: TDelSafeCFn_P1_D28C2F06; const readHandler: TDelSafeCFn_P4_400F366A; const writeHandler: TDelSafeCFn_P4_400F366A);
 function VfsGetNodeCount(): Int32;
 function VfsGetNodeSize(const idx: Int32): PtrUInt;
 function VfsGetNodeName(const idx: Int32; const outBuf: TDelSafeSpan_UInt8): Int32;
+function VfsIsWritable(const nodeIdx: Int32): Boolean;
 function VfsFindBySpan(const nameSpan: TDelSafeSpan_UInt8): Int32;
 function VfsRead(const nodeIdx: Int32; const offset: PtrUInt; const dst: PUInt8; const maxLen: PtrUInt): PtrUInt;
+function VfsWrite(const nodeIdx: Int32; const offset: PtrUInt; const src: PUInt8; const len: PtrUInt): PtrUInt;
+function VfsCreateAndWrite(const nameSpan: TDelSafeSpan_UInt8; const src: PUInt8; const len: PtrUInt): Int32;
+function VfsRemoveBySpan(const nameSpan: TDelSafeSpan_UInt8): Boolean;
 
 implementation
 
 var
   VfsNodes: array[0..31] of TVfsNode;
   VfsCount: Int32;
+  VfsCreateFn: TDelSafeCFn_P4_DED78E1C;
+  VfsRemoveFn: TDelSafeCFn_P1_D28C2F06;
+  VfsBackendReadFn: TDelSafeCFn_P4_400F366A;
+  VfsBackendWriteFn: TDelSafeCFn_P4_400F366A;
 
 procedure DelSafePanic(const msg: PChar; const file_name: PChar; const line: Int32); cdecl; external name 'DelSafePanic';
 
 
-function VfsOps(const A_readFn: TDelSafeCFn_P4_400F366A): TVfsOps;
+function VfsOps(const A_readFn: TDelSafeCFn_P4_400F366A; const A_writeFn: TDelSafeCFn_P4_400F366A): TVfsOps;
 begin
   Result.readFn := A_readFn;
+  Result.writeFn := A_writeFn;
 end;
 
 function DelSafeMakeSpan_UInt8(const p: PDelSafeSpanElem_UInt8; const n: PtrUInt): TDelSafeSpan_UInt8;
@@ -94,6 +110,10 @@ var
   j: Int32;
 begin
   VfsCount := 0;
+  VfsCreateFn := nil;
+  VfsRemoveFn := nil;
+  VfsBackendReadFn := nil;
+  VfsBackendWriteFn := nil;
   for i := 0 to (VFS_MAX_NODES - 1) do
   begin
     VfsNodes[i].used := false;
@@ -102,6 +122,7 @@ begin
     VfsNodes[i].backendId := (- 1);
     VfsNodes[i].size := 0;
     VfsNodes[i].ops.readFn := nil;
+    VfsNodes[i].ops.writeFn := nil;
     for j := 0 to (VFS_NAME_MAX - 1) do
     begin
       VfsNodes[i].name[j] := 0;
@@ -110,6 +131,11 @@ begin
 end;
 
 function VfsRegisterFile(const nameSpan: TDelSafeSpan_UInt8; const size: PtrUInt; const backendId: Int32; const readHandler: TDelSafeCFn_P4_400F366A): Int32;
+begin
+  Exit(VfsRegisterWritableFile(nameSpan, size, backendId, readHandler, nil));
+end;
+
+function VfsRegisterWritableFile(const nameSpan: TDelSafeSpan_UInt8; const size: PtrUInt; const backendId: Int32; const readHandler: TDelSafeCFn_P4_400F366A; const writeHandler: TDelSafeCFn_P4_400F366A): Int32;
 var
   idx: Int32;
   nLen: Int32;
@@ -132,11 +158,12 @@ begin
   VfsNodes[idx].backendId := backendId;
   VfsNodes[idx].size := size;
   VfsNodes[idx].ops.readFn := readHandler;
+  VfsNodes[idx].ops.writeFn := writeHandler;
   for i := 0 to (VFS_NAME_MAX - 1) do
   begin
     if (i < nLen) then
     begin
-      VfsNodes[idx].name[i] := DelSafeSpanAt_UInt8(nameSpan, PtrUInt(i), PChar('vfs'#0), 95)^;
+      VfsNodes[idx].name[i] := DelSafeSpanAt_UInt8(nameSpan, PtrUInt(i), PChar('vfs'#0), 124)^;
     end
     else
     begin
@@ -144,6 +171,14 @@ begin
     end;
   end;
   Exit(idx);
+end;
+
+procedure VfsSetWritableBackend(const createHandler: TDelSafeCFn_P4_DED78E1C; const removeHandler: TDelSafeCFn_P1_D28C2F06; const readHandler: TDelSafeCFn_P4_400F366A; const writeHandler: TDelSafeCFn_P4_400F366A);
+begin
+  VfsCreateFn := createHandler;
+  VfsRemoveFn := removeHandler;
+  VfsBackendReadFn := readHandler;
+  VfsBackendWriteFn := writeHandler;
 end;
 
 function VfsGetNodeCount(): Int32;
@@ -176,9 +211,18 @@ begin
   end;
   for i := 0 to (nLen - 1) do
   begin
-    DelSafeSpanAt_UInt8(outBuf, PtrUInt(i), PChar('vfs'#0), 132)^ := VfsNodes[idx].name[i];
+    DelSafeSpanAt_UInt8(outBuf, PtrUInt(i), PChar('vfs'#0), 192)^ := VfsNodes[idx].name[i];
   end;
   Exit(nLen);
+end;
+
+function VfsIsWritable(const nodeIdx: Int32): Boolean;
+begin
+  if (((nodeIdx < 0) or (nodeIdx >= VfsCount)) or (not VfsNodes[nodeIdx].used)) then
+  begin
+    Exit(false);
+  end;
+  Exit((VfsNodes[nodeIdx].ops.writeFn <> nil));
 end;
 
 function VfsFindBySpan(const nameSpan: TDelSafeSpan_UInt8): Int32;
@@ -200,7 +244,7 @@ begin
       matched := true;
       for j := 0 to (targetLen - 1) do
       begin
-        if (VfsNodes[i].name[j] <> DelSafeSpanAt_UInt8(nameSpan, PtrUInt(j), PChar('vfs'#0), 154)^) then
+        if (VfsNodes[i].name[j] <> DelSafeSpanAt_UInt8(nameSpan, PtrUInt(j), PChar('vfs'#0), 214)^) then
         begin
           matched := false;
           break;
@@ -234,6 +278,135 @@ begin
     Exit(0);
   end;
   Exit(rd(VfsNodes[nodeIdx].backendId, offset, dst, maxLen));
+end;
+
+function VfsWrite(const nodeIdx: Int32; const offset: PtrUInt; const src: PUInt8; const len: PtrUInt): PtrUInt;
+var
+  wr: TDelSafeCFn_P4_400F366A;
+  written: PtrUInt;
+begin
+  wr := nil;
+  if (((nodeIdx < 0) or (nodeIdx >= VfsCount)) or (not VfsNodes[nodeIdx].used)) then
+  begin
+    Exit(0);
+  end;
+  if ((src = nil) and (len > 0)) then
+  begin
+    Exit(0);
+  end;
+  wr := VfsNodes[nodeIdx].ops.writeFn;
+  if (wr = nil) then
+  begin
+    Exit(0);
+  end;
+  written := wr(VfsNodes[nodeIdx].backendId, offset, src, len);
+  if ((offset + written) > VfsNodes[nodeIdx].size) then
+  begin
+    VfsNodes[nodeIdx].size := (offset + written);
+  end;
+  Exit(written);
+end;
+
+function VfsCreateAndWrite(const nameSpan: TDelSafeSpan_UInt8; const src: PUInt8; const len: PtrUInt): Int32;
+var
+  existing: Int32;
+  nLen: Int32;
+  i: Int32;
+  nameBuf: array[0..63] of UInt8;
+  backendId: Int32;
+  written: PtrUInt;
+  wr: TDelSafeCFn_P4_400F366A;
+  cr: TDelSafeCFn_P4_DED78E1C;
+begin
+  FillChar(nameBuf, SizeOf(nameBuf), 0);
+  wr := nil;
+  cr := nil;
+  nLen := Int32(nameSpan.len);
+  if ((nLen <= 0) or (nLen >= 48)) then
+  begin
+    Exit((- 1));
+  end;
+  existing := VfsFindBySpan(nameSpan);
+  if (existing >= 0) then
+  begin
+    wr := VfsNodes[existing].ops.writeFn;
+    if (wr = nil) then
+    begin
+      Exit((- 1));
+    end;
+    written := wr(VfsNodes[existing].backendId, 0, src, len);
+    if ((len > 0) and (written <> len)) then
+    begin
+      Exit((- 1));
+    end;
+    VfsNodes[existing].size := written;
+    Exit(existing);
+  end;
+  cr := VfsCreateFn;
+  if ((((cr = nil) or (VfsBackendReadFn = nil)) or (VfsBackendWriteFn = nil)) or (VfsCount >= VFS_MAX_NODES)) then
+  begin
+    Exit((- 1));
+  end;
+  for i := 0 to (nLen - 1) do
+  begin
+    nameBuf[i] := DelSafeSpanAt_UInt8(nameSpan, PtrUInt(i), PChar('vfs'#0), 304)^;
+  end;
+  // unsafe block
+  begin
+    backendId := cr(PUInt8(PtrUInt(PtrUInt((@nameBuf[0])))), nLen, src, len);
+  end;
+  if (backendId < 0) then
+  begin
+    Exit((- 1));
+  end;
+  Exit(VfsRegisterWritableFile(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((nameBuf)[0]), PtrUInt(Length(nameBuf))), Int64(0), Int64(nLen), PChar('vfs'#0), 315), len, backendId, VfsBackendReadFn, VfsBackendWriteFn));
+end;
+
+function VfsRemoveBySpan(const nameSpan: TDelSafeSpan_UInt8): Boolean;
+var
+  idx: Int32;
+  k: Int32;
+  j: Int32;
+  rem: TDelSafeCFn_P1_D28C2F06;
+begin
+  rem := nil;
+  idx := VfsFindBySpan(nameSpan);
+  if (idx < 0) then
+  begin
+    Exit(false);
+  end;
+  if (VfsNodes[idx].ops.writeFn = nil) then
+  begin
+    Exit(false);
+  end;
+  rem := VfsRemoveFn;
+  if (rem = nil) then
+  begin
+    Exit(false);
+  end;
+  if (not rem(VfsNodes[idx].backendId)) then
+  begin
+    Exit(false);
+  end;
+  k := idx;
+  while (k < (VfsCount - 1)) do
+  begin
+    VfsNodes[k] := VfsNodes[(k + 1)];
+    k := (k + 1);
+  end;
+  VfsCount := (VfsCount - 1);
+  VfsNodes[VfsCount].used := false;
+  VfsNodes[VfsCount].nodeType := 0;
+  VfsNodes[VfsCount].nameLen := 0;
+  VfsNodes[VfsCount].backendId := (- 1);
+  VfsNodes[VfsCount].size := 0;
+  VfsNodes[VfsCount].ops.readFn := nil;
+  VfsNodes[VfsCount].ops.writeFn := nil;
+  for j := 0 to (VFS_NAME_MAX - 1) do
+  begin
+    VfsNodes[VfsCount].name[j] := 0;
+  end;
+  Exit(true);
 end;
 
 end.

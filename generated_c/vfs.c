@@ -29,11 +29,19 @@ static inline DelSafeSpan_UInt8 DelSafeSubSpan_UInt8(DelSafeSpan_UInt8 s, int64_
 
 static TVfsNode VfsNodes[32];
 static int32_t VfsCount;
+static DelSafeCFn_P4_DED78E1C VfsCreateFn;
+static DelSafeCFn_P1_D28C2F06 VfsRemoveFn;
+static DelSafeCFn_P4_400F366A VfsBackendReadFn;
+static DelSafeCFn_P4_400F366A VfsBackendWriteFn;
 
 void VfsInit(void) {
     int32_t i;
     int32_t j;
     VfsCount = 0;
+    VfsCreateFn = NULL;
+    VfsRemoveFn = NULL;
+    VfsBackendReadFn = NULL;
+    VfsBackendWriteFn = NULL;
     for (i = 0; i <= (VFS_MAX_NODES - 1); i++) {
         VfsNodes[i].used = false;
         VfsNodes[i].nodeType = 0;
@@ -41,6 +49,7 @@ void VfsInit(void) {
         VfsNodes[i].backendId = (-1);
         VfsNodes[i].size = 0;
         VfsNodes[i].ops.readFn = NULL;
+        VfsNodes[i].ops.writeFn = NULL;
         for (j = 0; j <= (VFS_NAME_MAX - 1); j++) {
             VfsNodes[i].name[j] = 0;
         }
@@ -48,6 +57,12 @@ void VfsInit(void) {
 }
 
 int32_t VfsRegisterFile(DelSafeSpan_UInt8 nameSpan, uintptr_t size, int32_t backendId, DelSafeCFn_P4_400F366A readHandler) {
+    int32_t result = {0};
+    return VfsRegisterWritableFile(nameSpan, size, backendId, readHandler, NULL);
+    return result;
+}
+
+int32_t VfsRegisterWritableFile(DelSafeSpan_UInt8 nameSpan, uintptr_t size, int32_t backendId, DelSafeCFn_P4_400F366A readHandler, DelSafeCFn_P4_400F366A writeHandler) {
     int32_t result = {0};
     int32_t idx;
     int32_t nLen;
@@ -67,15 +82,23 @@ int32_t VfsRegisterFile(DelSafeSpan_UInt8 nameSpan, uintptr_t size, int32_t back
     VfsNodes[idx].backendId = backendId;
     VfsNodes[idx].size = size;
     VfsNodes[idx].ops.readFn = readHandler;
+    VfsNodes[idx].ops.writeFn = writeHandler;
     for (i = 0; i <= (VFS_NAME_MAX - 1); i++) {
         if ((i < nLen)) {
-            VfsNodes[idx].name[i] = (*DelSafeSpanAt_UInt8(nameSpan, (size_t)(i), "vfs", 95));
+            VfsNodes[idx].name[i] = (*DelSafeSpanAt_UInt8(nameSpan, (size_t)(i), "vfs", 124));
         } else {
             VfsNodes[idx].name[i] = 0;
         }
     }
     return idx;
     return result;
+}
+
+void VfsSetWritableBackend(DelSafeCFn_P4_DED78E1C createHandler, DelSafeCFn_P1_D28C2F06 removeHandler, DelSafeCFn_P4_400F366A readHandler, DelSafeCFn_P4_400F366A writeHandler) {
+    VfsCreateFn = createHandler;
+    VfsRemoveFn = removeHandler;
+    VfsBackendReadFn = readHandler;
+    VfsBackendWriteFn = writeHandler;
 }
 
 int32_t VfsGetNodeCount(void) {
@@ -105,9 +128,18 @@ int32_t VfsGetNodeName(int32_t idx, DelSafeSpan_UInt8 outBuf) {
         nLen = ((int32_t)(outBuf.len));
     }
     for (i = 0; i <= (nLen - 1); i++) {
-        (*DelSafeSpanAt_UInt8(outBuf, (size_t)(i), "vfs", 132)) = VfsNodes[idx].name[i];
+        (*DelSafeSpanAt_UInt8(outBuf, (size_t)(i), "vfs", 192)) = VfsNodes[idx].name[i];
     }
     return nLen;
+    return result;
+}
+
+bool VfsIsWritable(int32_t nodeIdx) {
+    bool result = {0};
+    if ((((nodeIdx < 0) || (nodeIdx >= VfsCount)) || (!VfsNodes[nodeIdx].used))) {
+        return false;
+    }
+    return (VfsNodes[nodeIdx].ops.writeFn != NULL);
     return result;
 }
 
@@ -125,7 +157,7 @@ int32_t VfsFindBySpan(DelSafeSpan_UInt8 nameSpan) {
         if ((VfsNodes[i].used && (((int32_t)(VfsNodes[i].nameLen)) == targetLen))) {
             matched = true;
             for (j = 0; j <= (targetLen - 1); j++) {
-                if ((VfsNodes[i].name[j] != (*DelSafeSpanAt_UInt8(nameSpan, (size_t)(j), "vfs", 154)))) {
+                if ((VfsNodes[i].name[j] != (*DelSafeSpanAt_UInt8(nameSpan, (size_t)(j), "vfs", 214)))) {
                     matched = false;
                     break;
                 }
@@ -153,6 +185,113 @@ uintptr_t VfsRead(int32_t nodeIdx, uintptr_t offset, uint8_t* dst, uintptr_t max
         return 0;
     }
     return (rd)(VfsNodes[nodeIdx].backendId, offset, dst, maxLen);
+    return result;
+}
+
+uintptr_t VfsWrite(int32_t nodeIdx, uintptr_t offset, uint8_t* src, uintptr_t len) {
+    uintptr_t result = {0};
+    DelSafeCFn_P4_400F366A wr;
+    uintptr_t written;
+    if ((((nodeIdx < 0) || (nodeIdx >= VfsCount)) || (!VfsNodes[nodeIdx].used))) {
+        return 0;
+    }
+    if (((src == NULL) && (len > 0))) {
+        return 0;
+    }
+    wr = VfsNodes[nodeIdx].ops.writeFn;
+    if ((wr == NULL)) {
+        return 0;
+    }
+    written = (wr)(VfsNodes[nodeIdx].backendId, offset, src, len);
+    if (((offset + written) > VfsNodes[nodeIdx].size)) {
+        VfsNodes[nodeIdx].size = (offset + written);
+    }
+    return written;
+    return result;
+}
+
+int32_t VfsCreateAndWrite(DelSafeSpan_UInt8 nameSpan, uint8_t* src, uintptr_t len) {
+    int32_t result = {0};
+    int32_t existing;
+    int32_t nLen;
+    int32_t i;
+    uint8_t nameBuf[64] = {0};
+    int32_t backendId;
+    uintptr_t written;
+    DelSafeCFn_P4_400F366A wr;
+    DelSafeCFn_P4_DED78E1C cr;
+    nLen = ((int32_t)(nameSpan.len));
+    if (((nLen <= 0) || (nLen >= 48))) {
+        return (-1);
+    }
+    existing = VfsFindBySpan(nameSpan);
+    if ((existing >= 0)) {
+        wr = VfsNodes[existing].ops.writeFn;
+        if ((wr == NULL)) {
+            return (-1);
+        }
+        written = (wr)(VfsNodes[existing].backendId, 0, src, len);
+        if (((len > 0) && (written != len))) {
+            return (-1);
+        }
+        VfsNodes[existing].size = written;
+        return existing;
+    }
+    cr = VfsCreateFn;
+    if (((((cr == NULL) || (VfsBackendReadFn == NULL)) || (VfsBackendWriteFn == NULL)) || (VfsCount >= VFS_MAX_NODES))) {
+        return (-1);
+    }
+    for (i = 0; i <= (nLen - 1); i++) {
+        nameBuf[i] = (*DelSafeSpanAt_UInt8(nameSpan, (size_t)(i), "vfs", 304));
+    }
+    // unsafe block
+    {
+        backendId = (cr)(((uint8_t*)(uintptr_t)(((uintptr_t)((&(nameBuf[0])))))), nLen, src, len);
+    }
+    if ((backendId < 0)) {
+        return (-1);
+    }
+    return VfsRegisterWritableFile(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((nameBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(nLen), "vfs", 315), len, backendId, VfsBackendReadFn, VfsBackendWriteFn);
+    return result;
+}
+
+bool VfsRemoveBySpan(DelSafeSpan_UInt8 nameSpan) {
+    bool result = {0};
+    int32_t idx;
+    int32_t k;
+    int32_t j;
+    DelSafeCFn_P1_D28C2F06 rem;
+    idx = VfsFindBySpan(nameSpan);
+    if ((idx < 0)) {
+        return false;
+    }
+    if ((VfsNodes[idx].ops.writeFn == NULL)) {
+        return false;
+    }
+    rem = VfsRemoveFn;
+    if ((rem == NULL)) {
+        return false;
+    }
+    if ((!(rem)(VfsNodes[idx].backendId))) {
+        return false;
+    }
+    k = idx;
+    while ((k < (VfsCount - 1))) {
+        VfsNodes[k] = VfsNodes[(k + 1)];
+        k = (k + 1);
+    }
+    VfsCount = (VfsCount - 1);
+    VfsNodes[VfsCount].used = false;
+    VfsNodes[VfsCount].nodeType = 0;
+    VfsNodes[VfsCount].nameLen = 0;
+    VfsNodes[VfsCount].backendId = (-1);
+    VfsNodes[VfsCount].size = 0;
+    VfsNodes[VfsCount].ops.readFn = NULL;
+    VfsNodes[VfsCount].ops.writeFn = NULL;
+    for (j = 0; j <= (VFS_NAME_MAX - 1); j++) {
+        VfsNodes[VfsCount].name[j] = 0;
+    }
+    return true;
     return result;
 }
 

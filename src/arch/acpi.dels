@@ -1,0 +1,365 @@
+module acpi;
+
+interface
+
+import vmm;
+
+const
+    ACPI_MAX_CPUS = 16;
+
+type
+    AcpiRsdp = packed record
+        sig: array[8] of UInt8;
+        checksum: UInt8;
+        oemId: array[6] of UInt8;
+        revision: UInt8;
+        rsdtAddr: UInt32;
+    end record;
+
+    AcpiSdtHeader = packed record
+        sig: array[4] of UInt8;
+        length: UInt32;
+        revision: UInt8;
+        checksum: UInt8;
+        oemId: array[6] of UInt8;
+        oemTableId: array[8] of UInt8;
+        oemRevision: UInt32;
+        creatorId: UInt32;
+        creatorRevision: UInt32;
+    end record;
+
+function AcpiVerifyLayout return Bool;
+procedure AcpiInit;
+function AcpiIsPresent return Bool;
+function AcpiGetRsdpAddr return USize;
+function AcpiGetRsdtAddr return USize;
+function AcpiGetMadtAddr return USize;
+function AcpiGetLapicAddr return USize;
+function AcpiGetIoApicAddr return USize;
+function AcpiGetCpuCount return Int32;
+function AcpiGetCpuApicId(idx: Int32) return UInt8;
+
+implementation
+
+var
+    AcpiPresent: Bool;
+    AcpiRsdpPhys: USize;
+    AcpiRsdtPhys: USize;
+    AcpiMadtPhys: USize;
+    AcpiLapicPhys: USize;
+    AcpiIoApicPhys: USize;
+    AcpiIoApicId: UInt8;
+    AcpiCpuCount: Int32;
+    AcpiCpuApicIds: array[16] of UInt8;
+
+function AcpiVerifyLayout return Bool is
+begin
+    return (SizeOf(AcpiRsdp) = 20) and
+           (SizeOf(AcpiSdtHeader) = 36) and
+           (OffsetOf(AcpiRsdp, rsdtAddr) = 16) and
+           (OffsetOf(AcpiSdtHeader, length) = 4);
+end AcpiVerifyLayout;
+
+function AcpiReadU8(addr: USize) return UInt8 is
+var
+    p: ^UInt8;
+    res: UInt8;
+begin
+    unsafe
+        p := PtrFromAddr<UInt8>(addr);
+        res := p^;
+    end unsafe;
+    return res;
+end AcpiReadU8;
+
+function AcpiReadU16(addr: USize) return UInt16 is
+var
+    p: ^UInt16;
+    res: UInt16;
+begin
+    unsafe
+        p := PtrFromAddr<UInt16>(addr);
+        res := p^;
+    end unsafe;
+    return res;
+end AcpiReadU16;
+
+function AcpiReadU32(addr: USize) return UInt32 is
+var
+    p: ^UInt32;
+    res: UInt32;
+begin
+    unsafe
+        p := PtrFromAddr<UInt32>(addr);
+        res := p^;
+    end unsafe;
+    return res;
+end AcpiReadU32;
+
+function AcpiReadU64(addr: USize) return UInt64 is
+var
+    p: ^UInt64;
+    res: UInt64;
+begin
+    unsafe
+        p := PtrFromAddr<UInt64>(addr);
+        res := p^;
+    end unsafe;
+    return res;
+end AcpiReadU64;
+
+procedure AcpiEnsureMapped(physAddr: USize; len: USize) is
+var
+    startPage: USize;
+    endPage: USize;
+    page: USize;
+begin
+    if (physAddr = 0) or (len = 0) then
+        return;
+    end if;
+    startPage := physAddr and ($FFFFFFFFFFFFF000 as USize);
+    endPage := (physAddr + len + 4095) and ($FFFFFFFFFFFFF000 as USize);
+    page := startPage;
+    while page < endPage do
+        if (page >= (VMM_IDENTITY_SIZE as USize)) and (VmmVirtToPhys(page) = 0) then
+            VmmMapPage(page, page, VMM_PRESENT);
+        end if;
+        page := page + 4096;
+    end while;
+end AcpiEnsureMapped;
+
+function AcpiChecksumValid(addr: USize; len: UInt32) return Bool is
+var
+    sum: UInt32;
+    i: UInt32;
+begin
+    sum := 0;
+    i := 0;
+    while i < len do
+        sum := sum + (AcpiReadU8(addr + (i as USize)) as UInt32);
+        i := i + 1;
+    end while;
+    return (sum and $FF) = 0;
+end AcpiChecksumValid;
+
+function AcpiMatchRsdpSig(addr: USize) return Bool is
+begin
+    return (AcpiReadU8(addr + 0) = $52) and  // 'R'
+           (AcpiReadU8(addr + 1) = $53) and  // 'S'
+           (AcpiReadU8(addr + 2) = $44) and  // 'D'
+           (AcpiReadU8(addr + 3) = $20) and  // ' '
+           (AcpiReadU8(addr + 4) = $50) and  // 'P'
+           (AcpiReadU8(addr + 5) = $54) and  // 'T'
+           (AcpiReadU8(addr + 6) = $52) and  // 'R'
+           (AcpiReadU8(addr + 7) = $20);     // ' '
+end AcpiMatchRsdpSig;
+
+function AcpiMatchSig4(addr: USize; b0: UInt8; b1: UInt8; b2: UInt8; b3: UInt8) return Bool is
+begin
+    return (AcpiReadU8(addr + 0) = b0) and
+           (AcpiReadU8(addr + 1) = b1) and
+           (AcpiReadU8(addr + 2) = b2) and
+           (AcpiReadU8(addr + 3) = b3);
+end AcpiMatchSig4;
+
+function AcpiScanRsdpRange(startAddr: USize; endAddr: USize) return USize is
+var
+    addr: USize;
+    rev: UInt8;
+    extLen: UInt32;
+begin
+    addr := startAddr and ($FFFFFFFFFFFFFFF0 as USize);
+    while addr < endAddr do
+        if AcpiMatchRsdpSig(addr) then
+            if AcpiChecksumValid(addr, 20) then
+                rev := AcpiReadU8(addr + 15);
+                if rev >= 2 then
+                    extLen := AcpiReadU32(addr + 20);
+                    if (extLen >= 36) and (extLen <= 256) and AcpiChecksumValid(addr, extLen) then
+                        return addr;
+                    end if;
+                else
+                    return addr;
+                end if;
+            end if;
+        end if;
+        addr := addr + 16;
+    end while;
+    return 0;
+end AcpiScanRsdpRange;
+
+procedure AcpiParseMadt(madtAddr: USize) is
+var
+    madtLen: UInt32;
+    off: UInt32;
+    entryType: UInt8;
+    recLen: UInt8;
+    apicId: UInt8;
+    flags: UInt32;
+begin
+    AcpiEnsureMapped(madtAddr, 44);
+    madtLen := AcpiReadU32(madtAddr + 4);
+    if madtLen < 44 then
+        return;
+    end if;
+    AcpiEnsureMapped(madtAddr, madtLen as USize);
+    if not AcpiChecksumValid(madtAddr, madtLen) then
+        return;
+    end if;
+
+    AcpiMadtPhys := madtAddr;
+    AcpiLapicPhys := AcpiReadU32(madtAddr + 36) as USize;
+    AcpiCpuCount := 0;
+
+    off := 44;
+    while (off + 2) <= madtLen do
+        entryType := AcpiReadU8(madtAddr + (off as USize));
+        recLen := AcpiReadU8(madtAddr + (off as USize) + 1);
+        if (recLen < 2) or ((off + (recLen as UInt32)) > madtLen) then
+            break;
+        end if;
+
+        if (entryType = 0) and (recLen >= 8) then
+            // Processor Local APIC
+            apicId := AcpiReadU8(madtAddr + (off as USize) + 3);
+            flags := AcpiReadU32(madtAddr + (off as USize) + 4);
+            if ((flags and 3) <> 0) and (AcpiCpuCount < ACPI_MAX_CPUS) then
+                AcpiCpuApicIds[AcpiCpuCount] := apicId;
+                AcpiCpuCount := AcpiCpuCount + 1;
+            end if;
+        else if (entryType = 1) and (recLen >= 12) then
+            // I/O APIC
+            AcpiIoApicId := AcpiReadU8(madtAddr + (off as USize) + 2);
+            AcpiIoApicPhys := AcpiReadU32(madtAddr + (off as USize) + 4) as USize;
+        else if (entryType = 5) and (recLen >= 12) then
+            // Local APIC Address Override (64-bit)
+            AcpiLapicPhys := AcpiReadU64(madtAddr + (off as USize) + 4) as USize;
+        end if;
+
+        off := off + (recLen as UInt32);
+    end while;
+end AcpiParseMadt;
+
+procedure AcpiInit is
+var
+    ebdaSeg: UInt16;
+    ebdaPhys: USize;
+    rsdp: USize;
+    rsdt: USize;
+    rsdtLen: UInt32;
+    entryCount: UInt32;
+    i: UInt32;
+    tblPhys: USize;
+begin
+    AcpiPresent := false;
+    AcpiRsdpPhys := 0;
+    AcpiRsdtPhys := 0;
+    AcpiMadtPhys := 0;
+    AcpiLapicPhys := 0;
+    AcpiIoApicPhys := 0;
+    AcpiIoApicId := 0;
+    AcpiCpuCount := 0;
+
+    // 1. Scan first 1 KB of EBDA (temporarily map page 0x0 to read BDA 0x040E, preserving NULL guard)
+    rsdp := 0;
+    ebdaSeg := 0;
+    if VmmMapPage(0, 0, VMM_PRESENT) then
+        ebdaSeg := AcpiReadU16($040E);
+        VmmUnmapPage(0);
+    end if;
+    ebdaPhys := (ebdaSeg as USize) shl 4;
+    if (ebdaPhys >= 4096) and (ebdaPhys < $000A0000) then
+        rsdp := AcpiScanRsdpRange(ebdaPhys, ebdaPhys + 1024);
+    end if;
+
+    // 2. Fallback to main BIOS ROM area [0xE0000 .. 0x100000)
+    if rsdp = 0 then
+        rsdp := AcpiScanRsdpRange($000E0000, $00100000);
+    end if;
+
+    if rsdp = 0 then
+        return;
+    end if;
+
+    AcpiRsdpPhys := rsdp;
+    rsdt := AcpiReadU32(rsdp + 16) as USize;
+    if rsdt = 0 then
+        return;
+    end if;
+
+    AcpiEnsureMapped(rsdt, 36);
+    if not AcpiMatchSig4(rsdt, $52, $53, $44, $54) then  // "RSDT"
+        return;
+    end if;
+
+    rsdtLen := AcpiReadU32(rsdt + 4);
+    if rsdtLen < 36 then
+        return;
+    end if;
+    AcpiEnsureMapped(rsdt, rsdtLen as USize);
+    if not AcpiChecksumValid(rsdt, rsdtLen) then
+        return;
+    end if;
+
+    AcpiRsdtPhys := rsdt;
+    entryCount := (rsdtLen - 36) shr 2;
+    i := 0;
+    while i < entryCount do
+        tblPhys := AcpiReadU32(rsdt + 36 + ((i as USize) shl 2)) as USize;
+        if tblPhys <> 0 then
+            AcpiEnsureMapped(tblPhys, 36);
+            if AcpiMatchSig4(tblPhys, $41, $50, $49, $43) then  // "APIC" (MADT)
+                AcpiParseMadt(tblPhys);
+                break;
+            end if;
+        end if;
+        i := i + 1;
+    end while;
+
+    AcpiPresent := (AcpiMadtPhys <> 0) and (AcpiLapicPhys <> 0) and (AcpiCpuCount > 0);
+end AcpiInit;
+
+function AcpiIsPresent return Bool is
+begin
+    return AcpiPresent;
+end AcpiIsPresent;
+
+function AcpiGetRsdpAddr return USize is
+begin
+    return AcpiRsdpPhys;
+end AcpiGetRsdpAddr;
+
+function AcpiGetRsdtAddr return USize is
+begin
+    return AcpiRsdtPhys;
+end AcpiGetRsdtAddr;
+
+function AcpiGetMadtAddr return USize is
+begin
+    return AcpiMadtPhys;
+end AcpiGetMadtAddr;
+
+function AcpiGetLapicAddr return USize is
+begin
+    return AcpiLapicPhys;
+end AcpiGetLapicAddr;
+
+function AcpiGetIoApicAddr return USize is
+begin
+    return AcpiIoApicPhys;
+end AcpiGetIoApicAddr;
+
+function AcpiGetCpuCount return Int32 is
+begin
+    return AcpiCpuCount;
+end AcpiGetCpuCount;
+
+function AcpiGetCpuApicId(idx: Int32) return UInt8 is
+begin
+    if (idx < 0) or (idx >= AcpiCpuCount) then
+        return 0;
+    end if;
+    return AcpiCpuApicIds[idx];
+end AcpiGetCpuApicId;
+
+end acpi.

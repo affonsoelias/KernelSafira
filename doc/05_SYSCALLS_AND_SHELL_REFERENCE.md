@@ -1,6 +1,6 @@
 # Syscalls (`int 0x80`) & Shell (`safira>`) Reference
 
-This guide documents the **User Mode <-> Kernel** interface (`int 0x80` syscall ABI) and all **11 commands** supported by the **Kernel Safira v1.0** interactive shell.
+This guide documents the **User Mode <-> Kernel** interface (`int 0x80` syscall ABI, syscalls `1..11`) and all **19 commands** supported by the **Kernel Safira v1.5** interactive shell.
 
 ---
 
@@ -22,6 +22,13 @@ This guide documents the **User Mode <-> Kernel** interface (`int 0x80` syscall 
 | `2` | `SYS_YIELD` | — | Voluntarily yields the CPU to the scheduler (`SchedOnYield`). | `0` upon resume |
 | `3` | `SYS_EXIT` | `rdi = exitCode` | Stores `exitCode`, marks task `TASK_FINISHED` (`SchedMarkCurrentFinished`), and invokes `SchedOnYield`. | Does not return |
 | `4` | `SYS_GETPID` | — | Calls `SchedGetCurrentId()`. | Current task ID |
+| `5` | `SYS_UPTIME` | — | Reads `PitGetTicks()`. | Elapsed PIT ticks (100 Hz) |
+| `6` | `SYS_READ` | `rdi = bufAddr`, `rsi = maxLen` | Checks `1 <= maxLen <= 256` and `VmmIsUserRange(bufAddr, maxLen)`. Non-blockingly drains available bytes from `KeyboardTryReadChar` / `SerialTryReadChar`. | Bytes read (`0..maxLen`) or `$FFFFFFFFFFFFFFFF` |
+| `7` | `SYS_SLEEP` | `rdi = ms` | Moves task to `TASK_SLEEPING` for `(ms + 9) / 10` PIT ticks (100 Hz). | `0` upon wakeup |
+| `8` | `SYS_PIPE` | `rdi = requestedFd` | Allocates (`0`) or attaches to a shared (`3..10`) 256 B pipe in `src/ipc/pipe.dels`. | Pipe `fd` or `$FFFFFFFFFFFFFFFF` |
+| `9` | `SYS_READ_FD` | `rdi = fd`, `rsi = bufAddr`, `rdx = maxLen` | Reads from pipe; if empty and open, rewinds `rip -= 2` and blocks in `TASK_BLOCKED` until a writer wakes it. | Bytes read (`0` on EOF) or `$FFFFFFFFFFFFFFFF` |
+| `10` | `SYS_WRITE_FD` | `rdi = fd`, `rsi = bufAddr`, `rdx = len` | Writes to pipe and wakes blocked readers; if full, rewinds `rip -= 2` and blocks until space frees up. | Bytes written or `$FFFFFFFFFFFFFFFF` |
+| `11` | `SYS_CLOSE_FD` | `rdi = fd` | Marks pipe closed and wakes waiting readers/writers. | `0` or `$FFFFFFFFFFFFFFFF` |
 
 ### Pointer Safety
 Before reading any byte in `SYS_WRITE`, the kernel calls `VmmIsUserRange(bufAddr, len)` ([`src/mm/vmm.dels`](../src/mm/vmm.dels)), verifying that **every** page covered by the range is mapped with `VMM_PRESENT` and `VMM_USER`. Attempts by Ring 3 code to pass kernel pointers below `0x40000000` (or unmapped addresses) are rejected immediately with `$FFFFFFFFFFFFFFFF`.
@@ -45,6 +52,12 @@ Expected output during boot (and when running `exec hello.elf`):
 [ELF64] Resumed after sys_yield and exiting with code 77.
 ```
 
+- **DelSafe userland programs (Phase 11):**
+  - `user/crt0.s` + `user/libuser.dels`: startup stub (`_start` -> `user_main` -> `SYS_EXIT`), syscall wrappers, and user-mode `DelSafePanic`.
+  - `fib.elf` (`user/fib.dels`): computes `fib(10) = 55`, checks `SysGetPid() > 0` and `SysUptime() > 0`, yields, prints `[FIB] DelSafe Ring 3 fib(10)=55 (pid/uptime ok).`, and returns `55`.
+  - `shell_user.elf` (`user/shell_user.dels`): interactive Ring 3 shell written in DelSafe using `SysRead`/`SysWrite` (`help`, `pid`, `uptime`, `fib`, `exit`).
+  - `pipe_prod.elf` / `pipe_cons.elf` (`user/pipe_prod.dels`, `user/pipe_cons.dels`): concurrent Ring 3 producer/consumer pair exercising `TASK_SLEEPING`, `TASK_BLOCKED`, and shared pipe `fd=3`.
+
 ---
 
 ## 3. Interactive Shell Commands (`safira>`)
@@ -61,22 +74,39 @@ The shell runs as a dedicated kernel task (`ShellTaskMain` in [`src/shell/shell.
 | `cat` | `cat <file>` | Reads and prints a VFS file to VGA and serial in 64 B chunks (e.g., `cat readme.txt`). |
 | `user` | `user` | Runs the embedded Ring 3 demo task (`SyscallSpawnUserDemo`) and reports its exit code and syscall count. |
 | `exec` | `exec <elf>` | Loads and runs an ELF64 binary from VFS in Ring 3 via `Elf64SpawnFromVfs` (e.g., `exec hello.elf`). |
-| `clear` | `clear` | Clears the `80x25` VGA console. |
+| `execbg` | `execbg <elf>` | Spawns an ELF64 binary from VFS in the background without blocking the shell. |
+| `write` | `write <file> <text>` | Creates or overwrites a file on persistent DiskFS (`SAFF`, backed by `build/disk.img`). |
+| `rm` | `rm <file>` | Removes a writable file from persistent DiskFS (refuses read-only TarFS entries). |
+| `lspci` | `lspci` | Lists PCI Bus 0 devices with vendor/device IDs and class/subclass. |
+| `netinfo` | `netinfo` | Displays E1000 MAC address, IPv4 (`10.0.2.15`), gateway (`10.0.2.2`), and TX/RX packet counts. |
+| `ping` | `ping <ip>` | Sends 3 ICMP Echo requests (defaults to `10.0.2.2`) and reports replies and RTT in ms. |
+| `cpuinfo` | `cpuinfo` | Displays ACPI RSDP/RSDT/MADT addresses, Local APIC/IOAPIC info, online SMP cores, and SpinLock sync counter. |
+| `fbinfo` | `fbinfo` | Displays Bochs VBE linear framebuffer address, `640x480x32` mode, pitch, and 8x16 font status. |
+| `clear` | `clear` | Clears the console (linear framebuffer or VGA `80x25` fallback). |
 | `test` | `test` | Runs a live allocate, volatile R/W, and free check against PMM (1x 4 KB frame) and Heap (128 B). |
 | `reboot` | `reboot` | Reboots the virtual machine by pulsing `0xFE` to the 8042 keyboard controller (`0x64`). |
 
 ### Sample Session
 ```text
-safira> ls
-VFS InitRD (4 files):
-  motd.txt  (99 bytes)
-  readme.txt  (225 bytes)
-  version.txt  (20 bytes)
-  hello.elf  (...)
-safira> cat version.txt
-safira-0.8.0-x86_64
-safira> exec hello.elf
-[ELF64] Hello from hello.elf loaded from TarFS in Ring 3!
-[ELF64] Resumed after sys_yield and exiting with code 77.
+safira> cpuinfo
+ACPI      : rsdp=... | rsdt=... | madt=...
+APIC      : enabled=yes | lapic=0x00000000FEE00000 | bsp_id=0
+IOAPIC    : addr=0x00000000FEC00000 | max_redir=24
+SMP       : acpi_cpus=2 | online=2 | spinlock_cnt=2000
+safira> fbinfo
+FB (BGA)  : base=0x00000000FD000000 | mode=640x480x32
+Geometry  : pitch=2560 B | font8x16=1520 B (ASCII 0x20..0x7E)
+safira> write note.txt HELLO_DISK
+safira> cat note.txt
+HELLO_DISK
+safira> netinfo
+NIC E1000 : MAC=52:54:00:12:34:56
+IPv4      : 10.0.2.15 | Gateway=10.0.2.2
+Packets   : tx=3 | rx=3
+safira> ping 10.0.2.2
+PING 10.0.2.2 (3 ICMP echo requests):
+  Reply from 10.0.2.2: seq=1 time=0 ms
+safira> exec fib.elf
+[FIB] DelSafe Ring 3 fib(10)=55 (pid/uptime ok).
 safira>
 ```

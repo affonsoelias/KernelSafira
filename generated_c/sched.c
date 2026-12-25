@@ -36,6 +36,8 @@ static bool SchedInitialized;
 static bool SchedPreemptEnabled;
 static uint64_t CoopSwitches;
 static uint64_t PreemptSwitches;
+static uint64_t SleepCount;
+static uint64_t BlockCount;
 
 static TSpinLock* SchedLockPtr(void);
 static __attribute__((noreturn)) void TaskTrampoline(void);
@@ -57,15 +59,21 @@ void SchedInit(void) {
         Tasks[i].entry = NULL;
         Tasks[i].arg = 0;
         Tasks[i].kernelStackTop = 0;
+        Tasks[i].cr3 = 0;
         SchedClearTaskUserPages(i);
         Tasks[i].exitCode = 0;
+        Tasks[i].wakeTick = 0;
+        Tasks[i].blockChannel = 0;
     }
     Tasks[0].id = 0;
     Tasks[0].state = TASK_RUNNING;
+    Tasks[0].cr3 = VmmGetPml4Phys();
     CurrentTask = 0;
     CurrentSliceTicks = 0;
     CoopSwitches = 0;
     PreemptSwitches = 0;
+    SleepCount = 0;
+    BlockCount = 0;
     SchedPreemptEnabled = false;
     DelSafeMemoryFence();
     SchedInitialized = true;
@@ -145,8 +153,11 @@ int32_t TaskSpawn(DelSafeCFn_P1_2776E65A entry, uintptr_t arg) {
         Tasks[slot].entry = entry;
         Tasks[slot].arg = arg;
         Tasks[slot].kernelStackTop = stackTop;
+        Tasks[slot].cr3 = VmmGetPml4Phys();
         SchedClearTaskUserPages(slot);
         Tasks[slot].exitCode = 0;
+        Tasks[slot].wakeTick = 0;
+        Tasks[slot].blockChannel = 0;
     }
     SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
     if ((slot < 0)) {
@@ -163,6 +174,7 @@ int32_t TaskSpawn(DelSafeCFn_P1_2776E65A entry, uintptr_t arg) {
 
 int32_t TaskSpawnUser(uintptr_t codeSrcAddr, uintptr_t codeLen) {
     int32_t result = {0};
+    uintptr_t procCr3;
     uintptr_t uCodePhys;
     uintptr_t uStackPhys;
     uintptr_t k;
@@ -174,6 +186,10 @@ int32_t TaskSpawnUser(uintptr_t codeSrcAddr, uintptr_t codeLen) {
     if (((((!SchedInitialized) || (codeSrcAddr == 0)) || (codeLen == 0)) || (codeLen > PAGE_SIZE))) {
         return (-1);
     }
+    procCr3 = VmmCreateAddressSpace();
+    if ((procCr3 == 0)) {
+        return (-1);
+    }
     uCodePhys = PmmAllocFrame();
     uStackPhys = PmmAllocFrame();
     if (((uCodePhys == 0) || (uStackPhys == 0))) {
@@ -183,6 +199,7 @@ int32_t TaskSpawnUser(uintptr_t codeSrcAddr, uintptr_t codeLen) {
         if ((uStackPhys != 0)) {
             PmmFreeFrame(uStackPhys);
         }
+        VmmDestroyAddressSpace(procCr3);
         return (-1);
     }
     // unsafe block
@@ -195,30 +212,28 @@ int32_t TaskSpawnUser(uintptr_t codeSrcAddr, uintptr_t codeLen) {
             k = (k + 1);
         }
     }
-    if (((!VmmMapPage(USER_CODE_VADDR, uCodePhys, ((VMM_PRESENT | VMM_WRITABLE) | VMM_USER))) || (!VmmMapPage(USER_STACK_VADDR, uStackPhys, ((VMM_PRESENT | VMM_WRITABLE) | VMM_USER))))) {
-        VmmUnmapPage(USER_CODE_VADDR);
-        VmmUnmapPage(USER_STACK_VADDR);
+    if (((!VmmMapPageIn(procCr3, USER_CODE_VADDR, uCodePhys, ((VMM_PRESENT | VMM_WRITABLE) | VMM_USER))) || (!VmmMapPageIn(procCr3, USER_STACK_VADDR, uStackPhys, ((VMM_PRESENT | VMM_WRITABLE) | VMM_USER))))) {
         PmmFreeFrame(uCodePhys);
         PmmFreeFrame(uStackPhys);
+        VmmDestroyAddressSpace(procCr3);
         return (-1);
     }
     virtArr[0] = USER_CODE_VADDR;
     virtArr[1] = USER_STACK_VADDR;
     physArr[0] = uCodePhys;
     physArr[1] = uStackPhys;
-    slot = TaskSpawnUserMapped(USER_CODE_VADDR, ((USER_STACK_VADDR + PAGE_SIZE) - 16), ((DelSafeSpan_USize){ &((virtArr)[0]), (size_t)2 }), ((DelSafeSpan_USize){ &((physArr)[0]), (size_t)2 }), 2);
+    slot = TaskSpawnUserMapped(procCr3, USER_CODE_VADDR, ((USER_STACK_VADDR + PAGE_SIZE) - 16), ((DelSafeSpan_USize){ &((virtArr)[0]), (size_t)2 }), ((DelSafeSpan_USize){ &((physArr)[0]), (size_t)2 }), 2);
     if ((slot < 0)) {
-        VmmUnmapPage(USER_CODE_VADDR);
-        VmmUnmapPage(USER_STACK_VADDR);
         PmmFreeFrame(uCodePhys);
         PmmFreeFrame(uStackPhys);
+        VmmDestroyAddressSpace(procCr3);
         return (-1);
     }
     return slot;
     return result;
 }
 
-int32_t TaskSpawnUserMapped(uintptr_t entryRip, uintptr_t userRsp, DelSafeSpan_USize virtPages, DelSafeSpan_USize physPages, uint32_t pageCount) {
+int32_t TaskSpawnUserMapped(uintptr_t procCr3, uintptr_t entryRip, uintptr_t userRsp, DelSafeSpan_USize virtPages, DelSafeSpan_USize physPages, uint32_t pageCount) {
     int32_t result = {0};
     uintptr_t stackBase;
     uintptr_t stackTop;
@@ -229,7 +244,7 @@ int32_t TaskSpawnUserMapped(uintptr_t entryRip, uintptr_t userRsp, DelSafeSpan_U
     int32_t slot;
     uintptr_t k;
     uint32_t pIdx;
-    if ((((((!SchedInitialized) || (entryRip == 0)) || (userRsp == 0)) || (pageCount == 0)) || (pageCount > USER_MAX_MAPPED_PAGES))) {
+    if (((((((!SchedInitialized) || (procCr3 == 0)) || (entryRip == 0)) || (userRsp == 0)) || (pageCount == 0)) || (pageCount > USER_MAX_MAPPED_PAGES))) {
         return (-1);
     }
     if (((((uint32_t)(virtPages.len)) < pageCount) || (((uint32_t)(physPages.len)) < pageCount))) {
@@ -285,16 +300,19 @@ int32_t TaskSpawnUserMapped(uintptr_t entryRip, uintptr_t userRsp, DelSafeSpan_U
         Tasks[slot].entry = NULL;
         Tasks[slot].arg = 0;
         Tasks[slot].kernelStackTop = stackTop;
+        Tasks[slot].cr3 = procCr3;
         SchedClearTaskUserPages(slot);
         Tasks[slot].isUser = true;
         Tasks[slot].userPageCount = pageCount;
         pIdx = 0;
         while ((pIdx < pageCount)) {
-            Tasks[slot].userVirtPages[pIdx] = (*DelSafeSpanAt_USize(virtPages, (size_t)(pIdx), "sched", 370));
-            Tasks[slot].userPhysPages[pIdx] = (*DelSafeSpanAt_USize(physPages, (size_t)(pIdx), "sched", 371));
+            Tasks[slot].userVirtPages[pIdx] = (*DelSafeSpanAt_USize(virtPages, (size_t)(pIdx), "sched", 394));
+            Tasks[slot].userPhysPages[pIdx] = (*DelSafeSpanAt_USize(physPages, (size_t)(pIdx), "sched", 395));
             pIdx = (pIdx + 1);
         }
         Tasks[slot].exitCode = 0;
+        Tasks[slot].wakeTick = 0;
+        Tasks[slot].blockChannel = 0;
     }
     SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
     if ((slot < 0)) {
@@ -339,6 +357,52 @@ void SchedMarkCurrentFinished(int32_t code) {
     SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
 }
 
+void SchedSleepCurrent(uint64_t ticks) {
+    uintptr_t flags;
+    if ((((!SchedInitialized) || (CurrentTask <= 0)) || (ticks == 0))) {
+        return;
+    }
+    flags = SpinLockAcquireIrqSave(SchedLockPtr());
+    Tasks[CurrentTask].wakeTick = (PitGetTicks() + ticks);
+    Tasks[CurrentTask].state = TASK_SLEEPING;
+    SleepCount = (SleepCount + 1);
+    SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
+}
+
+void SchedBlockCurrent(uint32_t channel) {
+    uintptr_t flags;
+    if (((!SchedInitialized) || (CurrentTask <= 0))) {
+        return;
+    }
+    flags = SpinLockAcquireIrqSave(SchedLockPtr());
+    Tasks[CurrentTask].blockChannel = channel;
+    Tasks[CurrentTask].state = TASK_BLOCKED;
+    BlockCount = (BlockCount + 1);
+    SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
+}
+
+uint32_t SchedWakeChannel(uint32_t channel) {
+    uint32_t result = {0};
+    uintptr_t flags;
+    int32_t i;
+    uint32_t woken;
+    if ((!SchedInitialized)) {
+        return 0;
+    }
+    woken = 0;
+    flags = SpinLockAcquireIrqSave(SchedLockPtr());
+    for (i = 1; i <= (MAX_TASKS - 1); i++) {
+        if (((Tasks[i].state == TASK_BLOCKED) && (Tasks[i].blockChannel == channel))) {
+            Tasks[i].blockChannel = 0;
+            Tasks[i].state = TASK_READY;
+            woken = (woken + 1);
+        }
+    }
+    SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
+    return woken;
+    return result;
+}
+
 uintptr_t SchedOnTimerTick(uintptr_t currentRsp) {
     uintptr_t result = {0};
     return SchedSelectNextAndSwitch(currentRsp, true);
@@ -357,6 +421,7 @@ uintptr_t SchedReapFinished(void) {
     int32_t i;
     uintptr_t reapCount;
     uintptr_t foundBase;
+    uintptr_t reapCr3;
     bool wasUser;
     uint32_t pageCnt;
     uint32_t pIdx;
@@ -372,12 +437,14 @@ uintptr_t SchedReapFinished(void) {
     while (didFind) {
         didFind = false;
         foundBase = 0;
+        reapCr3 = 0;
         wasUser = false;
         pageCnt = 0;
         flags = SpinLockAcquireIrqSave(SchedLockPtr());
         for (i = 1; i <= (MAX_TASKS - 1); i++) {
             if ((Tasks[i].state == TASK_FINISHED)) {
                 foundBase = Tasks[i].stackBase;
+                reapCr3 = Tasks[i].cr3;
                 wasUser = Tasks[i].isUser;
                 pageCnt = Tasks[i].userPageCount;
                 if ((pageCnt > USER_MAX_MAPPED_PAGES)) {
@@ -396,6 +463,9 @@ uintptr_t SchedReapFinished(void) {
                 Tasks[i].entry = NULL;
                 Tasks[i].arg = 0;
                 Tasks[i].kernelStackTop = 0;
+                Tasks[i].cr3 = 0;
+                Tasks[i].wakeTick = 0;
+                Tasks[i].blockChannel = 0;
                 SchedClearTaskUserPages(i);
                 didFind = true;
                 break;
@@ -407,13 +477,13 @@ uintptr_t SchedReapFinished(void) {
             if (wasUser) {
                 pIdx = 0;
                 while ((pIdx < pageCnt)) {
-                    if ((reapVirt[pIdx] != 0)) {
-                        VmmUnmapPage(reapVirt[pIdx]);
-                    }
                     if ((reapPhys[pIdx] != 0)) {
                         PmmFreeFrame(reapPhys[pIdx]);
                     }
                     pIdx = (pIdx + 1);
+                }
+                if (((reapCr3 != 0) && (reapCr3 != VmmGetPml4Phys()))) {
+                    VmmDestroyAddressSpace(reapCr3);
                 }
             }
             if ((foundBase != 0)) {
@@ -463,6 +533,20 @@ int32_t SchedGetTaskExitCode(int32_t taskId) {
     return result;
 }
 
+uintptr_t SchedGetTaskCr3(int32_t taskId) {
+    uintptr_t result = {0};
+    uintptr_t flags;
+    uintptr_t val;
+    if ((((!SchedInitialized) || (taskId < 0)) || (taskId >= MAX_TASKS))) {
+        return 0;
+    }
+    flags = SpinLockAcquireIrqSave(SchedLockPtr());
+    val = Tasks[taskId].cr3;
+    SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
+    return val;
+    return result;
+}
+
 uint64_t SchedGetTaskTicks(int32_t taskId) {
     uint64_t result = {0};
     uintptr_t flags;
@@ -506,6 +590,18 @@ uint64_t SchedGetCoopSwitches(void) {
 uint64_t SchedGetPreemptSwitches(void) {
     uint64_t result = {0};
     return PreemptSwitches;
+    return result;
+}
+
+uint64_t SchedGetSleepCount(void) {
+    uint64_t result = {0};
+    return SleepCount;
+    return result;
+}
+
+uint64_t SchedGetBlockCount(void) {
+    uint64_t result = {0};
+    return BlockCount;
     return result;
 }
 
@@ -557,6 +653,7 @@ static uintptr_t SchedSelectNextAndSwitch(uintptr_t currentRsp, bool isTimer) {
     int32_t step;
     int32_t cand;
     int32_t found;
+    uint64_t nowTick;
     if ((!SchedInitialized)) {
         return currentRsp;
     }
@@ -565,6 +662,13 @@ static uintptr_t SchedSelectNextAndSwitch(uintptr_t currentRsp, bool isTimer) {
     nextRsp = currentRsp;
     if (isTimer) {
         Tasks[CurrentTask].ticksRun = (Tasks[CurrentTask].ticksRun + 1);
+        nowTick = PitGetTicks();
+        for (step = 1; step <= (MAX_TASKS - 1); step++) {
+            if (((Tasks[step].state == TASK_SLEEPING) && (nowTick >= Tasks[step].wakeTick))) {
+                Tasks[step].wakeTick = 0;
+                Tasks[step].state = TASK_READY;
+            }
+        }
         if ((!SchedPreemptEnabled)) {
             SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
             return currentRsp;
@@ -593,6 +697,11 @@ static uintptr_t SchedSelectNextAndSwitch(uintptr_t currentRsp, bool isTimer) {
         nextRsp = Tasks[found].savedRsp;
         if ((Tasks[found].kernelStackTop != 0)) {
             GdtSetKernelStack(Tasks[found].kernelStackTop);
+        }
+        if ((Tasks[found].cr3 != 0)) {
+            VmmSwitchAddressSpace(Tasks[found].cr3);
+        } else {
+            VmmSwitchAddressSpace(VmmGetPml4Phys());
         }
         if (isTimer) {
             PreemptSwitches = (PreemptSwitches + 1);

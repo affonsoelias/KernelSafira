@@ -7,6 +7,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include "ports.h"
+#include "fb.h"
 
 #ifndef DELSAFE_BITPACKED
 #if defined(_WIN32) && defined(__GNUC__) && !defined(__clang__)

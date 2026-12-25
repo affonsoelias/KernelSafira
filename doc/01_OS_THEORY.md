@@ -197,4 +197,56 @@ To run isolated user programs safely:
 - **Syscalls (`int 0x80`):** the sole controlled gateway for user programs to request kernel services (`SYS_WRITE`, `SYS_YIELD`, `SYS_EXIT`, `SYS_GETPID`). Every user pointer is checked with `VmmIsUserRange` ([`src/sched/syscall.dels`](../src/sched/syscall.dels)).
 - **ELF64:** standard executable format on Unix/x86_64. The loader reads `PT_LOAD` program headers, copies code/data into user pages (`0x40000000`), zeroes `pMemsz - pFilesz` (`.bss`), and starts the task in Ring 3 ([`src/fs/elf64.dels`](../src/fs/elf64.dels), [`user/hello.s`](../user/hello.s)).
 
-To see how all these pieces fit together in the current codebase, continue to [`04_COMPLETE_ARCHITECTURE_V1.md`](04_COMPLETE_ARCHITECTURE_V1.md).
+---
+
+## 12. Per-Process Address Spaces (`CR3`) & Userland Libraries
+
+Early kernels put every app in the same page table, meaning two apps cannot both live at address `0x40000000`. Real OSes solve this with **per-process page tables**:
+
+- Each process gets its own `PML4` table whose physical address is stored in its TCB and loaded into register **`CR3`** during context switches.
+- Every process **shares** the kernel's mappings (`PDPT0[0]` for RAM and `PDPT0[3]` for MMIO, both supervisor-only with `user = false`), while keeping its own private user pages (`0x40000000+`).
+- Because two processes have different `CR3` values, both can read and write virtual address `0x40000000` simultaneously without ever seeing or corrupting each other's data.
+- A tiny userland library ([`user/libuser.dels`](../user/libuser.dels)) plus startup stub ([`user/crt0.s`](../user/crt0.s)) lets apps be written in DelSafe instead of raw assembly.
+
+---
+
+## 13. Sleeping/Blocking Tasks & IPC Pipes
+
+Busy-waiting in a `while` loop wastes CPU time. Modern schedulers support two efficient waiting states:
+
+- **`TASK_SLEEPING`:** a task asks the kernel to pause it for *N* milliseconds (`SYS_SLEEP`). The scheduler skips it until `PitGetTicks() >= wakeTick`.
+- **`TASK_BLOCKED`:** a task waits for an event (such as data arriving in a pipe). It consumes zero CPU until another task calls `SchedWakeChannel`.
+- **IPC Pipes:** a **pipe** is a bounded ring buffer in kernel RAM ([`src/ipc/pipe.dels`](../src/ipc/pipe.dels)) connecting a producer and a consumer. If a reader tries to read an empty pipe, the kernel blocks the reader and rewinds its saved `rip` by 2 bytes (`int 0x80` is 2 bytes long) so the syscall automatically retries when woken.
+
+---
+
+## 14. PCI Bus Discovery, ATA PIO Disk I/O & Persistent Filesystems
+
+Unlike legacy devices wired to fixed ports, modern expansion cards sit on the **PCI bus**:
+
+- The kernel scans Bus 0 using config ports `0xCF8`/`0xCFC` ([`src/drivers/pci.dels`](../src/drivers/pci.dels)) to discover each device's Vendor/Device ID, class, and Base Address Registers (`BAR0`/`BAR1`).
+- For persistent storage, **ATA PIO** ([`src/drivers/ata.dels`](../src/drivers/ata.dels)) talks to the primary IDE drive over ports `0x1F0..0x1F7` to read and write 512-byte sectors using 28-bit **LBA** (*Logical Block Addressing*).
+- On top of raw sectors sits **SafiraFS** ([`src/fs/diskfs.dels`](../src/fs/diskfs.dels)), a tiny persistent filesystem with a `SAFF` superblock (`LBA 0`), a 16-entry directory (`LBA 1..2`), and 4 KB data slots (`LBA 16+`) — hooked into the same VFS interface as read-only TarFS.
+
+---
+
+## 15. Bare-Metal Networking (`E1000e` + Ethernet / ARP / IPv4 / ICMP)
+
+Sending a single `ping` across a network involves four nested layers (like envelopes inside envelopes):
+
+1. **Driver (`E1000e`):** uses circular **RX/TX descriptor rings** in RAM ([`src/drivers/e1000.dels`](../src/drivers/e1000.dels)) so the network card can copy packets via DMA directly into memory.
+2. **Ethernet II (14 B):** routes frames on the local link using 6-byte hardware **MAC** addresses.
+3. **ARP (28 B):** broadcasts "who has IP `10.0.2.2`?" so the gateway replies with its MAC address (cached in `ArpCache`).
+4. **IPv4 (20 B) + ICMP (8 B):** carries logical IP addresses and the `ping` Echo Request/Reply payload, protected by the **RFC 1071** 16-bit Internet checksum ([`src/net/net.dels`](../src/net/net.dels)).
+
+---
+
+## 16. ACPI, Local APIC / SMP Multi-Core & Linear Framebuffer
+
+To move beyond a single CPU core and plain text mode:
+
+- **ACPI (`RSDP -> RSDT -> MADT`):** firmware tables stored in low memory listing every CPU core's APIC ID plus the MMIO addresses of the **Local APIC** and **IOAPIC** ([`src/arch/acpi.dels`](../src/arch/acpi.dels)).
+- **SMP Multi-Core Boot (`INIT-SIPI-SIPI`):** the main core (*BSP*) copies a 16->32->64-bit trampoline ([`src/arch/ap_trampoline.s`](../src/arch/ap_trampoline.s)) to physical `0x8000` and sends `INIT` + `SIPI` messages via its Local APIC so secondary cores (*APs*) wake up, jump into `ApMain`, and synchronize safely with atomic `SpinLock`s ([`src/arch/apic.dels`](../src/arch/apic.dels)).
+- **Linear Graphical Framebuffer (`BGA`):** instead of fixed `80x25` text cells, the Bochs VBE graphics device exposes a flat `640x480` grid of 32-bit RGB pixels ([`src/drivers/fb.dels`](../src/drivers/fb.dels)). Drawing a letter simply copies foreground/background pixels from an `8x16` bitmap font ([`src/drivers/font8x16.s`](../src/drivers/font8x16.s)).
+
+To start from a gentle, file-by-file map of the codebase, read [`00_BEGINNER_GUIDE_AND_CODE_TOUR.md`](00_BEGINNER_GUIDE_AND_CODE_TOUR.md). For exact technical tables, see [`04_COMPLETE_ARCHITECTURE_V1.md`](04_COMPLETE_ARCHITECTURE_V1.md).

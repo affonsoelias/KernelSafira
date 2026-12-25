@@ -114,6 +114,36 @@ user_demo_size:
     ret
 
 /* ------------------------------------------------------------------------------
+   16-bit and 32-bit Port I/O helpers (SysV AMD64 ABI: di=port, si/esi=val)
+   ------------------------------------------------------------------------------ */
+.global io_inw
+io_inw:
+    mov dx, di
+    xor eax, eax
+    in ax, dx
+    ret
+
+.global io_outw
+io_outw:
+    mov dx, di
+    mov ax, si
+    out dx, ax
+    ret
+
+.global io_inl
+io_inl:
+    mov dx, di
+    in eax, dx
+    ret
+
+.global io_outl
+io_outl:
+    mov dx, di
+    mov eax, esi
+    out dx, eax
+    ret
+
+/* ------------------------------------------------------------------------------
    uintptr_t kernel_end_addr(void) -> returns address of _kernel_end (linker.ld)
    ------------------------------------------------------------------------------ */
 .extern _kernel_end

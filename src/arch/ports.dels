@@ -4,6 +4,10 @@ interface
 
 procedure OutPortB(port: UInt16; val: UInt8);
 function InPortB(port: UInt16) return UInt8;
+function InPortW(port: UInt16) return UInt16;
+procedure OutPortW(port: UInt16; val: UInt16);
+function InPortL(port: UInt16) return UInt32;
+procedure OutPortL(port: UInt16; val: UInt32);
 procedure IoWait;
 procedure EnableInterrupts;
 procedure DisableInterrupts;
@@ -12,6 +16,11 @@ procedure HaltCpu;
 procedure HaltForever;
 
 implementation
+
+extern asm "io_inw" function AsmInPortW(port: UInt16) return UInt16;
+extern asm "io_outw" procedure AsmOutPortW(port: UInt16; val: UInt16);
+extern asm "io_inl" function AsmInPortL(port: UInt16) return UInt32;
+extern asm "io_outl" procedure AsmOutPortL(port: UInt16; val: UInt32);
 
 procedure OutPortB(port: UInt16; val: UInt8) is
 begin
@@ -34,6 +43,26 @@ begin
     end asm;
     return res;
 end InPortB;
+
+function InPortW(port: UInt16) return UInt16 is
+begin
+    return AsmInPortW(port);
+end InPortW;
+
+procedure OutPortW(port: UInt16; val: UInt16) is
+begin
+    AsmOutPortW(port, val);
+end OutPortW;
+
+function InPortL(port: UInt16) return UInt32 is
+begin
+    return AsmInPortL(port);
+end InPortL;
+
+procedure OutPortL(port: UInt16; val: UInt32) is
+begin
+    AsmOutPortL(port, val);
+end OutPortL;
 
 procedure IoWait is
 begin

@@ -1,0 +1,192 @@
+module libuser;
+
+interface
+
+function SysWrite(bufAddr: USize; len: USize) return UInt64;
+procedure SysWriteStr(s: CStr);
+procedure SysWriteLn(s: CStr);
+procedure SysWriteDec(val: UInt64);
+procedure SysYield;
+@noreturn
+procedure SysExit(code: Int32);
+function SysGetPid return UInt64;
+function SysUptime return UInt64;
+function SysRead(bufAddr: USize; maxLen: USize) return UInt64;
+procedure SysSleep(ms: UInt64);
+function SysPipe(requestedFd: Int32) return Int32;
+function SysReadFd(fd: Int32; bufAddr: USize; maxLen: USize) return UInt64;
+function SysWriteFd(fd: Int32; bufAddr: USize; len: USize) return UInt64;
+function SysCloseFd(fd: Int32) return Int32;
+
+@noreturn
+export extern c procedure DelSafePanic(msg: CStr; fileName: CStr; line: Int32);
+
+implementation
+
+extern asm "user_sys_write" function UserSysWrite(bufAddr: USize; len: USize) return UInt64;
+extern asm "user_sys_yield" procedure UserSysYield;
+extern asm "user_sys_exit" procedure UserSysExit(code: Int32);
+extern asm "user_sys_getpid" function UserSysGetPid return UInt64;
+extern asm "user_sys_uptime" function UserSysUptime return UInt64;
+extern asm "user_sys_read" function UserSysRead(bufAddr: USize; maxLen: USize) return UInt64;
+extern asm "user_sys_sleep" procedure UserSysSleep(ms: UInt64);
+extern asm "user_sys_pipe" function UserSysPipe(requestedFd: Int32) return Int32;
+extern asm "user_sys_read_fd" function UserSysReadFd(fd: Int32; bufAddr: USize; maxLen: USize) return UInt64;
+extern asm "user_sys_write_fd" function UserSysWriteFd(fd: Int32; bufAddr: USize; len: USize) return UInt64;
+extern asm "user_sys_close_fd" function UserSysCloseFd(fd: Int32) return Int32;
+
+const
+    DEC_CHARS: CStr = "0123456789";
+
+function SysWrite(bufAddr: USize; len: USize) return UInt64 is
+begin
+    return UserSysWrite(bufAddr, len);
+end SysWrite;
+
+procedure SysWriteStr(s: CStr) is
+var
+    len: USize;
+    off: USize;
+    chunk: USize;
+    baseAddr: USize;
+begin
+    if s = nil then
+        return;
+    end if;
+    len := 0;
+    while s[len] <> '\0' do
+        len := len + 1;
+    end while;
+    if len = 0 then
+        return;
+    end if;
+
+    unsafe
+        baseAddr := s as USize;
+    end unsafe;
+
+    off := 0;
+    while off < len do
+        chunk := len - off;
+        if chunk > 200 then
+            chunk := 200;
+        end if;
+        UserSysWrite(baseAddr + off, chunk);
+        off := off + chunk;
+    end while;
+end SysWriteStr;
+
+procedure SysWriteLn(s: CStr) is
+begin
+    SysWriteStr(s);
+    SysWriteStr("\n");
+end SysWriteLn;
+
+procedure SysWriteDec(val: UInt64) is
+var
+    buf: array[21] of Char := Default(array[21] of Char);
+    len: Int32;
+    left: Int32;
+    right: Int32;
+    tmp: Char;
+    n: UInt64;
+begin
+    if val = 0 then
+        SysWriteStr("0");
+        return;
+    end if;
+
+    n := val;
+    len := 0;
+    while n > 0 do
+        buf[len] := DEC_CHARS[n mod 10];
+        n := n div 10;
+        len := len + 1;
+    end while;
+    buf[len] := '\0';
+
+    left := 0;
+    right := len - 1;
+    while left < right do
+        tmp := buf[left];
+        buf[left] := buf[right];
+        buf[right] := tmp;
+        left := left + 1;
+        right := right - 1;
+    end while;
+
+    unsafe
+        UserSysWrite(AddrOf(@buf[0]), len as USize);
+    end unsafe;
+end SysWriteDec;
+
+procedure SysYield is
+begin
+    UserSysYield();
+end SysYield;
+
+@noreturn
+procedure SysExit(code: Int32) is
+begin
+    UserSysExit(code);
+    while true do
+        UserSysYield();
+    end while;
+end SysExit;
+
+function SysGetPid return UInt64 is
+begin
+    return UserSysGetPid();
+end SysGetPid;
+
+function SysUptime return UInt64 is
+begin
+    return UserSysUptime();
+end SysUptime;
+
+function SysRead(bufAddr: USize; maxLen: USize) return UInt64 is
+begin
+    return UserSysRead(bufAddr, maxLen);
+end SysRead;
+
+procedure SysSleep(ms: UInt64) is
+begin
+    UserSysSleep(ms);
+end SysSleep;
+
+function SysPipe(requestedFd: Int32) return Int32 is
+begin
+    return UserSysPipe(requestedFd);
+end SysPipe;
+
+function SysReadFd(fd: Int32; bufAddr: USize; maxLen: USize) return UInt64 is
+begin
+    return UserSysReadFd(fd, bufAddr, maxLen);
+end SysReadFd;
+
+function SysWriteFd(fd: Int32; bufAddr: USize; len: USize) return UInt64 is
+begin
+    return UserSysWriteFd(fd, bufAddr, len);
+end SysWriteFd;
+
+function SysCloseFd(fd: Int32) return Int32 is
+begin
+    return UserSysCloseFd(fd);
+end SysCloseFd;
+
+@noreturn
+export extern c procedure DelSafePanic(msg: CStr; fileName: CStr; line: Int32) is
+begin
+    SysWriteStr("[USER PANIC] ");
+    SysWriteStr(msg);
+    SysWriteStr(" (");
+    SysWriteStr(fileName);
+    SysWriteStr(":");
+    if line >= 0 then
+        SysWriteDec(line as UInt64);
+    end if;
+    SysWriteLn(")");
+    SysExit(127);
+end DelSafePanic;
+
+end libuser.

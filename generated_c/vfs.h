@@ -31,9 +31,10 @@ typedef uintptr_t (*DelSafeCFn_P4_400F366A)(int32_t, uintptr_t, uint8_t*, uintpt
 #endif
 struct __attribute__((packed)) TVfsOps {
     DelSafeCFn_P4_400F366A readFn;
+    DelSafeCFn_P4_400F366A writeFn;
 };
 
-static inline TVfsOps VfsOps(DelSafeCFn_P4_400F366A a_readFn) { return (TVfsOps){ .readFn = a_readFn }; }
+static inline TVfsOps VfsOps(DelSafeCFn_P4_400F366A a_readFn, DelSafeCFn_P4_400F366A a_writeFn) { return (TVfsOps){ .readFn = a_readFn, .writeFn = a_writeFn }; }
 
 struct __attribute__((packed)) TVfsNode {
     bool used;
@@ -60,16 +61,30 @@ static inline TVfsNode VfsNode(bool a_used, uint8_t a_nodeType, uint16_t a_nameL
     return _r;
 }
 
+#ifndef DELSAFE_CFN_P4_DED78E1C_DEFINED
+#define DELSAFE_CFN_P4_DED78E1C_DEFINED
+typedef int32_t (*DelSafeCFn_P4_DED78E1C)(uint8_t*, int32_t, uint8_t*, uintptr_t);
+#endif
+#ifndef DELSAFE_CFN_P1_D28C2F06_DEFINED
+#define DELSAFE_CFN_P1_D28C2F06_DEFINED
+typedef bool (*DelSafeCFn_P1_D28C2F06)(int32_t);
+#endif
 #ifndef DELSAFE_SPAN_UInt8_DEFINED
 #define DELSAFE_SPAN_UInt8_DEFINED
 typedef struct { uint8_t* ptr; size_t len; } DelSafeSpan_UInt8;
 #endif
 void VfsInit(void);
 int32_t VfsRegisterFile(DelSafeSpan_UInt8 nameSpan, uintptr_t size, int32_t backendId, DelSafeCFn_P4_400F366A readHandler);
+int32_t VfsRegisterWritableFile(DelSafeSpan_UInt8 nameSpan, uintptr_t size, int32_t backendId, DelSafeCFn_P4_400F366A readHandler, DelSafeCFn_P4_400F366A writeHandler);
+void VfsSetWritableBackend(DelSafeCFn_P4_DED78E1C createHandler, DelSafeCFn_P1_D28C2F06 removeHandler, DelSafeCFn_P4_400F366A readHandler, DelSafeCFn_P4_400F366A writeHandler);
 int32_t VfsGetNodeCount(void);
 uintptr_t VfsGetNodeSize(int32_t idx);
 int32_t VfsGetNodeName(int32_t idx, DelSafeSpan_UInt8 outBuf);
+bool VfsIsWritable(int32_t nodeIdx);
 int32_t VfsFindBySpan(DelSafeSpan_UInt8 nameSpan);
 uintptr_t VfsRead(int32_t nodeIdx, uintptr_t offset, uint8_t* dst, uintptr_t maxLen);
+uintptr_t VfsWrite(int32_t nodeIdx, uintptr_t offset, uint8_t* src, uintptr_t len);
+int32_t VfsCreateAndWrite(DelSafeSpan_UInt8 nameSpan, uint8_t* src, uintptr_t len);
+bool VfsRemoveBySpan(DelSafeSpan_UInt8 nameSpan);
 
 #endif // DELSAFE_VFS_H

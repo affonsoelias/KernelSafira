@@ -1,0 +1,242 @@
+module pipe;
+
+interface
+
+import spinlock;
+import sched;
+
+const
+    PIPE_MAX_COUNT     = 8;
+    PIPE_BUF_SIZE      = 256;
+    PIPE_FD_BASE       = 3;
+    PIPE_READ_CH_BASE  = 1000;
+    PIPE_WRITE_CH_BASE = 2000;
+
+    PIPE_STATUS_OK    = 0;
+    PIPE_STATUS_EOF   = 1;
+    PIPE_STATUS_BLOCK = 2;
+    PIPE_STATUS_ERR   = -1;
+
+procedure PipeInit;
+function PipeOpen(requestedFd: Int32) return Int32;
+function PipeTryRead(fd: Int32; dstAddr: USize; maxLen: USize; outRead: ^USize) return Int32;
+function PipeTryWrite(fd: Int32; srcAddr: USize; len: USize; outWritten: ^USize) return Int32;
+function PipeClose(fd: Int32) return Bool;
+
+implementation
+
+type
+    PipeSlot = record
+        used: Bool;
+        closed: Bool;
+        head: UInt32;
+        tail: UInt32;
+        count: UInt32;
+        buf: array[256] of UInt8;
+    end record;
+
+var
+    Pipes: array[8] of PipeSlot;
+    PipeLock: SpinLock;
+
+function PipeLockPtr return ^SpinLock is
+var
+    p: ^SpinLock;
+begin
+    unsafe
+        p := PtrFromAddr<SpinLock>(AddrOf(@PipeLock));
+    end unsafe;
+    return p;
+end PipeLockPtr;
+
+procedure PipeResetSlot(idx: Int32) is
+var
+    j: Int32;
+begin
+    Pipes[idx].used := false;
+    Pipes[idx].closed := false;
+    Pipes[idx].head := 0;
+    Pipes[idx].tail := 0;
+    Pipes[idx].count := 0;
+    for j := 0 to PIPE_BUF_SIZE - 1 do
+        Pipes[idx].buf[j] := 0;
+    end for;
+end PipeResetSlot;
+
+procedure PipeInit is
+var
+    i: Int32;
+begin
+    SpinLockInit(PipeLockPtr());
+    for i := 0 to PIPE_MAX_COUNT - 1 do
+        PipeResetSlot(i);
+    end for;
+end PipeInit;
+
+function PipeFdToIndex(fd: Int32) return Int32 is
+begin
+    if (fd < PIPE_FD_BASE) or (fd >= (PIPE_FD_BASE + PIPE_MAX_COUNT)) then
+        return -1;
+    end if;
+    return fd - PIPE_FD_BASE;
+end PipeFdToIndex;
+
+function PipeOpen(requestedFd: Int32) return Int32 is
+var
+    flags: USize;
+    i: Int32;
+    idx: Int32;
+    resFd: Int32;
+begin
+    resFd := -1;
+    flags := SpinLockAcquireIrqSave(PipeLockPtr());
+
+    if requestedFd = 0 then
+        for i := 0 to PIPE_MAX_COUNT - 1 do
+            if not Pipes[i].used then
+                PipeResetSlot(i);
+                Pipes[i].used := true;
+                resFd := PIPE_FD_BASE + i;
+                break;
+            end if;
+        end for;
+    else
+        idx := PipeFdToIndex(requestedFd);
+        if idx >= 0 then
+            if (not Pipes[idx].used) or (Pipes[idx].closed and (Pipes[idx].count = 0)) then
+                PipeResetSlot(idx);
+                Pipes[idx].used := true;
+            end if;
+            resFd := requestedFd;
+        end if;
+    end if;
+
+    SpinLockReleaseIrqRestore(PipeLockPtr(), flags);
+    return resFd;
+end PipeOpen;
+
+function PipeTryRead(fd: Int32; dstAddr: USize; maxLen: USize; outRead: ^USize) return Int32 is
+var
+    idx: Int32;
+    flags: USize;
+    nRead: USize;
+    dst: ^UInt8;
+    b: UInt8;
+begin
+    idx := PipeFdToIndex(fd);
+    if (idx < 0) or (dstAddr = 0) or (maxLen = 0) or (outRead = nil) then
+        return PIPE_STATUS_ERR;
+    end if;
+
+    nRead := 0;
+    flags := SpinLockAcquireIrqSave(PipeLockPtr());
+
+    if not Pipes[idx].used then
+        SpinLockReleaseIrqRestore(PipeLockPtr(), flags);
+        return PIPE_STATUS_ERR;
+    end if;
+
+    if Pipes[idx].count = 0 then
+        if Pipes[idx].closed then
+            SpinLockReleaseIrqRestore(PipeLockPtr(), flags);
+            unsafe
+                outRead^ := 0;
+            end unsafe;
+            return PIPE_STATUS_EOF;
+        end if;
+        SpinLockReleaseIrqRestore(PipeLockPtr(), flags);
+        return PIPE_STATUS_BLOCK;
+    end if;
+
+    while (nRead < maxLen) and (Pipes[idx].count > 0) do
+        b := Pipes[idx].buf[Pipes[idx].tail];
+        Pipes[idx].tail := (Pipes[idx].tail + 1) mod PIPE_BUF_SIZE;
+        Pipes[idx].count := Pipes[idx].count - 1;
+        unsafe
+            dst := PtrFromAddr<UInt8>(dstAddr + nRead);
+            dst^ := b;
+        end unsafe;
+        nRead := nRead + 1;
+    end while;
+
+    SpinLockReleaseIrqRestore(PipeLockPtr(), flags);
+
+    SchedWakeChannel((PIPE_WRITE_CH_BASE + (fd as UInt32)) as UInt32);
+    unsafe
+        outRead^ := nRead;
+    end unsafe;
+    return PIPE_STATUS_OK;
+end PipeTryRead;
+
+function PipeTryWrite(fd: Int32; srcAddr: USize; len: USize; outWritten: ^USize) return Int32 is
+var
+    idx: Int32;
+    flags: USize;
+    nWritten: USize;
+    src: ^UInt8;
+    b: UInt8;
+begin
+    idx := PipeFdToIndex(fd);
+    if (idx < 0) or (srcAddr = 0) or (len = 0) or (outWritten = nil) then
+        return PIPE_STATUS_ERR;
+    end if;
+
+    nWritten := 0;
+    flags := SpinLockAcquireIrqSave(PipeLockPtr());
+
+    if (not Pipes[idx].used) or Pipes[idx].closed then
+        SpinLockReleaseIrqRestore(PipeLockPtr(), flags);
+        return PIPE_STATUS_ERR;
+    end if;
+
+    if Pipes[idx].count >= PIPE_BUF_SIZE then
+        SpinLockReleaseIrqRestore(PipeLockPtr(), flags);
+        return PIPE_STATUS_BLOCK;
+    end if;
+
+    while (nWritten < len) and (Pipes[idx].count < PIPE_BUF_SIZE) do
+        unsafe
+            src := PtrFromAddr<UInt8>(srcAddr + nWritten);
+            b := src^;
+        end unsafe;
+        Pipes[idx].buf[Pipes[idx].head] := b;
+        Pipes[idx].head := (Pipes[idx].head + 1) mod PIPE_BUF_SIZE;
+        Pipes[idx].count := Pipes[idx].count + 1;
+        nWritten := nWritten + 1;
+    end while;
+
+    SpinLockReleaseIrqRestore(PipeLockPtr(), flags);
+
+    SchedWakeChannel((PIPE_READ_CH_BASE + (fd as UInt32)) as UInt32);
+    unsafe
+        outWritten^ := nWritten;
+    end unsafe;
+    return PIPE_STATUS_OK;
+end PipeTryWrite;
+
+function PipeClose(fd: Int32) return Bool is
+var
+    idx: Int32;
+    flags: USize;
+    wasUsed: Bool;
+begin
+    idx := PipeFdToIndex(fd);
+    if idx < 0 then
+        return false;
+    end if;
+
+    flags := SpinLockAcquireIrqSave(PipeLockPtr());
+    wasUsed := Pipes[idx].used;
+    if wasUsed then
+        Pipes[idx].closed := true;
+    end if;
+    SpinLockReleaseIrqRestore(PipeLockPtr(), flags);
+
+    if wasUsed then
+        SchedWakeChannel((PIPE_READ_CH_BASE + (fd as UInt32)) as UInt32);
+        SchedWakeChannel((PIPE_WRITE_CH_BASE + (fd as UInt32)) as UInt32);
+    end if;
+    return wasUsed;
+end PipeClose;
+
+end pipe.

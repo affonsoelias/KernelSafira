@@ -9,15 +9,24 @@ import gdt;
 import pic;
 import pit;
 import keyboard;
+import pci;
+import ata;
 import idt;
 import multiboot;
 import pmm;
 import heap;
 import vmm;
+import acpi;
+import apic;
+import fb;
+import e1000;
+import net;
 import vfs;
 import tarfs;
+import diskfs;
 import spinlock;
 import sched;
+import pipe;
 import elf64;
 import syscall;
 import shell;
@@ -403,6 +412,353 @@ begin
     SchedSetPreempt(false);
 end RunElf64SelfTests;
 
+procedure RunPhase11SelfTests is
+var
+    freeBefore: USize;
+    kCr3: USize;
+    cr3A: USize;
+    cr3B: USize;
+    physA: USize;
+    physB: USize;
+    pShared: ^UInt64;
+    valA: UInt64;
+    valB: UInt64;
+    u1: Int32;
+    u2: Int32;
+    guard: Int32;
+    nameBuf: array[24] of UInt8 := Default(array[24] of UInt8);
+    tid: Int32;
+begin
+    freeBefore := PmmGetFreeFrames();
+    kCr3 := VmmGetPml4Phys();
+
+    // 1) Direct per-process CR3 isolation check at the same virtual address (0x40000000)
+    cr3A := VmmCreateAddressSpace();
+    cr3B := VmmCreateAddressSpace();
+    Assert((cr3A <> 0) and (cr3B <> 0) and (cr3A <> cr3B) and (cr3A <> kCr3) and (cr3B <> kCr3),
+           "Failed to create distinct process address spaces");
+
+    physA := PmmAllocFrame();
+    physB := PmmAllocFrame();
+    Assert((physA <> 0) and (physB <> 0) and (physA <> physB), "Failed to allocate CR3 test frames");
+
+    Assert(VmmMapPageIn(cr3A, USER_CODE_VADDR, physA, VMM_PRESENT or VMM_WRITABLE or VMM_USER),
+           "VmmMapPageIn cr3A failed");
+    Assert(VmmMapPageIn(cr3B, USER_CODE_VADDR, physB, VMM_PRESENT or VMM_WRITABLE or VMM_USER),
+           "VmmMapPageIn cr3B failed");
+    Assert(VmmVirtToPhysIn(cr3A, USER_CODE_VADDR) = physA, "VmmVirtToPhysIn cr3A mismatch");
+    Assert(VmmVirtToPhysIn(cr3B, USER_CODE_VADDR) = physB, "VmmVirtToPhysIn cr3B mismatch");
+    Assert(VmmVirtToPhysIn(kCr3, USER_CODE_VADDR) = 0, "Kernel CR3 should not map user page");
+
+    VmmSwitchAddressSpace(cr3A);
+    unsafe
+        pShared := PtrFromAddr<UInt64>(USER_CODE_VADDR);
+        VolatileWrite<UInt64>(pShared, $AAAAAAAAAAAAAAAA);
+    end unsafe;
+
+    VmmSwitchAddressSpace(cr3B);
+    unsafe
+        pShared := PtrFromAddr<UInt64>(USER_CODE_VADDR);
+        VolatileWrite<UInt64>(pShared, $BBBBBBBBBBBBBBBB);
+        valB := VolatileRead<UInt64>(pShared);
+    end unsafe;
+
+    VmmSwitchAddressSpace(cr3A);
+    unsafe
+        pShared := PtrFromAddr<UInt64>(USER_CODE_VADDR);
+        valA := VolatileRead<UInt64>(pShared);
+    end unsafe;
+
+    VmmSwitchAddressSpace(kCr3);
+    Assert((valA = $AAAAAAAAAAAAAAAA) and (valB = $BBBBBBBBBBBBBBBB), "Per-process CR3 isolation failed");
+
+    VmmDestroyAddressSpace(cr3A);
+    VmmDestroyAddressSpace(cr3B);
+    PmmFreeFrame(physA);
+    PmmFreeFrame(physB);
+    Assert(PmmGetFreeFrames() = freeBefore, "PMM leak after CR3 isolation test");
+
+    // 2) Concurrent dual Ring 3 tasks simultaneously mapped at 0x40000000 with separate CR3s
+    SchedSetPreempt(true);
+    u1 := SyscallSpawnUserDemo();
+    u2 := SyscallSpawnUserDemo();
+    Assert((u1 > 0) and (u2 > 0) and (u1 <> u2), "Failed to spawn concurrent Ring 3 tasks");
+    Assert(SchedGetTaskCr3(u1) <> SchedGetTaskCr3(u2), "Concurrent Ring 3 tasks must have distinct CR3s");
+
+    guard := 0;
+    while ((SchedGetTaskState(u1) <> TASK_FINISHED) or (SchedGetTaskState(u2) <> TASK_FINISHED)) and (guard < 600) do
+        HaltCpu();
+        guard := guard + 1;
+    end while;
+    Assert((SchedGetTaskState(u1) = TASK_FINISHED) and (SchedGetTaskState(u2) = TASK_FINISHED),
+           "Concurrent Ring 3 tasks did not finish");
+    Assert((SchedGetTaskExitCode(u1) = 42) and (SchedGetTaskExitCode(u2) = 42),
+           "Concurrent Ring 3 tasks expected exit code 42");
+    Assert(SchedReapFinished() = 2, "SchedReapFinished did not reap 2 concurrent Ring 3 tasks");
+    Assert(PmmGetFreeFrames() = freeBefore, "PMM leak after concurrent Ring 3 tasks");
+
+    // 3) DelSafe freestanding userland: fib.elf (exercises SYS_GETPID, SYS_UPTIME, SYS_YIELD, SYS_WRITE, SYS_EXIT)
+    VfsFillTestName(SpanFromArray(nameBuf), "fib.elf");
+    tid := Elf64SpawnFromVfs(SubSpan(SpanFromArray(nameBuf), 0, 7));
+    Assert(tid > 0, "Failed to load fib.elf from VFS");
+    guard := 0;
+    while (SchedGetTaskState(tid) <> TASK_FINISHED) and (guard < 500) do
+        HaltCpu();
+        guard := guard + 1;
+    end while;
+    Assert(SchedGetTaskState(tid) = TASK_FINISHED, "fib.elf did not finish");
+    Assert(SchedGetTaskExitCode(tid) = 55, "fib.elf expected exit code 55");
+    Assert(SyscallGetUptimeCount() >= 1, "SYS_UPTIME was not invoked by fib.elf");
+    Assert(SchedReapFinished() = 1, "SchedReapFinished failed on fib.elf");
+    Assert(PmmGetFreeFrames() = freeBefore, "PMM leak after fib.elf");
+    Assert(HeapGetUsedBytes() = 0, "Heap leak after fib.elf");
+
+    // 4) DelSafe freestanding userland: shell_user.elf (exercises SYS_READ via keyboard ring buffer)
+    Assert(KeyboardPushChar('e'), "Failed to queue e for shell_user.elf");
+    Assert(KeyboardPushChar('x'), "Failed to queue x for shell_user.elf");
+    Assert(KeyboardPushChar('i'), "Failed to queue i for shell_user.elf");
+    Assert(KeyboardPushChar('t'), "Failed to queue t for shell_user.elf");
+    Assert(KeyboardPushChar('\n'), "Failed to queue newline for shell_user.elf");
+
+    VfsFillTestName(SpanFromArray(nameBuf), "shell_user.elf");
+    tid := Elf64SpawnFromVfs(SubSpan(SpanFromArray(nameBuf), 0, 14));
+    Assert(tid > 0, "Failed to load shell_user.elf from VFS");
+    guard := 0;
+    while (SchedGetTaskState(tid) <> TASK_FINISHED) and (guard < 500) do
+        HaltCpu();
+        guard := guard + 1;
+    end while;
+    Assert(SchedGetTaskState(tid) = TASK_FINISHED, "shell_user.elf did not finish");
+    Assert(SchedGetTaskExitCode(tid) = 0, "shell_user.elf expected exit code 0");
+    Assert(SyscallGetReadCount() >= 1, "SYS_READ was not invoked by shell_user.elf");
+    Assert(SchedReapFinished() = 1, "SchedReapFinished failed on shell_user.elf");
+    Assert(PmmGetFreeFrames() = freeBefore, "PMM leak after shell_user.elf");
+    Assert(HeapGetUsedBytes() = 0, "Heap leak after shell_user.elf");
+
+    SchedSetPreempt(false);
+end RunPhase11SelfTests;
+
+procedure RunPhase12SelfTests is
+var
+    fd: Int32;
+    txBuf: array[4] of UInt8 := Default(array[4] of UInt8);
+    rxBuf: array[4] of UInt8 := Default(array[4] of UInt8);
+    nBytes: USize;
+    st: Int32;
+    freeBefore: USize;
+    t0: UInt64;
+    nameBuf: array[24] of UInt8 := Default(array[24] of UInt8);
+    consTid: Int32;
+    prodTid: Int32;
+    guard: Int32;
+begin
+    // 1) Kernel-level pipe FIFO, block-on-empty, and EOF sanity check
+    fd := PipeOpen(0);
+    Assert(fd = PIPE_FD_BASE, "PipeOpen(0) expected fd=3");
+    nBytes := 0;
+    unsafe
+        st := PipeTryRead(fd, AddrOf(@rxBuf[0]), 4, @nBytes);
+    end unsafe;
+    Assert(st = PIPE_STATUS_BLOCK, "Empty open pipe should return PIPE_STATUS_BLOCK");
+
+    txBuf[0] := 83; txBuf[1] := 65; txBuf[2] := 70; txBuf[3] := 49;
+    unsafe
+        st := PipeTryWrite(fd, AddrOf(@txBuf[0]), 4, @nBytes);
+    end unsafe;
+    Assert((st = PIPE_STATUS_OK) and (nBytes = 4), "PipeTryWrite failed in self-test");
+    Assert(PipeClose(fd), "PipeClose failed in self-test");
+
+    unsafe
+        st := PipeTryRead(fd, AddrOf(@rxBuf[0]), 4, @nBytes);
+    end unsafe;
+    Assert((st = PIPE_STATUS_OK) and (nBytes = 4) and (rxBuf[0] = 83) and (rxBuf[3] = 49),
+           "PipeTryRead payload mismatch");
+
+    unsafe
+        st := PipeTryRead(fd, AddrOf(@rxBuf[0]), 4, @nBytes);
+    end unsafe;
+    Assert((st = PIPE_STATUS_EOF) and (nBytes = 0), "Closed empty pipe should return PIPE_STATUS_EOF");
+
+    // Reset pipes before launching Ring 3 producer/consumer
+    PipeInit();
+
+    // 2) Concurrent Ring 3 producer/consumer over shared pipe fd=3 (TASK_BLOCKED + TASK_SLEEPING)
+    freeBefore := PmmGetFreeFrames();
+    t0 := PitGetTicks();
+
+    SchedSetPreempt(true);
+    VfsFillTestName(SpanFromArray(nameBuf), "pipe_cons.elf");
+    consTid := Elf64SpawnFromVfs(SubSpan(SpanFromArray(nameBuf), 0, 13));
+    Assert(consTid > 0, "Failed to load pipe_cons.elf from VFS");
+
+    VfsFillTestName(SpanFromArray(nameBuf), "pipe_prod.elf");
+    prodTid := Elf64SpawnFromVfs(SubSpan(SpanFromArray(nameBuf), 0, 13));
+    Assert(prodTid > 0, "Failed to load pipe_prod.elf from VFS");
+
+    guard := 0;
+    while ((SchedGetTaskState(consTid) <> TASK_FINISHED) or (SchedGetTaskState(prodTid) <> TASK_FINISHED)) and (guard < 800) do
+        HaltCpu();
+        guard := guard + 1;
+    end while;
+
+    Assert((SchedGetTaskState(consTid) = TASK_FINISHED) and (SchedGetTaskState(prodTid) = TASK_FINISHED),
+           "Pipe producer/consumer tasks did not finish");
+    Assert((SchedGetTaskExitCode(consTid) = 14) and (SchedGetTaskExitCode(prodTid) = 14),
+           "Pipe producer/consumer expected exit code 14");
+    Assert((PitGetTicks() - t0) >= 3, "SYS_SLEEP did not wait at least 3 ticks (30 ms)");
+    Assert(SchedGetSleepCount() >= 1, "TASK_SLEEPING was not exercised");
+    Assert(SchedGetBlockCount() >= 1, "TASK_BLOCKED was not exercised");
+    Assert(SyscallGetSleepCount() >= 1, "SYS_SLEEP was not called");
+    Assert(SyscallGetPipeCount() >= 2, "SYS_PIPE was not called by both processes");
+    Assert(SyscallGetReadFdCount() >= 1, "SYS_READ_FD did not complete");
+    Assert(SyscallGetWriteFdCount() >= 1, "SYS_WRITE_FD did not complete");
+    Assert(SchedReapFinished() = 2, "SchedReapFinished did not reap both pipe tasks");
+    Assert(PmmGetFreeFrames() = freeBefore, "PMM leak after pipe producer/consumer test");
+    Assert(HeapGetUsedBytes() = 0, "Heap leak after pipe producer/consumer test");
+
+    SchedSetPreempt(false);
+    PipeInit();
+end RunPhase12SelfTests;
+
+procedure RunPhase13SelfTests is
+var
+    nameBuf: array[24] of UInt8 := Default(array[24] of UInt8);
+    txBuf: array[24] of UInt8 := Default(array[24] of UInt8);
+    rxBuf: array[24] of UInt8 := Default(array[24] of UInt8);
+    persistSpan: Span<UInt8>;
+    tempSpan: Span<UInt8>;
+    readmeSpan: Span<UInt8>;
+    nodeIdx: Int32;
+    nRead: USize;
+    i: Int32;
+    payload: CStr;
+begin
+    Assert(PciVerifyLayout(), "Invalid PciDeviceInfo layout");
+    Assert(PciGetDeviceCount() >= 3, "PCI bus should detect at least 3 devices in QEMU");
+    Assert(PciHasIdeController(), "PCI IDE controller not detected");
+
+    Assert(AtaIsPresent(), "ATA PIO primary master disk not detected");
+    Assert(AtaGetTotalSectors() >= 2048, "ATA disk smaller than 1 MB (2048 sectors)");
+
+    Assert(DiskFsVerifyLayout(), "Invalid DiskFS on-disk layout");
+    Assert(DiskFsIsMounted(), "DiskFS was not mounted");
+
+    VfsFillTestName(SpanFromArray(nameBuf), "persist.txt");
+    persistSpan := SubSpan(SpanFromArray(nameBuf), 0, 11);
+
+    payload := "SAFIRA_DISK_OK";
+    for i := 0 to 13 do
+        txBuf[i] := payload[i] as UInt8;
+    end for;
+
+    // On Boot #2 (already formatted), persist.txt must already exist from the previous boot!
+    if not DiskFsWasFormatted() then
+        nodeIdx := VfsFindBySpan(persistSpan);
+        Assert(nodeIdx >= 0, "persist.txt missing after reboot (DiskFS persistence failed)");
+        unsafe
+            nRead := VfsRead(nodeIdx, 0, PtrFromAddr<UInt8>(AddrOf(@rxBuf[0])), 24);
+        end unsafe;
+        Assert(nRead = 14, "persist.txt size mismatch after reboot");
+        for i := 0 to 13 do
+            Assert(rxBuf[i] = txBuf[i], "persist.txt payload mismatch after reboot");
+        end for;
+    end if;
+
+    // Create/overwrite persist.txt and verify readback
+    unsafe
+        nodeIdx := VfsCreateAndWrite(persistSpan, PtrFromAddr<UInt8>(AddrOf(@txBuf[0])), 14);
+    end unsafe;
+    Assert(nodeIdx >= 0, "Failed to create/write persist.txt on DiskFS");
+    Assert(VfsIsWritable(nodeIdx), "persist.txt should be marked writable");
+
+    for i := 0 to 23 do
+        rxBuf[i] := 0;
+    end for;
+    unsafe
+        nRead := VfsRead(nodeIdx, 0, PtrFromAddr<UInt8>(AddrOf(@rxBuf[0])), 24);
+    end unsafe;
+    Assert(nRead = 14, "persist.txt readback size mismatch");
+    for i := 0 to 13 do
+        Assert(rxBuf[i] = txBuf[i], "persist.txt readback payload mismatch");
+    end for;
+
+    // Create and remove temporary file, and confirm TarFS read-only protection
+    VfsFillTestName(SpanFromArray(nameBuf), "temp.txt");
+    tempSpan := SubSpan(SpanFromArray(nameBuf), 0, 8);
+    unsafe
+        nodeIdx := VfsCreateAndWrite(tempSpan, PtrFromAddr<UInt8>(AddrOf(@txBuf[0])), 3);
+    end unsafe;
+    Assert(nodeIdx >= 0, "Failed to create temp.txt");
+    Assert(VfsFindBySpan(tempSpan) >= 0, "temp.txt not found after create");
+    Assert(VfsRemoveBySpan(tempSpan), "Failed to remove temp.txt");
+    Assert(VfsFindBySpan(tempSpan) < 0, "temp.txt still visible after remove");
+
+    VfsFillTestName(SpanFromArray(nameBuf), "readme.txt");
+    readmeSpan := SubSpan(SpanFromArray(nameBuf), 0, 10);
+    Assert(not VfsRemoveBySpan(readmeSpan), "Read-only TarFS file readme.txt must not be removable");
+end RunPhase13SelfTests;
+
+procedure RunPhase14SelfTests is
+var
+    gwMac: array[6] of UInt8 := Default(array[6] of UInt8);
+    parsedIp: array[4] of UInt8 := Default(array[4] of UInt8);
+    ipBuf: array[16] of UInt8 := Default(array[16] of UInt8);
+    rtt: UInt64;
+begin
+    Assert(E1000VerifyLayout(), "Invalid E1000 descriptor layout");
+    Assert(E1000IsPresent(), "Intel E1000 NIC not detected");
+    Assert(NetVerifyLayouts(), "Invalid Ethernet/ARP/IPv4/ICMP header layout");
+    Assert(NetIsReady(), "Network stack failed to initialize");
+
+    // Validate IPv4 parser
+    VfsFillTestName(SpanFromArray(ipBuf), "10.0.2.2");
+    Assert(NetParseIpv4(SubSpan(SpanFromArray(ipBuf), 0, 8), SpanFromArray(parsedIp)), "Failed to parse 10.0.2.2");
+    Assert((parsedIp[0] = 10) and (parsedIp[1] = 0) and (parsedIp[2] = 2) and (parsedIp[3] = 2), "Parsed IP mismatch");
+
+    VfsFillTestName(SpanFromArray(ipBuf), "999.1.2.3");
+    Assert(not NetParseIpv4(SubSpan(SpanFromArray(ipBuf), 0, 9), SpanFromArray(parsedIp)), "Invalid IPv4 should fail");
+
+    // Live ARP resolution + 2 ICMP Echo pings against QEMU SLIRP gateway (10.0.2.2)
+    Assert(NetResolveArp(10, 0, 2, 2, SpanFromArray(gwMac)), "ARP resolution failed for 10.0.2.2");
+    rtt := 0;
+    unsafe
+        Assert(NetPing(10, 0, 2, 2, 1, @rtt), "ICMP ping #1 failed to 10.0.2.2");
+        Assert(NetPing(10, 0, 2, 2, 2, @rtt), "ICMP ping #2 failed to 10.0.2.2");
+    end unsafe;
+    Assert((E1000GetTxCount() >= 3) and (E1000GetRxCount() >= 3), "Expected >= 3 TX/RX packets");
+end RunPhase14SelfTests;
+
+procedure RunPhase15SelfTests is
+var
+    onlineCpus: UInt32;
+    origPixel: UInt32;
+begin
+    // ACPI discovery checks
+    Assert(AcpiVerifyLayout(), "Invalid ACPI packed record layout");
+    Assert(AcpiIsPresent(), "ACPI MADT not detected");
+    Assert(AcpiGetLapicAddr() <> 0, "ACPI LAPIC address is zero");
+    Assert(AcpiGetIoApicAddr() <> 0, "ACPI IOAPIC address is zero");
+    Assert(AcpiGetCpuCount() >= 2, "Expected >= 2 CPUs in ACPI MADT (run QEMU with -smp 2)");
+
+    // Local APIC / IOAPIC / SMP multi-core SpinLock checks
+    Assert(ApicIsEnabled(), "Local APIC was not enabled");
+    Assert(ApicGetIoApicMaxRedir() >= 23, "Unexpected IOAPIC max redirection count");
+    onlineCpus := ApicGetOnlineCpuCount();
+    Assert(onlineCpus >= 2, "Secondary AP core did not come online under SMP");
+    Assert(ApicGetSmpCounter() = ((onlineCpus as UInt64) * 1000), "SMP SpinLock counter mismatch");
+
+    // Bochs VBE linear framebuffer checks
+    Assert(FbIsActive(), "Linear framebuffer (BGA) is not active");
+    Assert((FbGetWidth() = 640) and (FbGetHeight() = 480) and (FbGetBpp() = 32), "Unexpected framebuffer mode");
+    Assert(FbGetBaseAddr() <> 0, "Framebuffer physical base is zero");
+    Assert(FbGetFontSize() = 1520, "Unexpected 8x16 font size (expected 95 * 16 = 1520 bytes)");
+
+    origPixel := FbGetPixel(639, 479);
+    FbPutPixel(639, 479, $0038BDF8);
+    Assert(FbGetPixel(639, 479) = $0038BDF8, "Framebuffer pixel R/W test failed");
+    FbPutPixel(639, 479, origPixel);
+end RunPhase15SelfTests;
+
 export extern c procedure kmain(mbMagic: UInt32; mbInfoAddr: USize) is
 var
     vgaAddr: USize;
@@ -439,10 +795,17 @@ begin
     RunVfsSelfTests(vfsMounted);
     SerialWriteLn("[INFO] VFS + InitRD (TarFS USTAR via Multiboot) mounted and verified.");
 
+    PciInit();
+    AtaInit();
+    DiskFsMount();
+    RunPhase13SelfTests();
+    SerialWriteLn("[INFO] PCI bus, ATA PIO disk, and persistent writable DiskFS (write/rm) verified.");
+
     PicRemap($20, $28);
     PitInit(100);
     KeyboardInit();
     SchedInit();
+    PipeInit();
     SyscallInit();
     IdtInit();
     PicClearMask(0);
@@ -504,22 +867,43 @@ begin
     ShellRunSelfTests();
     SerialWriteLn("[INFO] IRQ-safe keyboard queue (ring buffer + SpinLock) and Shell (Span<UInt8>) verified.");
 
+    RunPhase11SelfTests();
+    SerialWriteLn("[INFO] Per-process CR3, DelSafe userland (fib/shell_user), and SYS_UPTIME/SYS_READ verified.");
+
+    RunPhase12SelfTests();
+    SerialWriteLn("[INFO] Sleep/blocking scheduler (TASK_SLEEPING/TASK_BLOCKED) and IPC pipes verified.");
+
+    E1000Init();
+    NetInit();
+    RunPhase14SelfTests();
+    SerialWriteLn("[INFO] E1000 NIC, Ethernet/ARP/IPv4/ICMP stack, and SLIRP ping (10.0.2.2) verified.");
+
+    AcpiInit();
+    ApicInit();
+    FbInit();
+    RunPhase15SelfTests();
+    SerialWriteLn("[INFO] ACPI (RSDP/RSDT/MADT) parsed: Local APIC, IOAPIC, and SMP CPUs discovered.");
+    SerialWriteLn("[INFO] Local APIC + SMP multi-core boot (INIT-SIPI-SIPI) and SpinLock sync verified.");
+    SerialWriteLn("[INFO] Linear framebuffer (BGA 640x480x32) and 8x16 bitmap font console active.");
+
     ConsoleSetColor(COLOR_LIGHT_CYAN, COLOR_BLUE);
     ConsoleWriteLn(" ==============================================================================");
-    ConsoleWriteLn("          KERNEL SAFIRA v1.0 (x86_64 Bare-Metal DelSafe -> FPC / C99)        ");
+    ConsoleWriteLn("          KERNEL SAFIRA v1.5 (x86_64 Bare-Metal DelSafe -> FPC / C99)        ");
     ConsoleWriteLn(" ==============================================================================");
     ConsoleWriteLn("");
 
     ConsoleSetColor(COLOR_WHITE, COLOR_BLUE);
     ConsoleWriteLn(" [OK] Multiboot 1 verified and dynamic 4 KB paging (VMM CR3 + #PF) active.");
-    ConsoleWriteLn(" [OK] 4 KB PMM Bitmap (@align(4096)), Kernel Heap, and VFS + InitRD (TarFS) active.");
-    ConsoleWriteLn(" [OK] Round-Robin Scheduler, 64-bit TSS, Ring 3 (ELF64), and int 0x80 active.");
-    ConsoleWriteLn(" [OK] IRQ-safe PS/2 keyboard and interactive Shell (ls/cat/user/exec) active.");
+    ConsoleWriteLn(" [OK] 4 KB PMM Bitmap, Kernel Heap, VFS + TarFS, and DiskFS (ATA PIO) active.");
+    ConsoleWriteLn(" [OK] Per-process CR3, Sleep/Block Scheduler, IPC Pipes, and int 0x80 active.");
+    ConsoleWriteLn(" [OK] E1000 NIC (ARP/IPv4/ICMP), ACPI/APIC SMP, and Linear Framebuffer active.");
     ConsoleWriteStr(" [OK] DelSafe profile: ");
     ConsoleWriteStr(KernelProfileName());
-    ConsoleWriteStr(" | Coop/Preempt switches: ");
+    ConsoleWriteStr(" | SMP CPUs: ");
+    ConsoleWriteDec(ApicGetOnlineCpuCount() as UInt64);
+    ConsoleWriteStr(" | Switches: ");
     ConsoleWriteDec(SchedGetCoopSwitches());
-    ConsoleWriteStr(" / ");
+    ConsoleWriteStr("/");
     ConsoleWriteDec(SchedGetPreemptSwitches());
     ConsoleWriteLn("");
     ConsoleWriteLn("");
@@ -531,23 +915,23 @@ begin
     ConsoleWriteLn(" Core Kernel Addresses:");
 
     ConsoleSetColor(COLOR_LIGHT_GREEN, COLOR_BLUE);
-    ConsoleWriteStr("   * VGA Buffer / kmain  : ");
-    ConsoleWriteHex(vgaAddr as UInt64);
+    ConsoleWriteStr("   * LFB / kmain         : ");
+    ConsoleWriteHex(FbGetBaseAddr() as UInt64);
     ConsoleWriteStr(" / ");
     ConsoleWriteHex(kmainAddr as UInt64);
     ConsoleWriteLn("");
 
-    ConsoleWriteStr("   * Kernel End / Heap   : ");
-    ConsoleWriteHex(PmmGetKernelEnd() as UInt64);
+    ConsoleWriteStr("   * LAPIC / IOAPIC      : ");
+    ConsoleWriteHex(ApicGetLapicAddr() as UInt64);
     ConsoleWriteStr(" / ");
-    ConsoleWriteHex(HeapGetBaseAddr() as UInt64);
+    ConsoleWriteHex(ApicGetIoApicAddr() as UInt64);
     ConsoleWriteLn("");
     ConsoleWriteLn("");
 
     ConsoleSetColor(COLOR_WHITE, COLOR_BLUE);
     ConsoleWriteLn(" Kernel Safira running in Ring 0 with Interactive Shell (type 'help').");
 
-    SerialWriteLn("[INFO] Phase 10 initialization complete. Interactive shell running in dedicated task.");
+    SerialWriteLn("[INFO] Phase 15 initialization complete. Interactive shell running in dedicated task.");
 
     SchedSetPreempt(true);
     shellTid := TaskSpawn(ShellTaskMain, 0);

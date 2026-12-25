@@ -1,0 +1,217 @@
+module pci;
+
+interface
+
+import ports;
+
+const
+    PCI_CONFIG_ADDR = $0CF8;
+    PCI_CONFIG_DATA = $0CFC;
+    PCI_MAX_DEVICES = 32;
+
+type
+    PciDeviceInfo = packed record
+        bus: UInt8;
+        slot: UInt8;
+        func: UInt8;
+        headerType: UInt8;
+        vendorId: UInt16;
+        deviceId: UInt16;
+        classCode: UInt8;
+        subClass: UInt8;
+        progIf: UInt8;
+        irqLine: UInt8;
+        bar0: UInt32;
+        bar1: UInt32;
+    end record;
+
+function PciVerifyLayout return Bool;
+function PciConfigRead32(bus: UInt8; slot: UInt8; func: UInt8; offset: UInt8) return UInt32;
+function PciConfigRead16(bus: UInt8; slot: UInt8; func: UInt8; offset: UInt8) return UInt16;
+function PciConfigRead8(bus: UInt8; slot: UInt8; func: UInt8; offset: UInt8) return UInt8;
+procedure PciConfigWrite32(bus: UInt8; slot: UInt8; func: UInt8; offset: UInt8; val: UInt32);
+procedure PciInit;
+function PciGetDeviceCount return Int32;
+function PciGetDevice(idx: Int32; outDev: ^PciDeviceInfo) return Bool;
+function PciFindByClass(classCode: UInt8; subClass: UInt8) return Int32;
+function PciFindByVendorDevice(vendorId: UInt16; deviceId: UInt16) return Int32;
+function PciEnableBusMaster(idx: Int32) return Bool;
+function PciHasIdeController return Bool;
+
+implementation
+
+var
+    PciDevices: array[32] of PciDeviceInfo;
+    PciDeviceCount: Int32;
+
+function PciVerifyLayout return Bool is
+begin
+    return (SizeOf(PciDeviceInfo) = 20) and
+           (OffsetOf(PciDeviceInfo, vendorId) = 4) and
+           (OffsetOf(PciDeviceInfo, bar0) = 12);
+end PciVerifyLayout;
+
+function PciConfigRead32(bus: UInt8; slot: UInt8; func: UInt8; offset: UInt8) return UInt32 is
+var
+    addr: UInt32;
+begin
+    addr := ($80000000 as UInt32) or
+            ((bus as UInt32) shl 16) or
+            (((slot and $1F) as UInt32) shl 11) or
+            (((func and $07) as UInt32) shl 8) or
+            ((offset and $FC) as UInt32);
+    OutPortL(PCI_CONFIG_ADDR, addr);
+    return InPortL(PCI_CONFIG_DATA);
+end PciConfigRead32;
+
+function PciConfigRead16(bus: UInt8; slot: UInt8; func: UInt8; offset: UInt8) return UInt16 is
+var
+    val: UInt32;
+    shift: UInt32;
+begin
+    val := PciConfigRead32(bus, slot, func, offset);
+    shift := ((offset and 2) as UInt32) shl 3;
+    return ((val shr shift) and $FFFF) as UInt16;
+end PciConfigRead16;
+
+function PciConfigRead8(bus: UInt8; slot: UInt8; func: UInt8; offset: UInt8) return UInt8 is
+var
+    val: UInt32;
+    shift: UInt32;
+begin
+    val := PciConfigRead32(bus, slot, func, offset);
+    shift := ((offset and 3) as UInt32) shl 3;
+    return ((val shr shift) and $FF) as UInt8;
+end PciConfigRead8;
+
+procedure PciConfigWrite32(bus: UInt8; slot: UInt8; func: UInt8; offset: UInt8; val: UInt32) is
+var
+    addr: UInt32;
+begin
+    addr := ($80000000 as UInt32) or
+            ((bus as UInt32) shl 16) or
+            (((slot and $1F) as UInt32) shl 11) or
+            (((func and $07) as UInt32) shl 8) or
+            ((offset and $FC) as UInt32);
+    OutPortL(PCI_CONFIG_ADDR, addr);
+    OutPortL(PCI_CONFIG_DATA, val);
+end PciConfigWrite32;
+
+procedure PciRecordFunction(bus: UInt8; slot: UInt8; func: UInt8) is
+var
+    vendor: UInt16;
+    idx: Int32;
+    classReg: UInt32;
+begin
+    if PciDeviceCount >= PCI_MAX_DEVICES then
+        return;
+    end if;
+
+    vendor := PciConfigRead16(bus, slot, func, $00);
+    if vendor = $FFFF then
+        return;
+    end if;
+
+    idx := PciDeviceCount;
+    PciDeviceCount := PciDeviceCount + 1;
+
+    classReg := PciConfigRead32(bus, slot, func, $08);
+    PciDevices[idx].bus := bus;
+    PciDevices[idx].slot := slot;
+    PciDevices[idx].func := func;
+    PciDevices[idx].headerType := PciConfigRead8(bus, slot, func, $0E);
+    PciDevices[idx].vendorId := vendor;
+    PciDevices[idx].deviceId := PciConfigRead16(bus, slot, func, $02);
+    PciDevices[idx].classCode := ((classReg shr 24) and $FF) as UInt8;
+    PciDevices[idx].subClass := ((classReg shr 16) and $FF) as UInt8;
+    PciDevices[idx].progIf := ((classReg shr 8) and $FF) as UInt8;
+    PciDevices[idx].irqLine := PciConfigRead8(bus, slot, func, $3C);
+    PciDevices[idx].bar0 := PciConfigRead32(bus, slot, func, $10);
+    PciDevices[idx].bar1 := PciConfigRead32(bus, slot, func, $14);
+end PciRecordFunction;
+
+procedure PciInit is
+var
+    slot: UInt8;
+    func: UInt8;
+    vendor: UInt16;
+    hdrType: UInt8;
+begin
+    PciDeviceCount := 0;
+
+    for slot := 0 to 31 do
+        vendor := PciConfigRead16(0, slot, 0, $00);
+        if vendor <> $FFFF then
+            PciRecordFunction(0, slot, 0);
+            hdrType := PciConfigRead8(0, slot, 0, $0E);
+            // Multi-function devices (e.g., PIIX3 IDE at 00:01.1) have bit 7 set
+            if (hdrType and $80) <> 0 then
+                for func := 1 to 7 do
+                    PciRecordFunction(0, slot, func);
+                end for;
+            end if;
+        end if;
+    end for;
+end PciInit;
+
+function PciGetDeviceCount return Int32 is
+begin
+    return PciDeviceCount;
+end PciGetDeviceCount;
+
+function PciGetDevice(idx: Int32; outDev: ^PciDeviceInfo) return Bool is
+begin
+    if (idx < 0) or (idx >= PciDeviceCount) or (outDev = nil) then
+        return false;
+    end if;
+    unsafe
+        outDev^ := PciDevices[idx];
+    end unsafe;
+    return true;
+end PciGetDevice;
+
+function PciFindByClass(classCode: UInt8; subClass: UInt8) return Int32 is
+var
+    i: Int32;
+begin
+    for i := 0 to PciDeviceCount - 1 do
+        if (PciDevices[i].classCode = classCode) and (PciDevices[i].subClass = subClass) then
+            return i;
+        end if;
+    end for;
+    return -1;
+end PciFindByClass;
+
+function PciFindByVendorDevice(vendorId: UInt16; deviceId: UInt16) return Int32 is
+var
+    i: Int32;
+begin
+    for i := 0 to PciDeviceCount - 1 do
+        if (PciDevices[i].vendorId = vendorId) and (PciDevices[i].deviceId = deviceId) then
+            return i;
+        end if;
+    end for;
+    return -1;
+end PciFindByVendorDevice;
+
+function PciEnableBusMaster(idx: Int32) return Bool is
+var
+    cmdReg: UInt32;
+begin
+    if (idx < 0) or (idx >= PciDeviceCount) then
+        return false;
+    end if;
+    cmdReg := PciConfigRead32(PciDevices[idx].bus, PciDevices[idx].slot, PciDevices[idx].func, $04);
+    // Set Memory Space Enable (bit 1) and Bus Master Enable (bit 2)
+    cmdReg := cmdReg or $06;
+    PciConfigWrite32(PciDevices[idx].bus, PciDevices[idx].slot, PciDevices[idx].func, $04, cmdReg);
+    return true;
+end PciEnableBusMaster;
+
+function PciHasIdeController return Bool is
+begin
+    // PCI Mass Storage (0x01), IDE Controller (0x01)
+    return PciFindByClass($01, $01) >= 0;
+end PciHasIdeController;
+
+end pci.

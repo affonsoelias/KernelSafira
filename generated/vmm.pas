@@ -40,6 +40,13 @@ type
 function PteBits(const A_present: Boolean; const A_writable: Boolean; const A_user: Boolean; const A_flags: UInt64; const A_pfn: UInt64; const A_avail: UInt64; const A_nx: Boolean): TPteBits;
 
 procedure VmmInit();
+function VmmCreateAddressSpace(): PtrUInt;
+procedure VmmDestroyAddressSpace(const pml4Phys: PtrUInt);
+procedure VmmSwitchAddressSpace(const pml4Phys: PtrUInt);
+function VmmMapPageIn(const pml4Phys: PtrUInt; const virtAddr: PtrUInt; const physAddr: PtrUInt; const flags: UInt64): Boolean;
+function VmmUnmapPageIn(const pml4Phys: PtrUInt; const virtAddr: PtrUInt): Boolean;
+function VmmVirtToPhysIn(const pml4Phys: PtrUInt; const virtAddr: PtrUInt): PtrUInt;
+function VmmIsUserRangeIn(const pml4Phys: PtrUInt; const virtAddr: PtrUInt; const length: PtrUInt): Boolean;
 function VmmMapPage(const virtAddr: PtrUInt; const physAddr: PtrUInt; const flags: UInt64): Boolean;
 function VmmUnmapPage(const virtAddr: PtrUInt): Boolean;
 function VmmVirtToPhys(const virtAddr: PtrUInt): PtrUInt;
@@ -54,6 +61,7 @@ implementation
 
 var
   KernelPml4Phys: PtrUInt;
+  KernelPdpt0Phys: PtrUInt;
   VmmMappedPages: PtrUInt;
   VmmLock: TSpinLock;
   VmmInitialized: Boolean;
@@ -90,6 +98,7 @@ procedure VmmInit();
 var
   pdptPhys: PtrUInt;
   pdPhys: PtrUInt;
+  mmioPdPhys: PtrUInt;
   ptPhys: PtrUInt;
   pdIdx: PtrUInt;
   ptIdx: PtrUInt;
@@ -102,15 +111,18 @@ begin
   VmmMappedPages := 0;
   VmmInitialized := false;
   KernelPml4Phys := PmmAllocFrame();
-  if not ((KernelPml4Phys <> 0)) then DelSafePanic(PChar('Failed to allocate PML4 in VmmInit'#0), PChar('vmm'#0), 149);
+  if not ((KernelPml4Phys <> 0)) then DelSafePanic(PChar('Failed to allocate PML4 in VmmInit'#0), PChar('vmm'#0), 158);
   pdptPhys := VmmGetOrCreateSubTable(KernelPml4Phys, 0, false);
-  if not ((pdptPhys <> 0)) then DelSafePanic(PChar('Failed to allocate PDPT in VmmInit'#0), PChar('vmm'#0), 152);
+  if not ((pdptPhys <> 0)) then DelSafePanic(PChar('Failed to allocate PDPT in VmmInit'#0), PChar('vmm'#0), 161);
+  KernelPdpt0Phys := pdptPhys;
   pdPhys := VmmGetOrCreateSubTable(pdptPhys, 0, false);
-  if not ((pdPhys <> 0)) then DelSafePanic(PChar('Failed to allocate PD in VmmInit'#0), PChar('vmm'#0), 155);
+  if not ((pdPhys <> 0)) then DelSafePanic(PChar('Failed to allocate PD in VmmInit'#0), PChar('vmm'#0), 165);
+  mmioPdPhys := VmmGetOrCreateSubTable(pdptPhys, 3, false);
+  if not ((mmioPdPhys <> 0)) then DelSafePanic(PChar('Failed to allocate MMIO PD in VmmInit'#0), PChar('vmm'#0), 169);
   for pdIdx := 0 to 63 do
   begin
     ptPhys := VmmGetOrCreateSubTable(pdPhys, pdIdx, false);
-    if not ((ptPhys <> 0)) then DelSafePanic(PChar('Failed to allocate PT in VmmInit'#0), PChar('vmm'#0), 160);
+    if not ((ptPhys <> 0)) then DelSafePanic(PChar('Failed to allocate PT in VmmInit'#0), PChar('vmm'#0), 174);
     if (pdIdx = 0) then
     begin
       startPt := 1;
@@ -140,7 +152,114 @@ begin
   VmmLoadCr3(KernelPml4Phys);
 end;
 
-function VmmMapPage(const virtAddr: PtrUInt; const physAddr: PtrUInt; const flags: UInt64): Boolean;
+function VmmCreateAddressSpace(): PtrUInt;
+var
+  newPml4: PtrUInt;
+  newPdpt0: PtrUInt;
+  pml4Entry: TPteEntry;
+  kPdpt0Entry: TPteEntry;
+  irqFlags: PtrUInt;
+begin
+  pml4Entry := Default(TPteEntry);
+  kPdpt0Entry := Default(TPteEntry);
+  if (((not VmmInitialized) or (KernelPml4Phys = 0)) or (KernelPdpt0Phys = 0)) then
+  begin
+    Exit(0);
+  end;
+  newPml4 := PmmAllocFrame();
+  if (newPml4 = 0) then
+  begin
+    Exit(0);
+  end;
+  newPdpt0 := PmmAllocFrame();
+  if (newPdpt0 = 0) then
+  begin
+    PmmFreeFrame(newPml4);
+    Exit(0);
+  end;
+  irqFlags := SpinLockAcquireIrqSave(VmmLockPtr());
+  // unsafe block
+  begin
+    pml4Entry.raw := 0;
+    pml4Entry.bits.present := true;
+    pml4Entry.bits.writable := true;
+    pml4Entry.bits.user := true;
+    pml4Entry.bits.pfn := (UInt64(newPdpt0) shr 12);
+    VmmWriteTableEntry(newPml4, 0, pml4Entry.raw);
+  end;
+  kPdpt0Entry := VmmReadTableEntry(KernelPdpt0Phys, 0);
+  // unsafe block
+  begin
+    VmmWriteTableEntry(newPdpt0, 0, kPdpt0Entry.raw);
+  end;
+  kPdpt0Entry := VmmReadTableEntry(KernelPdpt0Phys, 3);
+  // unsafe block
+  begin
+    VmmWriteTableEntry(newPdpt0, 3, kPdpt0Entry.raw);
+  end;
+  SpinLockReleaseIrqRestore(VmmLockPtr(), irqFlags);
+  Exit(newPml4);
+end;
+
+procedure VmmDestroyAddressSpace(const pml4Phys: PtrUInt);
+var
+  pdpt0: PtrUInt;
+  pdptIdx: PtrUInt;
+  pdIdx: PtrUInt;
+  pdPhys: PtrUInt;
+  ptPhys: PtrUInt;
+  irqFlags: PtrUInt;
+begin
+  if (((not VmmInitialized) or (pml4Phys = 0)) or (pml4Phys = KernelPml4Phys)) then
+  begin
+    Exit;
+  end;
+  if (VmmReadCr3() = pml4Phys) then
+  begin
+    VmmLoadCr3(KernelPml4Phys);
+  end;
+  irqFlags := SpinLockAcquireIrqSave(VmmLockPtr());
+  pdpt0 := VmmLookupSubTable(pml4Phys, 0);
+  if (pdpt0 <> 0) then
+  begin
+    pdptIdx := 1;
+    while (pdptIdx < 512) do
+    begin
+      if (pdptIdx <> 3) then
+      begin
+        pdPhys := VmmLookupSubTable(pdpt0, pdptIdx);
+        if (pdPhys <> 0) then
+        begin
+          pdIdx := 0;
+          while (pdIdx < 512) do
+          begin
+            ptPhys := VmmLookupSubTable(pdPhys, pdIdx);
+            if (ptPhys <> 0) then
+            begin
+              PmmFreeFrame(ptPhys);
+            end;
+            pdIdx := (pdIdx + 1);
+          end;
+          PmmFreeFrame(pdPhys);
+        end;
+      end;
+      pdptIdx := (pdptIdx + 1);
+    end;
+    PmmFreeFrame(pdpt0);
+  end;
+  PmmFreeFrame(pml4Phys);
+  SpinLockReleaseIrqRestore(VmmLockPtr(), irqFlags);
+end;
+
+procedure VmmSwitchAddressSpace(const pml4Phys: PtrUInt);
+begin
+  if ((pml4Phys <> 0) and (VmmReadCr3() <> pml4Phys)) then
+  begin
+    VmmLoadCr3(pml4Phys);
+  end;
+end;
+
+function VmmMapPageIn(const pml4Phys: PtrUInt; const virtAddr: PtrUInt; const physAddr: PtrUInt; const flags: UInt64): Boolean;
 var
   vAligned: PtrUInt;
   pAligned: PtrUInt;
@@ -158,7 +277,7 @@ var
 begin
   oldPte := Default(TPteEntry);
   newPte := Default(TPteEntry);
-  if ((not VmmInitialized) or (KernelPml4Phys = 0)) then
+  if ((not VmmInitialized) or (pml4Phys = 0)) then
   begin
     Exit(false);
   end;
@@ -170,7 +289,7 @@ begin
   pdIdx := ((vAligned shr 21) and $1FF);
   ptIdx := ((vAligned shr 12) and $1FF);
   irqFlags := SpinLockAcquireIrqSave(VmmLockPtr());
-  pdptPhys := VmmGetOrCreateSubTable(KernelPml4Phys, pml4Idx, allowUser);
+  pdptPhys := VmmGetOrCreateSubTable(pml4Phys, pml4Idx, allowUser);
   if (pdptPhys = 0) then
   begin
     SpinLockReleaseIrqRestore(VmmLockPtr(), irqFlags);
@@ -191,7 +310,7 @@ begin
   oldPte := VmmReadTableEntry(ptPhys, ptIdx);
   // unsafe block
   begin
-    if (not oldPte.bits.present) then
+    if ((pml4Phys = KernelPml4Phys) and (not oldPte.bits.present)) then
     begin
       VmmMappedPages := (VmmMappedPages + 1);
     end;
@@ -202,12 +321,15 @@ begin
     newPte.bits.pfn := (UInt64(pAligned) shr 12);
     VmmWriteTableEntry(ptPhys, ptIdx, newPte.raw);
   end;
-  VmmInvlpg(vAligned);
+  if (pml4Phys = VmmReadCr3()) then
+  begin
+    VmmInvlpg(vAligned);
+  end;
   SpinLockReleaseIrqRestore(VmmLockPtr(), irqFlags);
   Exit(true);
 end;
 
-function VmmUnmapPage(const virtAddr: PtrUInt): Boolean;
+function VmmUnmapPageIn(const pml4Phys: PtrUInt; const virtAddr: PtrUInt): Boolean;
 var
   vAligned: PtrUInt;
   pml4Idx: PtrUInt;
@@ -221,7 +343,7 @@ var
   irqFlags: PtrUInt;
 begin
   oldPte := Default(TPteEntry);
-  if ((not VmmInitialized) or (KernelPml4Phys = 0)) then
+  if ((not VmmInitialized) or (pml4Phys = 0)) then
   begin
     Exit(false);
   end;
@@ -231,7 +353,7 @@ begin
   pdIdx := ((vAligned shr 21) and $1FF);
   ptIdx := ((vAligned shr 12) and $1FF);
   irqFlags := SpinLockAcquireIrqSave(VmmLockPtr());
-  pdptPhys := VmmLookupSubTable(KernelPml4Phys, pml4Idx);
+  pdptPhys := VmmLookupSubTable(pml4Phys, pml4Idx);
   if (pdptPhys = 0) then
   begin
     SpinLockReleaseIrqRestore(VmmLockPtr(), irqFlags);
@@ -259,16 +381,19 @@ begin
     end;
   end;
   VmmWriteTableEntry(ptPhys, ptIdx, 0);
-  if (VmmMappedPages > 0) then
+  if ((pml4Phys = KernelPml4Phys) and (VmmMappedPages > 0)) then
   begin
     VmmMappedPages := (VmmMappedPages - 1);
   end;
-  VmmInvlpg(vAligned);
+  if (pml4Phys = VmmReadCr3()) then
+  begin
+    VmmInvlpg(vAligned);
+  end;
   SpinLockReleaseIrqRestore(VmmLockPtr(), irqFlags);
   Exit(true);
 end;
 
-function VmmVirtToPhys(const virtAddr: PtrUInt): PtrUInt;
+function VmmVirtToPhysIn(const pml4Phys: PtrUInt; const virtAddr: PtrUInt): PtrUInt;
 var
   vAligned: PtrUInt;
   pml4Idx: PtrUInt;
@@ -283,7 +408,7 @@ var
   irqFlags: PtrUInt;
 begin
   pte := Default(TPteEntry);
-  if ((not VmmInitialized) or (KernelPml4Phys = 0)) then
+  if ((not VmmInitialized) or (pml4Phys = 0)) then
   begin
     Exit(0);
   end;
@@ -293,7 +418,7 @@ begin
   pdIdx := ((vAligned shr 21) and $1FF);
   ptIdx := ((vAligned shr 12) and $1FF);
   irqFlags := SpinLockAcquireIrqSave(VmmLockPtr());
-  pdptPhys := VmmLookupSubTable(KernelPml4Phys, pml4Idx);
+  pdptPhys := VmmLookupSubTable(pml4Phys, pml4Idx);
   if (pdptPhys = 0) then
   begin
     SpinLockReleaseIrqRestore(VmmLockPtr(), irqFlags);
@@ -324,7 +449,7 @@ begin
   Exit((physBase or (virtAddr and 4095)));
 end;
 
-function VmmIsUserRange(const virtAddr: PtrUInt; const length: PtrUInt): Boolean;
+function VmmIsUserRangeIn(const pml4Phys: PtrUInt; const virtAddr: PtrUInt; const length: PtrUInt): Boolean;
 var
   endAddr: PtrUInt;
   curPage: PtrUInt;
@@ -347,7 +472,7 @@ begin
   e1 := Default(TPteEntry);
   e2 := Default(TPteEntry);
   e3 := Default(TPteEntry);
-  if ((((not VmmInitialized) or (KernelPml4Phys = 0)) or (virtAddr = 0)) or (length = 0)) then
+  if ((((not VmmInitialized) or (pml4Phys = 0)) or (virtAddr = 0)) or (length = 0)) then
   begin
     Exit(false);
   end;
@@ -366,7 +491,7 @@ begin
     pdptIdx := ((curPage shr 30) and $1FF);
     pdIdx := ((curPage shr 21) and $1FF);
     ptIdx := ((curPage shr 12) and $1FF);
-    e0 := VmmReadTableEntry(KernelPml4Phys, pml4Idx);
+    e0 := VmmReadTableEntry(pml4Phys, pml4Idx);
     // unsafe block
     begin
       if ((not e0.bits.present) or (not e0.bits.user)) then
@@ -413,6 +538,26 @@ begin
   end;
   SpinLockReleaseIrqRestore(VmmLockPtr(), irqFlags);
   Exit(ok);
+end;
+
+function VmmMapPage(const virtAddr: PtrUInt; const physAddr: PtrUInt; const flags: UInt64): Boolean;
+begin
+  Exit(VmmMapPageIn(KernelPml4Phys, virtAddr, physAddr, flags));
+end;
+
+function VmmUnmapPage(const virtAddr: PtrUInt): Boolean;
+begin
+  Exit(VmmUnmapPageIn(KernelPml4Phys, virtAddr));
+end;
+
+function VmmVirtToPhys(const virtAddr: PtrUInt): PtrUInt;
+begin
+  Exit(VmmVirtToPhysIn(KernelPml4Phys, virtAddr));
+end;
+
+function VmmIsUserRange(const virtAddr: PtrUInt; const length: PtrUInt): Boolean;
+begin
+  Exit(VmmIsUserRangeIn(VmmReadCr3(), virtAddr, length));
 end;
 
 function VmmReadFaultAddr(): PtrUInt;

@@ -4,14 +4,24 @@ interface
 
 import serial;
 import console;
+import pit;
+import keyboard;
 import vmm;
 import sched;
+import pipe;
 
 const
-    SYS_WRITE  = 1;
-    SYS_YIELD  = 2;
-    SYS_EXIT   = 3;
-    SYS_GETPID = 4;
+    SYS_WRITE    = 1;
+    SYS_YIELD    = 2;
+    SYS_EXIT     = 3;
+    SYS_GETPID   = 4;
+    SYS_UPTIME   = 5;
+    SYS_READ     = 6;
+    SYS_SLEEP    = 7;
+    SYS_PIPE     = 8;
+    SYS_READ_FD  = 9;
+    SYS_WRITE_FD = 10;
+    SYS_CLOSE_FD = 11;
 
 procedure SyscallInit;
 function SyscallDispatch(frameAddr: USize) return USize;
@@ -20,6 +30,12 @@ function SyscallGetTotalCount return UInt64;
 function SyscallGetWriteCount return UInt64;
 function SyscallGetYieldCount return UInt64;
 function SyscallGetExitCount return UInt64;
+function SyscallGetUptimeCount return UInt64;
+function SyscallGetReadCount return UInt64;
+function SyscallGetSleepCount return UInt64;
+function SyscallGetPipeCount return UInt64;
+function SyscallGetReadFdCount return UInt64;
+function SyscallGetWriteFdCount return UInt64;
 function SyscallGetLastExitCode return Int32;
 
 implementation
@@ -32,6 +48,12 @@ var
     SyscallWriteCount: UInt64;
     SyscallYieldCount: UInt64;
     SyscallExitCount: UInt64;
+    SyscallUptimeCount: UInt64;
+    SyscallReadCount: UInt64;
+    SyscallSleepCount: UInt64;
+    SyscallPipeCount: UInt64;
+    SyscallReadFdCount: UInt64;
+    SyscallWriteFdCount: UInt64;
     LastUserExitCode: Int32;
 
 procedure SyscallInit is
@@ -40,6 +62,12 @@ begin
     SyscallWriteCount := 0;
     SyscallYieldCount := 0;
     SyscallExitCount := 0;
+    SyscallUptimeCount := 0;
+    SyscallReadCount := 0;
+    SyscallSleepCount := 0;
+    SyscallPipeCount := 0;
+    SyscallReadFdCount := 0;
+    SyscallWriteFdCount := 0;
     LastUserExitCode := 0;
 end SyscallInit;
 
@@ -76,13 +104,53 @@ begin
     return len as UInt64;
 end SyscallHandleWrite;
 
+function SyscallHandleRead(bufAddr: USize; maxLen: USize) return UInt64 is
+var
+    count: USize;
+    ch: Char;
+    hasCh: Bool;
+    p: ^UInt8;
+begin
+    if (maxLen = 0) or (maxLen > 256) then
+        return $FFFFFFFFFFFFFFFF;
+    end if;
+    if not VmmIsUserRange(bufAddr, maxLen) then
+        return $FFFFFFFFFFFFFFFF;
+    end if;
+
+    count := 0;
+    ch := '\0';
+    while count < maxLen do
+        hasCh := KeyboardTryReadChar(@ch);
+        if not hasCh then
+            hasCh := SerialTryReadChar(@ch);
+        end if;
+        if not hasCh then
+            break;
+        end if;
+        unsafe
+            p := PtrFromAddr<UInt8>(bufAddr + count);
+            p^ := ch as UInt8;
+        end unsafe;
+        count := count + 1;
+    end while;
+
+    SyscallReadCount := SyscallReadCount + 1;
+    return count as UInt64;
+end SyscallHandleRead;
+
 function SyscallDispatch(frameAddr: USize) return USize is
 var
     frame: ^TaskContextFrame;
     sysNum: UInt64;
     arg0: UInt64;
     arg1: UInt64;
+    arg2: UInt64;
     retVal: UInt64;
+    ticks: UInt64;
+    fd: Int32;
+    pStatus: Int32;
+    nBytes: USize;
 begin
     if frameAddr = 0 then
         return 0;
@@ -95,6 +163,7 @@ begin
         sysNum := frame^.rax;
         arg0 := frame^.rdi;
         arg1 := frame^.rsi;
+        arg2 := frame^.rdx;
     end unsafe;
 
     if sysNum = SYS_WRITE then
@@ -117,6 +186,108 @@ begin
     else if sysNum = SYS_GETPID then
         unsafe
             frame^.rax := SchedGetCurrentId() as UInt64;
+        end unsafe;
+        return frameAddr;
+    else if sysNum = SYS_UPTIME then
+        SyscallUptimeCount := SyscallUptimeCount + 1;
+        unsafe
+            frame^.rax := PitGetTicks();
+        end unsafe;
+        return frameAddr;
+    else if sysNum = SYS_READ then
+        retVal := SyscallHandleRead(arg0 as USize, arg1 as USize);
+        unsafe
+            frame^.rax := retVal;
+        end unsafe;
+        return frameAddr;
+    else if sysNum = SYS_SLEEP then
+        SyscallSleepCount := SyscallSleepCount + 1;
+        ticks := (arg0 + 9) div 10;
+        unsafe
+            frame^.rax := 0;
+        end unsafe;
+        if ticks > 0 then
+            SchedSleepCurrent(ticks);
+        end if;
+        return SchedOnYield(frameAddr);
+    else if sysNum = SYS_PIPE then
+        SyscallPipeCount := SyscallPipeCount + 1;
+        fd := PipeOpen(arg0 as Int32);
+        unsafe
+            if fd >= 0 then
+                frame^.rax := fd as UInt64;
+            else
+                frame^.rax := $FFFFFFFFFFFFFFFF;
+            end if;
+        end unsafe;
+        return frameAddr;
+    else if sysNum = SYS_READ_FD then
+        if (arg2 = 0) or (arg2 > 256) or (not VmmIsUserRange(arg1 as USize, arg2 as USize)) then
+            unsafe
+                frame^.rax := $FFFFFFFFFFFFFFFF;
+            end unsafe;
+            return frameAddr;
+        end if;
+        nBytes := 0;
+        pStatus := PipeTryRead(arg0 as Int32, arg1 as USize, arg2 as USize, @nBytes);
+        if pStatus = PIPE_STATUS_OK then
+            SyscallReadFdCount := SyscallReadFdCount + 1;
+            unsafe
+                frame^.rax := nBytes as UInt64;
+            end unsafe;
+            return frameAddr;
+        else if pStatus = PIPE_STATUS_EOF then
+            SyscallReadFdCount := SyscallReadFdCount + 1;
+            unsafe
+                frame^.rax := 0;
+            end unsafe;
+            return frameAddr;
+        else if pStatus = PIPE_STATUS_BLOCK then
+            // Rewind 2-byte `int 0x80` instruction so syscall re-executes on wakeup
+            unsafe
+                frame^.rip := frame^.rip - 2;
+            end unsafe;
+            SchedBlockCurrent((PIPE_READ_CH_BASE + (arg0 as UInt32)) as UInt32);
+            return SchedOnYield(frameAddr);
+        end if;
+        unsafe
+            frame^.rax := $FFFFFFFFFFFFFFFF;
+        end unsafe;
+        return frameAddr;
+    else if sysNum = SYS_WRITE_FD then
+        if (arg2 = 0) or (arg2 > 256) or (not VmmIsUserRange(arg1 as USize, arg2 as USize)) then
+            unsafe
+                frame^.rax := $FFFFFFFFFFFFFFFF;
+            end unsafe;
+            return frameAddr;
+        end if;
+        nBytes := 0;
+        pStatus := PipeTryWrite(arg0 as Int32, arg1 as USize, arg2 as USize, @nBytes);
+        if pStatus = PIPE_STATUS_OK then
+            SyscallWriteFdCount := SyscallWriteFdCount + 1;
+            unsafe
+                frame^.rax := nBytes as UInt64;
+            end unsafe;
+            return frameAddr;
+        else if pStatus = PIPE_STATUS_BLOCK then
+            // Rewind 2-byte `int 0x80` instruction so syscall re-executes on wakeup
+            unsafe
+                frame^.rip := frame^.rip - 2;
+            end unsafe;
+            SchedBlockCurrent((PIPE_WRITE_CH_BASE + (arg0 as UInt32)) as UInt32);
+            return SchedOnYield(frameAddr);
+        end if;
+        unsafe
+            frame^.rax := $FFFFFFFFFFFFFFFF;
+        end unsafe;
+        return frameAddr;
+    else if sysNum = SYS_CLOSE_FD then
+        unsafe
+            if PipeClose(arg0 as Int32) then
+                frame^.rax := 0;
+            else
+                frame^.rax := $FFFFFFFFFFFFFFFF;
+            end if;
         end unsafe;
         return frameAddr;
     end if;
@@ -151,6 +322,36 @@ function SyscallGetExitCount return UInt64 is
 begin
     return SyscallExitCount;
 end SyscallGetExitCount;
+
+function SyscallGetUptimeCount return UInt64 is
+begin
+    return SyscallUptimeCount;
+end SyscallGetUptimeCount;
+
+function SyscallGetReadCount return UInt64 is
+begin
+    return SyscallReadCount;
+end SyscallGetReadCount;
+
+function SyscallGetSleepCount return UInt64 is
+begin
+    return SyscallSleepCount;
+end SyscallGetSleepCount;
+
+function SyscallGetPipeCount return UInt64 is
+begin
+    return SyscallPipeCount;
+end SyscallGetPipeCount;
+
+function SyscallGetReadFdCount return UInt64 is
+begin
+    return SyscallReadFdCount;
+end SyscallGetReadFdCount;
+
+function SyscallGetWriteFdCount return UInt64 is
+begin
+    return SyscallWriteFdCount;
+end SyscallGetWriteFdCount;
 
 function SyscallGetLastExitCode return Int32 is
 begin

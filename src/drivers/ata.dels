@@ -1,0 +1,294 @@
+module ata;
+
+interface
+
+import ports;
+import spinlock;
+
+const
+    ATA_SECTOR_SIZE = 512;
+
+procedure AtaInit;
+function AtaIsPresent return Bool;
+function AtaGetTotalSectors return UInt32;
+function AtaReadSector(lba: UInt32; dstAddr: USize) return Bool;
+function AtaWriteSector(lba: UInt32; srcAddr: USize) return Bool;
+
+implementation
+
+const
+    ATA_DATA       = $01F0;
+    ATA_ERROR      = $01F1;
+    ATA_SECTOR_CNT = $01F2;
+    ATA_LBA_LOW    = $01F3;
+    ATA_LBA_MID    = $01F4;
+    ATA_LBA_HIGH   = $01F5;
+    ATA_DRIVE_HEAD = $01F6;
+    ATA_STATUS     = $01F7;
+    ATA_COMMAND    = $01F7;
+    ATA_CTRL       = $03F6;
+
+    ATA_SR_ERR = $01;
+    ATA_SR_DRQ = $08;
+    ATA_SR_DF  = $20;
+    ATA_SR_BSY = $80;
+
+    ATA_CMD_READ_PIO    = $20;
+    ATA_CMD_WRITE_PIO   = $30;
+    ATA_CMD_CACHE_FLUSH = $E7;
+    ATA_CMD_IDENTIFY    = $EC;
+
+    ATA_POLL_LIMIT = 200000;
+
+var
+    AtaPresent: Bool;
+    AtaTotalSectors: UInt32;
+    AtaLock: SpinLock;
+
+function AtaLockPtr return ^SpinLock is
+var
+    p: ^SpinLock;
+begin
+    unsafe
+        p := PtrFromAddr<SpinLock>(AddrOf(@AtaLock));
+    end unsafe;
+    return p;
+end AtaLockPtr;
+
+procedure AtaDelay400ns is
+begin
+    InPortB(ATA_CTRL);
+    InPortB(ATA_CTRL);
+    InPortB(ATA_CTRL);
+    InPortB(ATA_CTRL);
+end AtaDelay400ns;
+
+function AtaWaitNotBusy return Bool is
+var
+    spins: UInt32;
+    st: UInt8;
+begin
+    spins := 0;
+    while spins < ATA_POLL_LIMIT do
+        st := InPortB(ATA_STATUS);
+        if (st and ATA_SR_BSY) = 0 then
+            return true;
+        end if;
+        spins := spins + 1;
+    end while;
+    return false;
+end AtaWaitNotBusy;
+
+function AtaWaitDrq return Bool is
+var
+    spins: UInt32;
+    st: UInt8;
+begin
+    spins := 0;
+    while spins < ATA_POLL_LIMIT do
+        st := InPortB(ATA_STATUS);
+        if (st and ATA_SR_ERR) <> 0 then
+            return false;
+        end if;
+        if (st and ATA_SR_DF) <> 0 then
+            return false;
+        end if;
+        if ((st and ATA_SR_BSY) = 0) and ((st and ATA_SR_DRQ) <> 0) then
+            return true;
+        end if;
+        spins := spins + 1;
+    end while;
+    return false;
+end AtaWaitDrq;
+
+procedure AtaInit is
+var
+    st: UInt8;
+    mid: UInt8;
+    hi: UInt8;
+    i: Int32;
+    w: UInt16;
+    w60: UInt16;
+    w61: UInt16;
+    spins: UInt32;
+    ready: Bool;
+begin
+    SpinLockInit(AtaLockPtr());
+    AtaPresent := false;
+    AtaTotalSectors := 0;
+
+    // Disable ATA IRQs (nIEN = 1); use deterministic PIO polling
+    OutPortB(ATA_CTRL, $02);
+    AtaDelay400ns();
+
+    // Select primary master drive
+    OutPortB(ATA_DRIVE_HEAD, $A0);
+    AtaDelay400ns();
+
+    st := InPortB(ATA_STATUS);
+    if st = $FF then
+        return;
+    end if;
+
+    OutPortB(ATA_SECTOR_CNT, 0);
+    OutPortB(ATA_LBA_LOW, 0);
+    OutPortB(ATA_LBA_MID, 0);
+    OutPortB(ATA_LBA_HIGH, 0);
+    OutPortB(ATA_COMMAND, ATA_CMD_IDENTIFY);
+    AtaDelay400ns();
+
+    st := InPortB(ATA_STATUS);
+    if st = 0 then
+        return;
+    end if;
+
+    if not AtaWaitNotBusy() then
+        return;
+    end if;
+
+    mid := InPortB(ATA_LBA_MID);
+    hi := InPortB(ATA_LBA_HIGH);
+    if (mid <> 0) or (hi <> 0) then
+        // Non-ATA device (e.g., ATAPI CD-ROM)
+        return;
+    end if;
+
+    ready := false;
+    spins := 0;
+    while spins < ATA_POLL_LIMIT do
+        st := InPortB(ATA_STATUS);
+        if (st and ATA_SR_ERR) <> 0 then
+            return;
+        end if;
+        if (st and ATA_SR_DRQ) <> 0 then
+            ready := true;
+            break;
+        end if;
+        spins := spins + 1;
+    end while;
+    if not ready then
+        return;
+    end if;
+
+    w60 := 0;
+    w61 := 0;
+    for i := 0 to 255 do
+        w := InPortW(ATA_DATA);
+        if i = 60 then
+            w60 := w;
+        else if i = 61 then
+            w61 := w;
+        end if;
+    end for;
+
+    AtaTotalSectors := (w60 as UInt32) or ((w61 as UInt32) shl 16);
+    if AtaTotalSectors > 0 then
+        AtaPresent := true;
+    end if;
+end AtaInit;
+
+function AtaIsPresent return Bool is
+begin
+    return AtaPresent;
+end AtaIsPresent;
+
+function AtaGetTotalSectors return UInt32 is
+begin
+    return AtaTotalSectors;
+end AtaGetTotalSectors;
+
+function AtaReadSector(lba: UInt32; dstAddr: USize) return Bool is
+var
+    flags: USize;
+    i: Int32;
+    p: ^UInt16;
+    w: UInt16;
+begin
+    if (not AtaPresent) or (dstAddr = 0) or (lba >= AtaTotalSectors) then
+        return false;
+    end if;
+
+    flags := SpinLockAcquireIrqSave(AtaLockPtr());
+
+    if not AtaWaitNotBusy() then
+        SpinLockReleaseIrqRestore(AtaLockPtr(), flags);
+        return false;
+    end if;
+
+    OutPortB(ATA_DRIVE_HEAD, ($E0 or ((lba shr 24) and $0F)) as UInt8);
+    AtaDelay400ns();
+    OutPortB(ATA_SECTOR_CNT, 1);
+    OutPortB(ATA_LBA_LOW, (lba and $FF) as UInt8);
+    OutPortB(ATA_LBA_MID, ((lba shr 8) and $FF) as UInt8);
+    OutPortB(ATA_LBA_HIGH, ((lba shr 16) and $FF) as UInt8);
+    OutPortB(ATA_COMMAND, ATA_CMD_READ_PIO);
+    AtaDelay400ns();
+
+    if not AtaWaitDrq() then
+        SpinLockReleaseIrqRestore(AtaLockPtr(), flags);
+        return false;
+    end if;
+
+    for i := 0 to 255 do
+        w := InPortW(ATA_DATA);
+        unsafe
+            p := PtrFromAddr<UInt16>(dstAddr + ((i as USize) shl 1));
+            p^ := w;
+        end unsafe;
+    end for;
+
+    SpinLockReleaseIrqRestore(AtaLockPtr(), flags);
+    return true;
+end AtaReadSector;
+
+function AtaWriteSector(lba: UInt32; srcAddr: USize) return Bool is
+var
+    flags: USize;
+    i: Int32;
+    p: ^UInt16;
+    w: UInt16;
+    ok: Bool;
+begin
+    if (not AtaPresent) or (srcAddr = 0) or (lba >= AtaTotalSectors) then
+        return false;
+    end if;
+
+    flags := SpinLockAcquireIrqSave(AtaLockPtr());
+
+    if not AtaWaitNotBusy() then
+        SpinLockReleaseIrqRestore(AtaLockPtr(), flags);
+        return false;
+    end if;
+
+    OutPortB(ATA_DRIVE_HEAD, ($E0 or ((lba shr 24) and $0F)) as UInt8);
+    AtaDelay400ns();
+    OutPortB(ATA_SECTOR_CNT, 1);
+    OutPortB(ATA_LBA_LOW, (lba and $FF) as UInt8);
+    OutPortB(ATA_LBA_MID, ((lba shr 8) and $FF) as UInt8);
+    OutPortB(ATA_LBA_HIGH, ((lba shr 16) and $FF) as UInt8);
+    OutPortB(ATA_COMMAND, ATA_CMD_WRITE_PIO);
+    AtaDelay400ns();
+
+    if not AtaWaitDrq() then
+        SpinLockReleaseIrqRestore(AtaLockPtr(), flags);
+        return false;
+    end if;
+
+    for i := 0 to 255 do
+        unsafe
+            p := PtrFromAddr<UInt16>(srcAddr + ((i as USize) shl 1));
+            w := p^;
+        end unsafe;
+        OutPortW(ATA_DATA, w);
+    end for;
+
+    // Flush drive write cache so QEMU commits sectors to the raw disk image
+    OutPortB(ATA_COMMAND, ATA_CMD_CACHE_FLUSH);
+    AtaDelay400ns();
+    ok := AtaWaitNotBusy();
+
+    SpinLockReleaseIrqRestore(AtaLockPtr(), flags);
+    return ok;
+end AtaWriteSector;
+
+end ata.

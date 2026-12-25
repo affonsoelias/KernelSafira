@@ -46,6 +46,13 @@ union TPteEntry {
 };
 
 void VmmInit(void);
+uintptr_t VmmCreateAddressSpace(void);
+void VmmDestroyAddressSpace(uintptr_t pml4Phys);
+void VmmSwitchAddressSpace(uintptr_t pml4Phys);
+bool VmmMapPageIn(uintptr_t pml4Phys, uintptr_t virtAddr, uintptr_t physAddr, uint64_t flags);
+bool VmmUnmapPageIn(uintptr_t pml4Phys, uintptr_t virtAddr);
+uintptr_t VmmVirtToPhysIn(uintptr_t pml4Phys, uintptr_t virtAddr);
+bool VmmIsUserRangeIn(uintptr_t pml4Phys, uintptr_t virtAddr, uintptr_t length);
 bool VmmMapPage(uintptr_t virtAddr, uintptr_t physAddr, uint64_t flags);
 bool VmmUnmapPage(uintptr_t virtAddr);
 uintptr_t VmmVirtToPhys(uintptr_t virtAddr);

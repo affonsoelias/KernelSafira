@@ -19,6 +19,10 @@
 
 void OutPortB(uint16_t port, uint8_t val);
 uint8_t InPortB(uint16_t port);
+uint16_t InPortW(uint16_t port);
+void OutPortW(uint16_t port, uint16_t val);
+uint32_t InPortL(uint16_t port);
+void OutPortL(uint16_t port, uint32_t val);
 void IoWait(void);
 void EnableInterrupts(void);
 void DisableInterrupts(void);

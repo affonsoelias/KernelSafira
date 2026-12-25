@@ -1,0 +1,475 @@
+module e1000;
+
+interface
+
+import pci;
+import pmm;
+import vmm;
+import spinlock;
+
+const
+    E1000_NUM_RX_DESC = 32;
+    E1000_NUM_TX_DESC = 8;
+    E1000_BUF_SIZE    = 2048;
+
+type
+    E1000RxDesc = packed record
+        addr: UInt64;
+        length: UInt16;
+        checksum: UInt16;
+        status: UInt8;
+        errors: UInt8;
+        special: UInt16;
+    end record;
+
+    E1000TxDesc = packed record
+        addr: UInt64;
+        length: UInt16;
+        cso: UInt8;
+        cmd: UInt8;
+        status: UInt8;
+        css: UInt8;
+        special: UInt16;
+    end record;
+
+function E1000VerifyLayout return Bool;
+procedure E1000Init;
+function E1000IsPresent return Bool;
+procedure E1000GetMac(outMac: Span<UInt8>);
+function E1000SendPacket(srcAddr: USize; len: USize) return Bool;
+function E1000PollRx(dstAddr: USize; maxLen: USize) return USize;
+function E1000GetTxCount return UInt64;
+function E1000GetRxCount return UInt64;
+
+implementation
+
+const
+    REG_CTRL   = $0000;
+    REG_EERD   = $0014;
+    REG_ICR    = $00C0;
+    REG_IMC    = $00D8;
+    REG_RCTL   = $0100;
+    REG_TCTL   = $0400;
+    REG_TIPG   = $0410;
+    REG_RDBAL  = $2800;
+    REG_RDBAH  = $2804;
+    REG_RDLEN  = $2808;
+    REG_RDH    = $2810;
+    REG_RDT    = $2818;
+    REG_TDBAL  = $3800;
+    REG_TDBAH  = $3804;
+    REG_TDLEN  = $3808;
+    REG_TDH    = $3810;
+    REG_TDT    = $3818;
+    REG_MTA    = $5200;
+    REG_RAL0   = $5400;
+    REG_RAH0   = $5404;
+
+    CTRL_SLU = $00000040;
+    RCTL_VAL = $0400801E;
+    TCTL_VAL = $000400FA;
+    TIPG_VAL = $0060200A;
+
+var
+    E1000Present: Bool;
+    E1000MmioBase: USize;
+    E1000Mac: array[6] of UInt8;
+    E1000RxRingPhys: USize;
+    E1000TxRingPhys: USize;
+    E1000RxBufs: array[32] of USize;
+    E1000TxBufs: array[8] of USize;
+    E1000RxCur: UInt32;
+    E1000TxCur: UInt32;
+    E1000TxCount: UInt64;
+    E1000RxCount: UInt64;
+    E1000Lock: SpinLock;
+
+function E1000LockPtr return ^SpinLock is
+var
+    p: ^SpinLock;
+begin
+    unsafe
+        p := PtrFromAddr<SpinLock>(AddrOf(@E1000Lock));
+    end unsafe;
+    return p;
+end E1000LockPtr;
+
+function E1000VerifyLayout return Bool is
+begin
+    return (SizeOf(E1000RxDesc) = 16) and (SizeOf(E1000TxDesc) = 16);
+end E1000VerifyLayout;
+
+function E1000ReadReg(offset: UInt32) return UInt32 is
+var
+    p: ^UInt32;
+begin
+    unsafe
+        p := PtrFromAddr<UInt32>(E1000MmioBase + (offset as USize));
+        return VolatileRead<UInt32>(p);
+    end unsafe;
+end E1000ReadReg;
+
+procedure E1000WriteReg(offset: UInt32; val: UInt32) is
+var
+    p: ^UInt32;
+begin
+    unsafe
+        p := PtrFromAddr<UInt32>(E1000MmioBase + (offset as USize));
+        VolatileWrite<UInt32>(p, val);
+    end unsafe;
+end E1000WriteReg;
+
+function E1000ReadEeprom(addr: UInt8) return UInt16 is
+var
+    spins: UInt32;
+    tmp: UInt32;
+begin
+    E1000WriteReg(REG_EERD, 1 or ((addr as UInt32) shl 8));
+    spins := 0;
+    while spins < 100000 do
+        tmp := E1000ReadReg(REG_EERD);
+        if (tmp and $10) <> 0 then
+            return ((tmp shr 16) and $FFFF) as UInt16;
+        end if;
+        spins := spins + 1;
+    end while;
+    return 0;
+end E1000ReadEeprom;
+
+procedure E1000Init is
+var
+    pciIdx: Int32;
+    dev: PciDeviceInfo;
+    mmioPhys: USize;
+    pageIdx: USize;
+    ral: UInt32;
+    rah: UInt32;
+    w0: UInt16;
+    w1: UInt16;
+    w2: UInt16;
+    i: UInt32;
+    frame: USize;
+    desc: ^E1000RxDesc;
+    txDesc: ^E1000TxDesc;
+    ctrlVal: UInt32;
+begin
+    SpinLockInit(E1000LockPtr());
+    E1000Present := false;
+    E1000MmioBase := 0;
+    E1000RxCur := 0;
+    E1000TxCur := 0;
+    E1000TxCount := 0;
+    E1000RxCount := 0;
+
+    pciIdx := PciFindByVendorDevice($8086, $10D3);
+    if pciIdx < 0 then
+        pciIdx := PciFindByVendorDevice($8086, $100E);
+    end if;
+    if pciIdx < 0 then
+        pciIdx := PciFindByClass($02, $00);
+    end if;
+    if pciIdx < 0 then
+        return;
+    end if;
+
+    unsafe
+        if not PciGetDevice(pciIdx, @dev) then
+            return;
+        end if;
+    end unsafe;
+
+    PciEnableBusMaster(pciIdx);
+
+    mmioPhys := (dev.bar0 and ($FFFFFFF0 as UInt32)) as USize;
+    if mmioPhys = 0 then
+        return;
+    end if;
+
+    // Identity-map 128 KB (32 x 4 KB pages) of E1000 BAR0 MMIO space
+    for pageIdx := 0 to 31 do
+        if not VmmMapPage(mmioPhys + (pageIdx shl 12), mmioPhys + (pageIdx shl 12), VMM_PRESENT or VMM_WRITABLE) then
+            return;
+        end if;
+    end for;
+    E1000MmioBase := mmioPhys;
+
+    // Disable NIC interrupts (we poll deterministically) and clear pending causes
+    E1000WriteReg(REG_IMC, $FFFFFFFF);
+    E1000ReadReg(REG_ICR);
+
+    // Bring link up (after software reset so QEMU initializes RX/TX cleanly)
+    ctrlVal := E1000ReadReg(REG_CTRL);
+    E1000WriteReg(REG_CTRL, ctrlVal or $04000000);
+    for i := 0 to 10000 do
+        MemoryFence();
+    end for;
+    ctrlVal := E1000ReadReg(REG_CTRL);
+    E1000WriteReg(REG_CTRL, ctrlVal or CTRL_SLU);
+
+    // Clear multicast table array
+    for i := 0 to 127 do
+        E1000WriteReg(REG_MTA + (i shl 2), 0);
+    end for;
+
+    // Read MAC address from RAL0/RAH0 (or fallback to EEPROM)
+    ral := E1000ReadReg(REG_RAL0);
+    rah := E1000ReadReg(REG_RAH0);
+    if (ral <> 0) or ((rah and $FFFF) <> 0) then
+        E1000Mac[0] := (ral and $FF) as UInt8;
+        E1000Mac[1] := ((ral shr 8) and $FF) as UInt8;
+        E1000Mac[2] := ((ral shr 16) and $FF) as UInt8;
+        E1000Mac[3] := ((ral shr 24) and $FF) as UInt8;
+        E1000Mac[4] := (rah and $FF) as UInt8;
+        E1000Mac[5] := ((rah shr 8) and $FF) as UInt8;
+    else
+        w0 := E1000ReadEeprom(0);
+        w1 := E1000ReadEeprom(1);
+        w2 := E1000ReadEeprom(2);
+        E1000Mac[0] := (w0 and $FF) as UInt8;
+        E1000Mac[1] := ((w0 shr 8) and $FF) as UInt8;
+        E1000Mac[2] := (w1 and $FF) as UInt8;
+        E1000Mac[3] := ((w1 shr 8) and $FF) as UInt8;
+        E1000Mac[4] := (w2 and $FF) as UInt8;
+        E1000Mac[5] := ((w2 shr 8) and $FF) as UInt8;
+    end if;
+
+    ral := (E1000Mac[0] as UInt32) or
+           ((E1000Mac[1] as UInt32) shl 8) or
+           ((E1000Mac[2] as UInt32) shl 16) or
+           ((E1000Mac[3] as UInt32) shl 24);
+    rah := (E1000Mac[4] as UInt32) or
+           ((E1000Mac[5] as UInt32) shl 8) or
+           ($80000000 as UInt32);
+    E1000WriteReg(REG_RAL0, ral);
+    E1000WriteReg(REG_RAH0, rah);
+
+    // Allocate RX descriptor ring (1 page) and 32 x 2048 B buffers (16 pages)
+    E1000RxRingPhys := PmmAllocFrame();
+    if E1000RxRingPhys = 0 then
+        return;
+    end if;
+    i := 0;
+    while i < E1000_NUM_RX_DESC do
+        frame := PmmAllocFrame();
+        if frame = 0 then
+            return;
+        end if;
+        E1000RxBufs[i] := frame;
+        E1000RxBufs[i + 1] := frame + E1000_BUF_SIZE;
+        i := i + 2;
+    end while;
+
+    for i := 0 to E1000_NUM_RX_DESC - 1 do
+        unsafe
+            desc := PtrFromAddr<E1000RxDesc>(E1000RxRingPhys + ((i as USize) * 16));
+            desc^.addr := E1000RxBufs[i] as UInt64;
+            desc^.length := 0;
+            desc^.checksum := 0;
+            desc^.status := 0;
+            desc^.errors := 0;
+            desc^.special := 0;
+        end unsafe;
+    end for;
+
+    // Allocate TX descriptor ring (1 page) and 8 x 2048 B buffers (4 pages)
+    E1000TxRingPhys := PmmAllocFrame();
+    if E1000TxRingPhys = 0 then
+        return;
+    end if;
+    i := 0;
+    while i < E1000_NUM_TX_DESC do
+        frame := PmmAllocFrame();
+        if frame = 0 then
+            return;
+        end if;
+        E1000TxBufs[i] := frame;
+        E1000TxBufs[i + 1] := frame + E1000_BUF_SIZE;
+        i := i + 2;
+    end while;
+
+    for i := 0 to E1000_NUM_TX_DESC - 1 do
+        unsafe
+            txDesc := PtrFromAddr<E1000TxDesc>(E1000TxRingPhys + ((i as USize) * 16));
+            txDesc^.addr := E1000TxBufs[i] as UInt64;
+            txDesc^.length := 0;
+            txDesc^.cso := 0;
+            txDesc^.cmd := 0;
+            txDesc^.status := 1;
+            txDesc^.css := 0;
+            txDesc^.special := 0;
+        end unsafe;
+    end for;
+
+    // Program RX registers
+    E1000WriteReg(REG_RDBAL, (E1000RxRingPhys and $FFFFFFFF) as UInt32);
+    E1000WriteReg(REG_RDBAH, ((E1000RxRingPhys shr 32) and $FFFFFFFF) as UInt32);
+    E1000WriteReg(REG_RDLEN, (E1000_NUM_RX_DESC * 16) as UInt32);
+    E1000WriteReg(REG_RDH, 0);
+    E1000WriteReg(REG_RDT, (E1000_NUM_RX_DESC - 1) as UInt32);
+    E1000WriteReg(REG_RCTL, RCTL_VAL);
+
+    // Program TX registers
+    E1000WriteReg(REG_TDBAL, (E1000TxRingPhys and $FFFFFFFF) as UInt32);
+    E1000WriteReg(REG_TDBAH, ((E1000TxRingPhys shr 32) and $FFFFFFFF) as UInt32);
+    E1000WriteReg(REG_TDLEN, (E1000_NUM_TX_DESC * 16) as UInt32);
+    E1000WriteReg(REG_TDH, 0);
+    E1000WriteReg(REG_TDT, 0);
+    E1000WriteReg(REG_TIPG, TIPG_VAL);
+    E1000WriteReg(REG_TCTL, TCTL_VAL);
+
+    MemoryFence();
+    E1000Present := true;
+end E1000Init;
+
+function E1000IsPresent return Bool is
+begin
+    return E1000Present;
+end E1000IsPresent;
+
+procedure E1000GetMac(outMac: Span<UInt8>) is
+var
+    i: Int32;
+begin
+    if (outMac.len as Int32) < 6 then
+        return;
+    end if;
+    for i := 0 to 5 do
+        outMac[i] := E1000Mac[i];
+    end for;
+end E1000GetMac;
+
+function E1000SendPacket(srcAddr: USize; len: USize) return Bool is
+var
+    flags: USize;
+    idx: UInt32;
+    descAddr: USize;
+    desc: ^E1000TxDesc;
+    stPtr: ^UInt8;
+    bufAddr: USize;
+    i: USize;
+    s: ^UInt8;
+    d: ^UInt8;
+    spins: UInt32;
+    ok: Bool;
+begin
+    if (not E1000Present) or (srcAddr = 0) or (len = 0) or (len > 1514) then
+        return false;
+    end if;
+
+    flags := SpinLockAcquireIrqSave(E1000LockPtr());
+    idx := E1000TxCur;
+    bufAddr := E1000TxBufs[idx];
+    descAddr := E1000TxRingPhys + ((idx as USize) * 16);
+
+    unsafe
+        i := 0;
+        while i < len do
+            s := PtrFromAddr<UInt8>(srcAddr + i);
+            d := PtrFromAddr<UInt8>(bufAddr + i);
+            d^ := s^;
+            i := i + 1;
+        end while;
+
+        desc := PtrFromAddr<E1000TxDesc>(descAddr);
+        desc^.addr := bufAddr as UInt64;
+        desc^.length := len as UInt16;
+        desc^.cso := 0;
+        desc^.cmd := $0B;
+        desc^.status := 0;
+        desc^.css := 0;
+        desc^.special := 0;
+    end unsafe;
+
+    MemoryFence();
+    E1000TxCur := (idx + 1) mod E1000_NUM_TX_DESC;
+    E1000WriteReg(REG_TDT, E1000TxCur);
+
+    ok := false;
+    spins := 0;
+    while spins < 200000 do
+        unsafe
+            stPtr := PtrFromAddr<UInt8>(descAddr + 12);
+            if (VolatileRead<UInt8>(stPtr) and $01) <> 0 then
+                ok := true;
+                break;
+            end if;
+        end unsafe;
+        spins := spins + 1;
+    end while;
+
+    if ok then
+        E1000TxCount := E1000TxCount + 1;
+    end if;
+
+    SpinLockReleaseIrqRestore(E1000LockPtr(), flags);
+    return ok;
+end E1000SendPacket;
+
+function E1000PollRx(dstAddr: USize; maxLen: USize) return USize is
+var
+    flags: USize;
+    idx: UInt32;
+    descAddr: USize;
+    desc: ^E1000RxDesc;
+    stPtr: ^UInt8;
+    pktLen: USize;
+    copyLen: USize;
+    bufAddr: USize;
+    i: USize;
+    s: ^UInt8;
+    d: ^UInt8;
+begin
+    if (not E1000Present) or (dstAddr = 0) or (maxLen = 0) then
+        return 0;
+    end if;
+
+    flags := SpinLockAcquireIrqSave(E1000LockPtr());
+    idx := E1000RxCur;
+    descAddr := E1000RxRingPhys + ((idx as USize) * 16);
+
+    unsafe
+        stPtr := PtrFromAddr<UInt8>(descAddr + 12);
+        if (VolatileRead<UInt8>(stPtr) and $01) = 0 then
+            SpinLockReleaseIrqRestore(E1000LockPtr(), flags);
+            return 0;
+        end if;
+
+        desc := PtrFromAddr<E1000RxDesc>(descAddr);
+        pktLen := desc^.length as USize;
+        copyLen := pktLen;
+        if copyLen > maxLen then
+            copyLen := maxLen;
+        end if;
+
+        bufAddr := E1000RxBufs[idx];
+        i := 0;
+        while i < copyLen do
+            s := PtrFromAddr<UInt8>(bufAddr + i);
+            d := PtrFromAddr<UInt8>(dstAddr + i);
+            d^ := s^;
+            i := i + 1;
+        end while;
+
+        VolatileWrite<UInt8>(stPtr, 0);
+    end unsafe;
+
+    MemoryFence();
+    E1000WriteReg(REG_RDT, idx);
+    E1000RxCur := (idx + 1) mod E1000_NUM_RX_DESC;
+    E1000RxCount := E1000RxCount + 1;
+
+    SpinLockReleaseIrqRestore(E1000LockPtr(), flags);
+    return copyLen;
+end E1000PollRx;
+
+function E1000GetTxCount return UInt64 is
+begin
+    return E1000TxCount;
+end E1000GetTxCount;
+
+function E1000GetRxCount return UInt64 is
+begin
+    return E1000RxCount;
+end E1000GetRxCount;
+
+end e1000.

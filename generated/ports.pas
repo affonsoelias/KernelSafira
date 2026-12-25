@@ -8,6 +8,10 @@ interface
 
 procedure OutPortB(const port: UInt16; const val: UInt8);
 function InPortB(const port: UInt16): UInt8;
+function InPortW(const port: UInt16): UInt16;
+procedure OutPortW(const port: UInt16; const val: UInt16);
+function InPortL(const port: UInt16): UInt32;
+procedure OutPortL(const port: UInt16; const val: UInt32);
 procedure IoWait();
 procedure EnableInterrupts();
 procedure DisableInterrupts();
@@ -16,6 +20,10 @@ procedure HaltForever(); noreturn;
 
 implementation
 
+function AsmInPortW(port: UInt16): UInt16; cdecl; external name 'io_inw';
+procedure AsmOutPortW(port: UInt16; val: UInt16); cdecl; external name 'io_outw';
+function AsmInPortL(port: UInt16): UInt32; cdecl; external name 'io_inl';
+procedure AsmOutPortL(port: UInt16; val: UInt32); cdecl; external name 'io_outl';
 
 procedure OutPortB(const port: UInt16; const val: UInt8);
 begin
@@ -39,6 +47,26 @@ begin
     mov res, al
   end;
   Exit(res);
+end;
+
+function InPortW(const port: UInt16): UInt16;
+begin
+  Exit(AsmInPortW(port));
+end;
+
+procedure OutPortW(const port: UInt16; const val: UInt16);
+begin
+  AsmOutPortW(port, val);
+end;
+
+function InPortL(const port: UInt16): UInt32;
+begin
+  Exit(AsmInPortL(port));
+end;
+
+procedure OutPortL(const port: UInt16; const val: UInt32);
+begin
+  AsmOutPortL(port, val);
 end;
 
 procedure IoWait();

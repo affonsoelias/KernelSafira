@@ -51,35 +51,54 @@ Kernel_Safira/
 │   ├── rtl/
 │   │   └── system.pas           # Minimal System unit required by Free Pascal
 │   ├── arch/
-│   │   ├── isr.s                # GDT/IDT/TSS, int 0x30/0x80, Ring 3 demo, CR3/CR2, ISR stubs
-│   │   ├── ports.dels           # x86 port I/O (inb/outb/io_wait/sti/cli/hlt)
+│   │   ├── isr.s                # GDT/IDT/TSS, int 0x30/0x80, port helpers, CR3/CR2, ISR stubs
+│   │   ├── ap_trampoline.s      # 16 -> 32 -> 64-bit AP core startup trampoline (0x8000)
+│   │   ├── ports.dels           # x86 port I/O (8/16/32-bit, io_wait, sti/cli/hlt)
 │   │   ├── gdt.dels             # 64-bit GDT (Kernel + User 0x1B/0x23) & TSS (0x28, rsp0)
 │   │   ├── pic.dels             # PIC 8259A Master/Slave remapping, masking, and EOI
-│   │   └── idt.dels             # IDT (0..48 + DPL=3 gate at int 0x80), #PF (CR2), IsrDispatch
+│   │   ├── idt.dels             # IDT (0..48 + DPL=3 gate at int 0x80), #PF (CR2), IsrDispatch
+│   │   ├── acpi.dels            # ACPI parser (RSDP -> RSDT -> MADT)
+│   │   └── apic.dels            # Local APIC, IOAPIC probe, INIT-SIPI-SIPI SMP boot
 │   ├── drivers/
-│   │   ├── console.dels         # VGA text driver (0xB8000, HW cursor, scroll, decimal)
+│   │   ├── font8x16.s           # 95-glyph ASCII (0x20..0x7E) 8x16 bitmap font (1520 B)
+│   │   ├── fb.dels              # Bochs VBE linear framebuffer (640x480x32) + header bar
+│   │   ├── console.dels         # Unified console (BGA framebuffer + VGA 0xB8000 fallback)
 │   │   ├── serial.dels          # UART COM1 driver (0x3F8 TX/RX, hex/dec)
 │   │   ├── pit.dels             # PIT 8254 timer driver (IRQ 0 at 100 Hz)
-│   │   └── keyboard.dels        # IRQ-safe PS/2 keyboard (128 B ring buffer + SpinLock)
+│   │   ├── keyboard.dels        # IRQ-safe PS/2 keyboard (128 B ring buffer + SpinLock)
+│   │   ├── pci.dels             # PCI Bus 0 enumerator + Bus Master enable
+│   │   ├── ata.dels             # Primary Master ATA PIO disk driver (28-bit LBA)
+│   │   └── e1000.dels           # Intel E1000e/E1000 NIC driver (32 RX / 8 TX rings)
 │   ├── mm/
 │   │   ├── multiboot.dels       # Multiboot 1 parser (MultibootInfo, MmapEntry, Module)
 │   │   ├── pmm.dels             # Physical Memory Manager (4 KB bitmap, InitRD protection)
 │   │   ├── heap.dels            # Kernel Heap (GetMem/FreeMem with split and coalescing)
-│   │   └── vmm.dels             # 4 KB VMM (PML4..PT, union/bitfield PTE, VmmIsUserRange)
+│   │   └── vmm.dels             # 4 KB VMM, shared MMIO PD, per-process CR3 spaces
 │   ├── fs/
-│   │   ├── vfs.dels             # VFS layer (C-ABI VfsOps in packed record, VfsFindBySpan/VfsRead)
+│   │   ├── vfs.dels             # VFS layer (read/write C-ABI VfsOps in packed record)
 │   │   ├── tarfs.dels           # POSIX USTAR (512 B) InitRD reader via Multiboot module
-│   │   └── elf64.dels           # ELF64 loader (PT_LOAD + Ring 3 + .bss zero + rollback)
+│   │   ├── diskfs.dels          # Persistent SafiraFS (SAFF magic, 16 x 4 KB files)
+│   │   └── elf64.dels           # ELF64 loader (per-process CR3, PT_LOAD, .bss zero, rollback)
+│   ├── ipc/
+│   │   └── pipe.dels            # Shared IPC pipes (8 x 256 B ring buffers + SpinLock)
+│   ├── net/
+│   │   └── net.dels             # Ethernet II, ARP cache, IPv4, ICMP Echo (ping)
 │   ├── sched/
-│   │   ├── spinlock.dels        # Freestanding SpinLock (AtomicCompareExchange/Store/Load + fences)
-│   │   ├── sched.dels           # TCB, TaskSpawn, TaskSpawnUserMapped, TSS rsp0, and reap
-│   │   └── syscall.dels         # int 0x80 syscall dispatcher (write, yield, exit, getpid)
+│   │   ├── spinlock.dels        # Freestanding & SMP SpinLock (atomics + fences)
+│   │   ├── sched.dels           # TCB, sleep/block/wake, CR3 switch, TSS rsp0, and reap
+│   │   └── syscall.dels         # int 0x80 syscall dispatcher (syscalls 1..11)
 │   ├── shell/
-│   │   └── shell.dels           # Interactive shell (help/mem/tasks/uptime/ls/cat/user/exec/test/clear/reboot)
+│   │   └── shell.dels           # Interactive shell (19 commands, Span<UInt8>)
 │   └── kernel.dels              # Kernel entry point (kmain), self-tests, and DelSafePanic
 ├── user/
-│   ├── hello.s                  # Real ELF64 Ring 3 user program (.text/.rodata/.bss)
-│   └── user.ld                  # User linker script (base 0x40000000, 4 KB page alignment)
+│   ├── hello.s                  # Real ELF64 Ring 3 assembly program (.text/.rodata/.bss)
+│   ├── crt0.s                   # Startup stub for DelSafe Ring 3 binaries
+│   ├── user.ld                  # User linker script (base 0x40000000, 4 KB page alignment)
+│   ├── libuser.dels             # Ring 3 syscall wrappers + DelSafePanic
+│   ├── fib.dels                 # DelSafe Ring 3 Fibonacci demo (fib(10)=55)
+│   ├── shell_user.dels          # Mini interactive Ring 3 shell
+│   ├── pipe_prod.dels           # IPC pipe producer demo
+│   └── pipe_cons.dels           # IPC pipe consumer demo
 ├── initrd/                      # InitRD assets (+ build/hello.elf) packed into build/initrd.tar
 ├── generated/                   # DelSafe-generated Pascal units (.pas)
 ├── generated_c/                 # DelSafe-generated C99 sources/headers (.h/.c)
@@ -158,30 +177,63 @@ Kernel_Safira/
 - [x] Multi-page user tracking in `src/sched/sched.dels` (`TaskSpawnUserMapped`, `userVirtPages`/`userPhysPages`, stack at `0x40040000`, cleanup in `SchedReapFinished`) and loader in `src/fs/elf64.dels`.
 - [x] Added `exec <elf>` command in `src/shell/shell.dels` and deterministic self-tests in `src/kernel.dels` (zero PMM/Heap leaks across 2 runs).
 
-### Phase 11: Per-Process Address Spaces (`CR3`) + DelSafe Userland
-- [ ] Clone kernel space in `src/mm/vmm.dels` (`VmmCreateAddressSpace`, `VmmDestroyAddressSpace`, per-process `PML4`) and switch `CR3` in `sched.dels` so multiple ELF64 processes can share `0x40000000` in isolation.
-- [ ] Create a freestanding DelSafe user library (`user/libuser.dels` + `user/crt0.s`) wrapping syscalls and compile new ELF64 binaries (`fib.elf`, `shell_user.elf`) into `initrd.tar`.
-- [ ] Extend `src/sched/syscall.dels` with `SYS_UPTIME` and `SYS_READ` (keyboard/serial input into a `VmmIsUserRange`-validated buffer).
+### Phase 11: Per-Process Address Spaces (`CR3`) + DelSafe Userland [COMPLETED]
+- [x] Cloned kernel space in `src/mm/vmm.dels` (`VmmCreateAddressSpace`, `VmmDestroyAddressSpace`, `VmmSwitchAddressSpace`, `VmmMapPageIn`/`UnmapPageIn`/`VirtToPhysIn`/`IsUserRangeIn`) and switched `CR3` in `sched.dels` so multiple ELF64/Ring 3 processes share `0x40000000` in full isolation (direct `CR3` R/W isolation + concurrent dual Ring 3 tasks self-tested).
+- [x] Updated `src/fs/elf64.dels` to copy `PT_LOAD` segments directly into physical frames mapped in the process's `CR3`, and `SchedReapFinished` to reclaim user frames and page tables with zero leaks.
+- [x] Created freestanding DelSafe userland (`user/crt0.s`, `user/libuser.dels`, `user/fib.dels`, `user/shell_user.dels`) compiled with the active backend (`pascal` or `c`) and packed as `fib.elf` / `shell_user.elf` in `build/initrd.tar`.
+- [x] Extended `src/sched/syscall.dels` with `SYS_UPTIME (5)` and `SYS_READ (6)` (validated via `VmmIsUserRange`), and removed the execution cap in `ShellCmdExec` so interactive Ring 3 programs run until exit.
 
-### Phase 12: Sleep/Blocking States & IPC Pipes
-- [ ] Add `TASK_SLEEPING` (`wakeTick: UInt64`) and `TASK_BLOCKED` states to `TaskControlBlock` (`sched.dels`), waking sleeping tasks inside `SchedOnTimerTick`.
-- [ ] Implement `SYS_SLEEP` and **IPC pipes** (`src/ipc/pipe.dels`: ring buffer + `SpinLock`, `SYS_PIPE`, `SYS_READ_FD`, `SYS_WRITE_FD`) for producer/consumer communication between Ring 3 processes.
-- [ ] Add `execbg <elf>` to the shell and deterministic two-process pipe tests on both backends.
+### Phase 12: Sleep/Blocking States & IPC Pipes [COMPLETED]
+- [x] Added `TASK_SLEEPING` (`wakeTick: UInt64`) and `TASK_BLOCKED` (`blockChannel: UInt32`) states to `TaskControlBlock` (`src/sched/sched.dels`), waking sleeping tasks inside `SchedSelectNextAndSwitch` on PIT ticks and blocked tasks via `SchedWakeChannel`.
+- [x] Implemented `SYS_SLEEP (7)` and **IPC pipes** (`src/ipc/pipe.dels`: 256 B ring buffer + `SpinLock`, `SYS_PIPE (8)`, `SYS_READ_FD (9)`, `SYS_WRITE_FD (10)`, `SYS_CLOSE_FD (11)`) with `rip - 2` syscall retry on blocking.
+- [x] Added `execbg <elf>` and `SLEEPING`/`BLOCKED` task display to `src/shell/shell.dels`, plus concurrent Ring 3 producer/consumer binaries (`user/pipe_prod.dels`, `user/pipe_cons.dels`) verified with zero PMM/Heap leaks on both backends.
 
-### Phase 13: PCI Bus + Disk Storage (`VirtIO-Blk` / ATA PIO) + Persistent FS
-- [ ] Add PCI bus enumerator (`src/drivers/pci.dels`, ports `0xCF8`/`0xCFC`).
-- [ ] Implement block storage driver (`ATA PIO` or `VirtIO-Blk` with DMA rings and `VolatileRead`/`VolatileWrite`) reading/writing 512 B sectors on a QEMU disk image (`-drive`).
-- [ ] Extend VFS (`src/fs/vfs.dels`) with writable operations (`writeFn`, `create`, `rm`) and shell commands `write <file> <text>` / `rm <file>` persisting across reboots.
+### Phase 13: PCI Bus + Disk Storage (`ATA PIO`) + Persistent FS [COMPLETED]
+- [x] Added 16/32-bit port I/O helpers (`src/arch/isr.s`, `src/arch/ports.dels`) and Bus 0 PCI enumerator (`src/drivers/pci.dels`, detecting multifunction devices including QEMU's PIIX3 IDE controller).
+- [x] Implemented ATA PIO Primary Master driver (`src/drivers/ata.dels`: `IDENTIFY`, 28-bit LBA `READ SECTORS`, `WRITE SECTORS` + `CACHE FLUSH`).
+- [x] Extended VFS (`src/fs/vfs.dels`) with writable hooks (`writeFn`, `VfsCreateAndWrite`, `VfsRemoveBySpan`, read-only TarFS protection) and implemented **SafiraFS** (`src/fs/diskfs.dels`: `SAFF` superblock, 16 files × 4 KB) persisted on `build/disk.img` (1 MB).
+- [x] Added `write <file> <text>`, `rm <file>`, and `lspci` shell commands plus two-boot persistence verification in `scripts/run.ps1 -Test` (Boot #1 -> host image check -> Boot #2 reboot persistence) on both backends.
 
-### Phase 14: Bare-Metal Networking (`E1000` / `VirtIO-Net`) + Ethernet / ARP / IPv4 / ICMP
-- [ ] Implement NIC driver (`Intel E1000` BAR0 MMIO or `VirtIO-Net` with QEMU `-nic`) and TX/RX descriptor rings.
-- [ ] Implement zero-copy network stack (`Span<UInt8>` + big-endian `packed record`) covering **Ethernet II**, **ARP**, and **IPv4 + ICMP Echo** (`src/net/`).
-- [ ] Add `netinfo` and `ping <ip>` commands tested against QEMU `SLIRP` (`10.0.2.2`).
+### Phase 14: Bare-Metal Networking (`E1000`) + Ethernet / ARP / IPv4 / ICMP [COMPLETED]
+- [x] Extended `src/drivers/pci.dels` with `PciConfigWrite32`, `PciFindByVendorDevice`, and `PciEnableBusMaster`.
+- [x] Implemented Intel E1000/E1000e NIC driver (`src/drivers/e1000.dels`: BAR0 MMIO mapping, software reset, MAC read via `RAL0`/`RAH0`/EEPROM, 32 RX / 8 TX descriptor rings, polled TX/RX; validated with QEMU `-nic user,model=e1000e`).
+- [x] Implemented network stack (`src/net/net.dels`: big-endian `packed record` headers for **Ethernet II**, **ARP**, **IPv4**, and **ICMP Echo**, RFC 1071 checksum, ARP cache, and `NetParseIpv4`).
+- [x] Added `netinfo` and `ping <ip>` shell commands and verified live ARP + ICMP ping replies from QEMU SLIRP (`10.0.2.2`) on both backends.
 
-### Phase 15: ACPI + APIC / SMP Multi-Core + Linear Framebuffer
-- [ ] Parse basic **ACPI** tables (`RSDP` -> `RSDT` -> `MADT`) to discover CPU cores and **Local APIC / IOAPIC** addresses.
-- [ ] Initialize **Local APIC** and boot secondary cores (`AP` via `INIT-SIPI-SIPI` under `qemu -smp 2`) synchronized with DelSafe atomic `SpinLock`s.
-- [ ] Configure a linear graphical framebuffer (Multiboot VBE or `bochs-vbe`) with 8x16 bitmap font rendering and graphical prompt.
+### Phase 15: ACPI + APIC / SMP Multi-Core + Linear Framebuffer [COMPLETED]
+- [x] Parsed basic **ACPI** tables (`RSDP` -> `RSDT` -> `MADT` in `src/arch/acpi.dels`) to discover CPU cores and **Local APIC / IOAPIC** addresses.
+- [x] Initialized **Local APIC** and booted secondary cores (`AP` via `INIT-SIPI-SIPI` using `src/arch/ap_trampoline.s` and `src/arch/apic.dels` under `qemu -smp 2`) synchronized with DelSafe atomic `SpinLock`s.
+- [x] Configured a linear graphical framebuffer (`BGA 640x480x32` in `src/drivers/fb.dels`) with 8x16 bitmap font rendering (`src/drivers/font8x16.s`), sapphire header bar, console integration, and `cpuinfo`/`fbinfo` shell commands.
+
+---
+
+## 3.5 Future Roadmap (v2.0 — Phases 16 to 20)
+
+### Phase 16: Real Internet Access — Gateway Routing, UDP, DNS & Minimal TCP (`httpget`)
+- [ ] Add subnet routing (`10.0.2.0/24`) with default gateway forwarding (`10.0.2.2`) so packets destined for external IPs resolve the gateway MAC via ARP while preserving the remote IPv4 destination.
+- [ ] Implement **UDP** (`UdpHeader`, RFC 768) and a **DNS client** (`src/net/dns.dels`) querying QEMU SLIRP's built-in resolver (`10.0.2.3:53`), plus the `nslookup <host>` shell command.
+- [ ] Implement a minimal **TCP** state machine (`SYN` / `SYN-ACK` / `ACK` / data / `FIN`, `src/net/tcp.dels`) and an `httpget <host> <path>` shell command fetching live HTTP/1.0 responses through QEMU SLIRP (keeping `run.ps1 -Test` offline-deterministic via protocol self-tests).
+
+### Phase 17: True Multi-Core SMP Scheduling, IOAPIC Routing & Per-CPU `GS` Base
+- [ ] Replace single-core PIT scheduling with **per-CPU Local APIC timers**, **per-CPU `TSS`**, and `IA32_GS_BASE` per-CPU control blocks so secondary AP cores actively schedule Ring 0 and Ring 3 tasks.
+- [ ] Route external hardware IRQs (keyboard, timer/devices) through the **IOAPIC** (masking legacy 8259 PIC) and add **IPI** support for cross-core rescheduling and TLB shootdowns.
+- [ ] Implement ACPI S5 power-off (`shutdown` / `poweroff` shell command via FADT PM1a, with QEMU `0x0604`, Bochs `0xB004`, VirtualBox `0x4004`, and `HaltForever()` fallbacks).
+- [ ] Extend `tasks` and `cpuinfo` to display per-core load/affinity and add a multi-core `stress` benchmark.
+
+### Phase 18: PS/2 Mouse, Double-Buffered Graphics & Window Compositor
+- [ ] Add **PS/2 Mouse driver** (`IRQ 12`, 3-byte packet decoder, cursor tracking) and RAM back-buffer double buffering in `src/drivers/fb.dels` for tear-free rendering.
+- [ ] Build a lightweight **Safira Window Compositor** (`src/gui/wm.dels`) with draggable terminal windows, taskbar (uptime/CPU/RAM), and keyboard focus switching.
+- [ ] Expose graphical syscalls (`SYS_FB_INFO`, `SYS_FB_BLIT`) so Ring 3 DelSafe applications can render directly to windows.
+
+### Phase 19: Hierarchical Filesystem (`FAT32` / `ext2`), POSIX-Style FDs & Process Lifecycle
+- [ ] Upgrade `build/disk.img` from flat 16-file `SafiraFS` to a hierarchical filesystem (**FAT32** or **ext2**) supporting subdirectories, files > 4 KB, and block caching (`mkdir`, `cd`, `pwd`, `mv`).
+- [ ] Add per-process **file descriptor tables** (`0=stdin`, `1=stdout`, `2=stderr`, files, pipes) and process/heap syscalls (`SYS_OPEN`, `SYS_STAT`, `SYS_WAITPID`, `SYS_SPAWN`, `SYS_SBRK`).
+- [ ] Support shell pipelines (`cmd1 | cmd2`) and output redirection (`cat file > out.txt`).
+
+### Phase 20: Modern Virtualization (`VirtIO` / `AHCI`), FPU/SSE Context & Userland Toolkit
+- [ ] Add **VirtIO** drivers (`virtio-blk` DMA storage, `virtio-net` networking) and optional PCI **AHCI/SATA** probing.
+- [ ] Save/restore **FPU/SSE (`FXSAVE`/`FXRSTOR`)** state on context switches so Ring 3 DelSafe programs can safely use `Float64`.
+- [ ] Grow `user/` into a freestanding DelSafe app suite (minimal text editor, `top` system monitor, `httpget` user binary, and optional minimal TLS 1.3 for HTTPS).
 
 ### DelSafe Tooling Improvements (Linter Rule `L007`) [COMPLETED]
 - [x] `L007` (`ptr-from-addr-style`) checking integer-to-raw-pointer conversions (`PtrFromAddr<T>(addr)` vs `addr as ^T`) with 3-level hierarchy (`--ptr-style`, `@allow(ptr-from-addr-style)`, `lint.overrides`, global `lint.ptr_from_addr_style`) and `--fix` support.
@@ -192,7 +244,7 @@ Kernel_Safira/
 - [x] **Explicit alignment and sections** (`@align(N)`, `@section("...")`, Phase 62.2); FPC 3.2.2 16-byte `.bss` alignment limit noted in `pmm.dels` (new `--emit-sections-asm` option available in DelSafe `0.7.0`).
 - [x] **Zero-allocation views (`Span<T>` / `Slice<T>`), `AlignOf(T)`, `OffsetOf(T, field)`, `union`, and bit helpers** (`BitTest`/`BitSet`/`BitClear`/`BitExtract`/`BitInsert`).
 - [x] **Freestanding atomics and memory barriers** (`AtomicLoad`/`Store`/`FetchAdd`/`CompareExchange`, `MemoryFence`, `CompilerFence`, `CpuRelax`).
-- [x] **Compiler fixes verified via Kernel Safira:** `Default(array[N] of T)` in `shell.dels`, C99 `DelSafeCFn_*` typedef guard, FPC `@align(4096)` warning, Pascal `DelSafeSpanAt`/`DelSafeSubSpan` semicolons, C99 `DELSAFE_BITPACKED` in `.h`, Pascal cross-unit `Span<T>`/`CFn` aliasing, `extern c` without `export`, `paths.delsafe` in single-file `check`/`fix`, and `L002` lint false positives.
+- [x] **Compiler fixes verified via Kernel Safira:** `Default(array[N] of T)` in `shell.dels`, C99 `DelSafeCFn_*` typedef guard, FPC `@align(4096)` warning, Pascal `DelSafeSpanAt`/`DelSafeSubSpan` semicolons, C99 `DELSAFE_BITPACKED` in `.h`, Pascal cross-unit `Span<T>`/`CFn` aliasing, `extern c` without `export`, `paths.delsafe` in single-file `check`/`fix`, `L002` lint false positives, and DelSafe `0.7.x` fixes (`SpanFromArray` on global arrays in Pascal, bitwise `USize and $FFFFFFFF` in C99, `IsPointerTarget` exact matching for `GdtPointer`/`IdtPointer`, and `E0382` borrow-checker fix for indexed `return arr[idx]`).
 - [ ] **Local variable `fn` vs lambda syntax collision (`E0001`):** `var fn: extern c procedure(...)` compiles on declaration, while `fn(arg)` triggers `Expected "=>" or "begin" in lambda body` *(pending re-test; `sched.dels` uses `entryFn`)*.
 
 ### DelSafe v0.6.0 (Phase 89) Migration & GitHub Prep [COMPLETED]

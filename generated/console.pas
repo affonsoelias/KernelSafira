@@ -7,7 +7,7 @@ unit console;
 interface
 
 uses
-  ports;
+  ports, fb;
 
 const
   VGA_WIDTH = 80;
@@ -52,6 +52,8 @@ var
   CursorX: Int32;
   CursorY: Int32;
   CurrentColor: UInt8;
+  CurrentFg: UInt8;
+  CurrentBg: UInt8;
 
 procedure DelSafePanic(const msg: PChar; const file_name: PChar; const line: Int32); cdecl; external name 'DelSafePanic';
 
@@ -78,6 +80,13 @@ var
   i: Int32;
   blank: UInt16;
 begin
+  if FbIsActive() then
+  begin
+    FbConsoleClear(CurrentBg);
+    CursorX := 0;
+    CursorY := 0;
+    Exit;
+  end;
   blank := (UInt16(32) or (UInt16(CurrentColor) shl 8));
   // unsafe block
   begin
@@ -107,10 +116,10 @@ end;
 
 procedure ConsoleSetCursor(const x: Int32; const y: Int32);
 begin
-  if not ((x >= 0)) then DelSafePanic(PChar('Pre-condition (require) violation in ConsoleSetCursor'#0), PChar('console'#0), 36);
-  if not ((x < VGA_WIDTH)) then DelSafePanic(PChar('Pre-condition (require) violation in ConsoleSetCursor'#0), PChar('console'#0), 37);
-  if not ((y >= 0)) then DelSafePanic(PChar('Pre-condition (require) violation in ConsoleSetCursor'#0), PChar('console'#0), 38);
-  if not ((y < VGA_HEIGHT)) then DelSafePanic(PChar('Pre-condition (require) violation in ConsoleSetCursor'#0), PChar('console'#0), 39);
+  if not ((x >= 0)) then DelSafePanic(PChar('Pre-condition (require) violation in ConsoleSetCursor'#0), PChar('console'#0), 37);
+  if not ((x < VGA_WIDTH)) then DelSafePanic(PChar('Pre-condition (require) violation in ConsoleSetCursor'#0), PChar('console'#0), 38);
+  if not ((y >= 0)) then DelSafePanic(PChar('Pre-condition (require) violation in ConsoleSetCursor'#0), PChar('console'#0), 39);
+  if not ((y < VGA_HEIGHT)) then DelSafePanic(PChar('Pre-condition (require) violation in ConsoleSetCursor'#0), PChar('console'#0), 40);
   CursorX := x;
   CursorY := y;
   UpdateHardwareCursor();
@@ -118,13 +127,20 @@ end;
 
 procedure ConsoleSetColor(const foreground: UInt8; const background: UInt8);
 begin
-  if not ((foreground <= 15)) then DelSafePanic(PChar('Pre-condition (require) violation in ConsoleSetColor'#0), PChar('console'#0), 43);
-  if not ((background <= 15)) then DelSafePanic(PChar('Pre-condition (require) violation in ConsoleSetColor'#0), PChar('console'#0), 44);
-  CurrentColor := UInt8(((foreground and $0F) or ((background and $07) shl 4)));
+  if not ((foreground <= 15)) then DelSafePanic(PChar('Pre-condition (require) violation in ConsoleSetColor'#0), PChar('console'#0), 44);
+  if not ((background <= 15)) then DelSafePanic(PChar('Pre-condition (require) violation in ConsoleSetColor'#0), PChar('console'#0), 45);
+  CurrentFg := (foreground and $0F);
+  CurrentBg := (background and $07);
+  CurrentColor := UInt8((CurrentFg or (CurrentBg shl 4)));
 end;
 
 procedure ConsoleWriteChar(const c: Char);
 begin
+  if FbIsActive() then
+  begin
+    FbConsoleWriteChar(c, CurrentFg, CurrentBg);
+    Exit;
+  end;
   if (c = #10) then
   begin
     CursorX := 0;

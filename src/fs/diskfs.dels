@@ -1,0 +1,418 @@
+module diskfs;
+
+interface
+
+import ata;
+import vfs;
+
+const
+    DISKFS_MAGIC            = $53414646;
+    DISKFS_VERSION          = 1;
+    DISKFS_MAX_FILES        = 16;
+    DISKFS_SECTORS_PER_FILE = 8;
+    DISKFS_MAX_FILE_BYTES   = 4096;
+    DISKFS_NAME_MAX         = 48;
+    DISKFS_DATA_START_LBA   = 16;
+
+type
+    DiskFsSuperblock = packed record
+        magic: UInt32;
+        version: UInt32;
+        maxFiles: UInt32;
+        sectorsPerFile: UInt32;
+        reserved: array[496] of UInt8;
+    end record;
+
+    DiskFsEntry = packed record
+        used: UInt8;
+        nameLen: UInt8;
+        reserved: UInt16;
+        size: UInt32;
+        startLba: UInt32;
+        reserved2: UInt32;
+        name: array[48] of UInt8;
+    end record;
+
+function DiskFsVerifyLayout return Bool;
+function DiskFsMount return Int32;
+function DiskFsIsMounted return Bool;
+function DiskFsWasFormatted return Bool;
+
+implementation
+
+var
+    DiskFsEntries: array[16] of DiskFsEntry;
+    DiskFsMounted: Bool;
+    DiskFsFormatted: Bool;
+    DiskFsSectorBuf: array[512] of UInt8;
+
+function DiskFsVerifyLayout return Bool is
+begin
+    return (SizeOf(DiskFsSuperblock) = 512) and
+           (SizeOf(DiskFsEntry) = 64) and
+           (OffsetOf(DiskFsEntry, name) = 16);
+end DiskFsVerifyLayout;
+
+procedure DiskFsClearSectorBuf is
+var
+    i: Int32;
+begin
+    for i := 0 to 511 do
+        DiskFsSectorBuf[i] := 0;
+    end for;
+end DiskFsClearSectorBuf;
+
+procedure DiskFsCopyBytes(srcAddr: USize; dstAddr: USize; len: USize) is
+var
+    i: USize;
+    s: ^UInt8;
+    d: ^UInt8;
+begin
+    unsafe
+        i := 0;
+        while i < len do
+            s := PtrFromAddr<UInt8>(srcAddr + i);
+            d := PtrFromAddr<UInt8>(dstAddr + i);
+            d^ := s^;
+            i := i + 1;
+        end while;
+    end unsafe;
+end DiskFsCopyBytes;
+
+function DiskFsSaveDir return Bool is
+var
+    ok1: Bool;
+    ok2: Bool;
+begin
+    unsafe
+        ok1 := AtaWriteSector(1, AddrOf(@DiskFsEntries[0]));
+        ok2 := AtaWriteSector(2, AddrOf(@DiskFsEntries[8]));
+    end unsafe;
+    return ok1 and ok2;
+end DiskFsSaveDir;
+
+function DiskFsLoadDir return Bool is
+var
+    ok1: Bool;
+    ok2: Bool;
+begin
+    unsafe
+        ok1 := AtaReadSector(1, AddrOf(@DiskFsEntries[0]));
+        ok2 := AtaReadSector(2, AddrOf(@DiskFsEntries[8]));
+    end unsafe;
+    return ok1 and ok2;
+end DiskFsLoadDir;
+
+function DiskFsWriteSlotData(slot: Int32; src: ^UInt8; len: USize) return Bool is
+var
+    secIdx: Int32;
+    baseLba: UInt32;
+    fileOff: USize;
+    chunk: USize;
+    i: USize;
+    s: ^UInt8;
+begin
+    baseLba := DiskFsEntries[slot].startLba;
+    for secIdx := 0 to DISKFS_SECTORS_PER_FILE - 1 do
+        fileOff := (secIdx as USize) * 512;
+        if (fileOff < len) or (secIdx = 0) then
+            DiskFsClearSectorBuf();
+            if (src <> nil) and (fileOff < len) then
+                chunk := len - fileOff;
+                if chunk > 512 then
+                    chunk := 512;
+                end if;
+                unsafe
+                    i := 0;
+                    while i < chunk do
+                        s := PtrFromAddr<UInt8>((src as USize) + fileOff + i);
+                        DiskFsSectorBuf[i] := s^;
+                        i := i + 1;
+                    end while;
+                end unsafe;
+            end if;
+            unsafe
+                if not AtaWriteSector(baseLba + (secIdx as UInt32), AddrOf(@DiskFsSectorBuf[0])) then
+                    return false;
+                end if;
+            end unsafe;
+        end if;
+    end for;
+    return true;
+end DiskFsWriteSlotData;
+
+extern c function DiskFsReadCallback(nodeId: Int32; offset: USize; dst: ^UInt8; maxLen: USize) return USize is
+var
+    fileSize: USize;
+    toRead: USize;
+    done: USize;
+    curPos: USize;
+    secIdx: UInt32;
+    secOff: USize;
+    chunk: USize;
+    i: USize;
+    d: ^UInt8;
+begin
+    if (not DiskFsMounted) or (nodeId < 0) or (nodeId >= DISKFS_MAX_FILES) or (dst = nil) or (maxLen = 0) then
+        return 0;
+    end if;
+    if DiskFsEntries[nodeId].used = 0 then
+        return 0;
+    end if;
+
+    fileSize := DiskFsEntries[nodeId].size as USize;
+    if offset >= fileSize then
+        return 0;
+    end if;
+
+    toRead := fileSize - offset;
+    if toRead > maxLen then
+        toRead := maxLen;
+    end if;
+
+    done := 0;
+    while done < toRead do
+        curPos := offset + done;
+        secIdx := (curPos shr 9) as UInt32;
+        secOff := curPos and 511;
+        unsafe
+            if not AtaReadSector(DiskFsEntries[nodeId].startLba + secIdx, AddrOf(@DiskFsSectorBuf[0])) then
+                return done;
+            end if;
+        end unsafe;
+        chunk := 512 - secOff;
+        if chunk > (toRead - done) then
+            chunk := toRead - done;
+        end if;
+        unsafe
+            i := 0;
+            while i < chunk do
+                d := PtrFromAddr<UInt8>((dst as USize) + done + i);
+                d^ := DiskFsSectorBuf[secOff + i];
+                i := i + 1;
+            end while;
+        end unsafe;
+        done := done + chunk;
+    end while;
+
+    return done;
+end DiskFsReadCallback;
+
+extern c function DiskFsWriteCallback(nodeId: Int32; offset: USize; src: ^UInt8; len: USize) return USize is
+var
+    writeLen: USize;
+begin
+    if (not DiskFsMounted) or (nodeId < 0) or (nodeId >= DISKFS_MAX_FILES) then
+        return 0;
+    end if;
+    if (DiskFsEntries[nodeId].used = 0) or (offset <> 0) then
+        return 0;
+    end if;
+
+    writeLen := len;
+    if writeLen > DISKFS_MAX_FILE_BYTES then
+        writeLen := DISKFS_MAX_FILE_BYTES;
+    end if;
+
+    if not DiskFsWriteSlotData(nodeId, src, writeLen) then
+        return 0;
+    end if;
+
+    DiskFsEntries[nodeId].size := writeLen as UInt32;
+    if not DiskFsSaveDir() then
+        return 0;
+    end if;
+
+    return writeLen;
+end DiskFsWriteCallback;
+
+extern c function DiskFsCreateCallback(namePtr: ^UInt8; nameLen: Int32; src: ^UInt8; len: USize) return Int32 is
+var
+    slot: Int32;
+    i: Int32;
+    writeLen: USize;
+    p: ^UInt8;
+begin
+    if (not DiskFsMounted) or (namePtr = nil) or (nameLen <= 0) or (nameLen >= DISKFS_NAME_MAX) then
+        return -1;
+    end if;
+
+    slot := -1;
+    for i := 0 to DISKFS_MAX_FILES - 1 do
+        if DiskFsEntries[i].used = 0 then
+            slot := i;
+            break;
+        end if;
+    end for;
+    if slot < 0 then
+        return -1;
+    end if;
+
+    writeLen := len;
+    if writeLen > DISKFS_MAX_FILE_BYTES then
+        writeLen := DISKFS_MAX_FILE_BYTES;
+    end if;
+
+    DiskFsEntries[slot].used := 1;
+    DiskFsEntries[slot].nameLen := nameLen as UInt8;
+    DiskFsEntries[slot].reserved := 0;
+    DiskFsEntries[slot].size := writeLen as UInt32;
+    DiskFsEntries[slot].startLba := (DISKFS_DATA_START_LBA + (slot * DISKFS_SECTORS_PER_FILE)) as UInt32;
+    DiskFsEntries[slot].reserved2 := 0;
+    for i := 0 to DISKFS_NAME_MAX - 1 do
+        if i < nameLen then
+            unsafe
+                p := PtrFromAddr<UInt8>((namePtr as USize) + (i as USize));
+                DiskFsEntries[slot].name[i] := p^;
+            end unsafe;
+        else
+            DiskFsEntries[slot].name[i] := 0;
+        end if;
+    end for;
+
+    if not DiskFsWriteSlotData(slot, src, writeLen) then
+        DiskFsEntries[slot].used := 0;
+        return -1;
+    end if;
+    if not DiskFsSaveDir() then
+        DiskFsEntries[slot].used := 0;
+        return -1;
+    end if;
+
+    return slot;
+end DiskFsCreateCallback;
+
+extern c function DiskFsRemoveCallback(backendId: Int32) return Bool is
+var
+    i: Int32;
+begin
+    if (not DiskFsMounted) or (backendId < 0) or (backendId >= DISKFS_MAX_FILES) then
+        return false;
+    end if;
+    if DiskFsEntries[backendId].used = 0 then
+        return false;
+    end if;
+
+    DiskFsEntries[backendId].used := 0;
+    DiskFsEntries[backendId].nameLen := 0;
+    DiskFsEntries[backendId].size := 0;
+    for i := 0 to DISKFS_NAME_MAX - 1 do
+        DiskFsEntries[backendId].name[i] := 0;
+    end for;
+
+    return DiskFsSaveDir();
+end DiskFsRemoveCallback;
+
+procedure DiskFsClearEntries is
+var
+    i: Int32;
+    j: Int32;
+begin
+    for i := 0 to DISKFS_MAX_FILES - 1 do
+        DiskFsEntries[i].used := 0;
+        DiskFsEntries[i].nameLen := 0;
+        DiskFsEntries[i].reserved := 0;
+        DiskFsEntries[i].size := 0;
+        DiskFsEntries[i].startLba := (DISKFS_DATA_START_LBA + (i * DISKFS_SECTORS_PER_FILE)) as UInt32;
+        DiskFsEntries[i].reserved2 := 0;
+        for j := 0 to DISKFS_NAME_MAX - 1 do
+            DiskFsEntries[i].name[j] := 0;
+        end for;
+    end for;
+end DiskFsClearEntries;
+
+function DiskFsMount return Int32 is
+var
+    sb: ^DiskFsSuperblock;
+    magic: UInt32;
+    version: UInt32;
+    mounted: Int32;
+    i: Int32;
+    j: Int32;
+    nLen: Int32;
+    tmpName: array[48] of UInt8 := Default(array[48] of UInt8);
+    vfsIdx: Int32;
+begin
+    DiskFsMounted := false;
+    DiskFsFormatted := false;
+    DiskFsClearEntries();
+
+    if not AtaIsPresent() then
+        return 0;
+    end if;
+
+    DiskFsClearSectorBuf();
+    unsafe
+        if not AtaReadSector(0, AddrOf(@DiskFsSectorBuf[0])) then
+            return 0;
+        end if;
+        sb := PtrFromAddr<DiskFsSuperblock>(AddrOf(@DiskFsSectorBuf[0]));
+        magic := sb^.magic;
+        version := sb^.version;
+    end unsafe;
+
+    if (magic <> DISKFS_MAGIC) or (version <> DISKFS_VERSION) then
+        DiskFsClearSectorBuf();
+        unsafe
+            sb := PtrFromAddr<DiskFsSuperblock>(AddrOf(@DiskFsSectorBuf[0]));
+            sb^.magic := DISKFS_MAGIC;
+            sb^.version := DISKFS_VERSION;
+            sb^.maxFiles := DISKFS_MAX_FILES;
+            sb^.sectorsPerFile := DISKFS_SECTORS_PER_FILE;
+            if not AtaWriteSector(0, AddrOf(@DiskFsSectorBuf[0])) then
+                return 0;
+            end if;
+        end unsafe;
+        DiskFsClearEntries();
+        if not DiskFsSaveDir() then
+            return 0;
+        end if;
+        DiskFsMounted := true;
+        DiskFsFormatted := true;
+        VfsSetWritableBackend(DiskFsCreateCallback, DiskFsRemoveCallback, DiskFsReadCallback, DiskFsWriteCallback);
+        return 0;
+    end if;
+
+    if not DiskFsLoadDir() then
+        return 0;
+    end if;
+
+    DiskFsMounted := true;
+    VfsSetWritableBackend(DiskFsCreateCallback, DiskFsRemoveCallback, DiskFsReadCallback, DiskFsWriteCallback);
+
+    mounted := 0;
+    for i := 0 to DISKFS_MAX_FILES - 1 do
+        if DiskFsEntries[i].used <> 0 then
+            nLen := DiskFsEntries[i].nameLen as Int32;
+            if (nLen > 0) and (nLen < DISKFS_NAME_MAX) then
+                for j := 0 to nLen - 1 do
+                    tmpName[j] := DiskFsEntries[i].name[j];
+                end for;
+                vfsIdx := VfsRegisterWritableFile(
+                    SubSpan(SpanFromArray(tmpName), 0, nLen),
+                    DiskFsEntries[i].size as USize,
+                    i,
+                    DiskFsReadCallback,
+                    DiskFsWriteCallback
+                );
+                if vfsIdx >= 0 then
+                    mounted := mounted + 1;
+                end if;
+            end if;
+        end if;
+    end for;
+
+    return mounted;
+end DiskFsMount;
+
+function DiskFsIsMounted return Bool is
+begin
+    return DiskFsMounted;
+end DiskFsIsMounted;
+
+function DiskFsWasFormatted return Bool is
+begin
+    return DiskFsFormatted;
+end DiskFsWasFormatted;
+
+end diskfs.

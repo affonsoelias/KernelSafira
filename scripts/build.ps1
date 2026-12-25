@@ -1,4 +1,4 @@
-# ==============================================================================
+﻿# ==============================================================================
 # Kernel Safira — build.ps1
 # PowerShell script for automated kernel build and linking
 # Pipeline: GAS (Intel) + DelSafe -> Free Pascal ou C99 (Clang/GCC ELF) + GNU LD
@@ -51,8 +51,8 @@ if ($Backend -eq "pascal") {
     if (-not (Test-Path $GenCDir)) { New-Item -ItemType Directory -Path $GenCDir | Out-Null }
 }
 
-# 2. Assemble boot and ISR routines with GNU Assembler (GAS - Intel syntax)
-Write-Host "[1/6] Assembling boot.s and isr.s with GNU Assembler (GAS - Intel)..." -ForegroundColor Yellow
+# 2. Assemble boot, ISR, AP trampoline, and 8x16 font routines with GNU Assembler (GAS - Intel syntax)
+Write-Host "[1/6] Assembling boot.s, isr.s, ap_trampoline.s, and font8x16.s with GNU Assembler (GAS - Intel)..." -ForegroundColor Yellow
 $bootSource = Join-Path $SrcDir "boot\boot.s"
 $bootObj = Join-Path $BuildDir "boot.o"
 & $AS_BIN $bootSource -o $bootObj
@@ -63,22 +63,41 @@ $isrObj = Join-Path $BuildDir "isr.o"
 & $AS_BIN $isrSource -o $isrObj
 if ($LASTEXITCODE -ne 0) { throw "Failed to assemble isr.s with GAS" }
 
+$apTrampSource = Join-Path $SrcDir "arch\ap_trampoline.s"
+$apTrampObj = Join-Path $BuildDir "ap_trampoline.o"
+& $AS_BIN $apTrampSource -o $apTrampObj
+if ($LASTEXITCODE -ne 0) { throw "Failed to assemble ap_trampoline.s with GAS" }
+
+$fontSource = Join-Path $SrcDir "drivers\font8x16.s"
+$fontObj = Join-Path $BuildDir "font8x16.o"
+& $AS_BIN $fontSource -o $fontObj
+if ($LASTEXITCODE -ne 0) { throw "Failed to assemble font8x16.s with GAS" }
+
 $delsModules = @(
     (Join-Path $SrcDir "arch\ports.dels"),
     (Join-Path $SrcDir "sched\spinlock.dels"),
     (Join-Path $SrcDir "drivers\serial.dels"),
-    (Join-Path $SrcDir "drivers\console.dels"),
     (Join-Path $SrcDir "arch\gdt.dels"),
     (Join-Path $SrcDir "arch\pic.dels"),
     (Join-Path $SrcDir "drivers\pit.dels"),
     (Join-Path $SrcDir "drivers\keyboard.dels"),
+    (Join-Path $SrcDir "drivers\pci.dels"),
+    (Join-Path $SrcDir "drivers\ata.dels"),
     (Join-Path $SrcDir "mm\multiboot.dels"),
     (Join-Path $SrcDir "mm\pmm.dels"),
     (Join-Path $SrcDir "mm\heap.dels"),
     (Join-Path $SrcDir "mm\vmm.dels"),
+    (Join-Path $SrcDir "arch\acpi.dels"),
+    (Join-Path $SrcDir "arch\apic.dels"),
+    (Join-Path $SrcDir "drivers\fb.dels"),
+    (Join-Path $SrcDir "drivers\console.dels"),
+    (Join-Path $SrcDir "drivers\e1000.dels"),
+    (Join-Path $SrcDir "net\net.dels"),
     (Join-Path $SrcDir "fs\vfs.dels"),
     (Join-Path $SrcDir "fs\tarfs.dels"),
+    (Join-Path $SrcDir "fs\diskfs.dels"),
     (Join-Path $SrcDir "sched\sched.dels"),
+    (Join-Path $SrcDir "ipc\pipe.dels"),
     (Join-Path $SrcDir "fs\elf64.dels"),
     (Join-Path $SrcDir "sched\syscall.dels"),
     (Join-Path $SrcDir "arch\idt.dels"),
@@ -110,23 +129,32 @@ if ($Backend -eq "pascal") {
     if ($LASTEXITCODE -ne 0) { throw "Failed to compile system.pas" }
 
     # 5. Compile DelSafe-generated Pascal units in dependency order
-    Write-Host "[4/6] Compiling generated Pascal units (ports, spinlock, serial, console, gdt, pic, pit, keyboard, multiboot, pmm, heap, vmm, vfs, tarfs, sched, elf64, syscall, idt, shell, kernel)..." -ForegroundColor Yellow
+    Write-Host "[4/6] Compiling generated Pascal units (ports, spinlock, serial, gdt, pic, pit, keyboard, pci, ata, multiboot, pmm, heap, vmm, acpi, apic, fb, console, e1000, net, vfs, tarfs, diskfs, sched, pipe, elf64, syscall, idt, shell, kernel)..." -ForegroundColor Yellow
     $genUnits = @(
         (Join-Path $GenDir "ports.pas"),
         (Join-Path $GenDir "spinlock.pas"),
         (Join-Path $GenDir "serial.pas"),
-        (Join-Path $GenDir "console.pas"),
         (Join-Path $GenDir "gdt.pas"),
         (Join-Path $GenDir "pic.pas"),
         (Join-Path $GenDir "pit.pas"),
         (Join-Path $GenDir "keyboard.pas"),
+        (Join-Path $GenDir "pci.pas"),
+        (Join-Path $GenDir "ata.pas"),
         (Join-Path $GenDir "multiboot.pas"),
         (Join-Path $GenDir "pmm.pas"),
         (Join-Path $GenDir "heap.pas"),
         (Join-Path $GenDir "vmm.pas"),
+        (Join-Path $GenDir "acpi.pas"),
+        (Join-Path $GenDir "apic.pas"),
+        (Join-Path $GenDir "fb.pas"),
+        (Join-Path $GenDir "console.pas"),
+        (Join-Path $GenDir "e1000.pas"),
+        (Join-Path $GenDir "net.pas"),
         (Join-Path $GenDir "vfs.pas"),
         (Join-Path $GenDir "tarfs.pas"),
+        (Join-Path $GenDir "diskfs.pas"),
         (Join-Path $GenDir "sched.pas"),
+        (Join-Path $GenDir "pipe.pas"),
         (Join-Path $GenDir "elf64.pas"),
         (Join-Path $GenDir "syscall.pas"),
         (Join-Path $GenDir "idt.pas"),
@@ -141,23 +169,34 @@ if ($Backend -eq "pascal") {
     $objects = @(
         $bootObj,
         $isrObj,
+        $apTrampObj,
+        $fontObj,
         (Join-Path $BuildDir "kernel.o"),
         (Join-Path $BuildDir "shell.o"),
         (Join-Path $BuildDir "idt.o"),
         (Join-Path $BuildDir "syscall.o"),
         (Join-Path $BuildDir "elf64.o"),
+        (Join-Path $BuildDir "pipe.o"),
         (Join-Path $BuildDir "sched.o"),
+        (Join-Path $BuildDir "diskfs.o"),
         (Join-Path $BuildDir "tarfs.o"),
         (Join-Path $BuildDir "vfs.o"),
+        (Join-Path $BuildDir "net.o"),
+        (Join-Path $BuildDir "e1000.o"),
+        (Join-Path $BuildDir "console.o"),
+        (Join-Path $BuildDir "fb.o"),
+        (Join-Path $BuildDir "apic.o"),
+        (Join-Path $BuildDir "acpi.o"),
         (Join-Path $BuildDir "vmm.o"),
         (Join-Path $BuildDir "heap.o"),
         (Join-Path $BuildDir "pmm.o"),
         (Join-Path $BuildDir "multiboot.o"),
+        (Join-Path $BuildDir "ata.o"),
+        (Join-Path $BuildDir "pci.o"),
         (Join-Path $BuildDir "keyboard.o"),
         (Join-Path $BuildDir "pit.o"),
         (Join-Path $BuildDir "pic.o"),
         (Join-Path $BuildDir "gdt.o"),
-        (Join-Path $BuildDir "console.o"),
         (Join-Path $BuildDir "serial.o"),
         (Join-Path $BuildDir "spinlock.o"),
         (Join-Path $BuildDir "ports.o"),
@@ -205,8 +244,8 @@ if ($Backend -eq "pascal") {
     }
 
     # 5. Compile generated C units into ELF64 objects
-    Write-Host "[4/6] Compiling generated C99 units (ports, spinlock, serial, console, gdt, pic, pit, keyboard, multiboot, pmm, heap, vmm, vfs, tarfs, sched, elf64, syscall, idt, shell, kernel)..." -ForegroundColor Yellow
-    $cModules = @("ports", "spinlock", "serial", "console", "gdt", "pic", "pit", "keyboard", "multiboot", "pmm", "heap", "vmm", "vfs", "tarfs", "sched", "elf64", "syscall", "idt", "shell", "kernel")
+    Write-Host "[4/6] Compiling generated C99 units (ports, spinlock, serial, gdt, pic, pit, keyboard, pci, ata, multiboot, pmm, heap, vmm, acpi, apic, fb, console, e1000, net, vfs, tarfs, diskfs, sched, pipe, elf64, syscall, idt, shell, kernel)..." -ForegroundColor Yellow
+    $cModules = @("ports", "spinlock", "serial", "gdt", "pic", "pit", "keyboard", "pci", "ata", "multiboot", "pmm", "heap", "vmm", "acpi", "apic", "fb", "console", "e1000", "net", "vfs", "tarfs", "diskfs", "sched", "pipe", "elf64", "syscall", "idt", "shell", "kernel")
     foreach ($m in $cModules) {
         $srcC = Join-Path $GenCDir "$m.c"
         $outObj = Join-Path $BuildDir "$m.o"
@@ -217,23 +256,34 @@ if ($Backend -eq "pascal") {
     $objects = @(
         $bootObj,
         $isrObj,
+        $apTrampObj,
+        $fontObj,
         (Join-Path $BuildDir "kernel.o"),
         (Join-Path $BuildDir "shell.o"),
         (Join-Path $BuildDir "idt.o"),
         (Join-Path $BuildDir "syscall.o"),
         (Join-Path $BuildDir "elf64.o"),
+        (Join-Path $BuildDir "pipe.o"),
         (Join-Path $BuildDir "sched.o"),
+        (Join-Path $BuildDir "diskfs.o"),
         (Join-Path $BuildDir "tarfs.o"),
         (Join-Path $BuildDir "vfs.o"),
+        (Join-Path $BuildDir "net.o"),
+        (Join-Path $BuildDir "e1000.o"),
+        (Join-Path $BuildDir "console.o"),
+        (Join-Path $BuildDir "fb.o"),
+        (Join-Path $BuildDir "apic.o"),
+        (Join-Path $BuildDir "acpi.o"),
         (Join-Path $BuildDir "vmm.o"),
         (Join-Path $BuildDir "heap.o"),
         (Join-Path $BuildDir "pmm.o"),
         (Join-Path $BuildDir "multiboot.o"),
+        (Join-Path $BuildDir "ata.o"),
+        (Join-Path $BuildDir "pci.o"),
         (Join-Path $BuildDir "keyboard.o"),
         (Join-Path $BuildDir "pit.o"),
         (Join-Path $BuildDir "pic.o"),
         (Join-Path $BuildDir "gdt.o"),
-        (Join-Path $BuildDir "console.o"),
         (Join-Path $BuildDir "serial.o"),
         (Join-Path $BuildDir "spinlock.o"),
         (Join-Path $BuildDir "ports.o")
@@ -252,17 +302,113 @@ if ($LASTEXITCODE -ne 0) { throw "objcopy failed while wrapping Multiboot contai
 
 $size = (Get-Item $kernelElf).Length
 
-# 8. Build Ring 3 user program (hello.elf) and pack initrd.tar (POSIX USTAR)
+# 8. Build Ring 3 user programs (hello.elf + DelSafe fib.elf/shell_user.elf) and pack initrd.tar (POSIX USTAR)
 $UserDir = Join-Path $ProjectDir "user"
 $UserHelloS = Join-Path $UserDir "hello.s"
+$UserCrt0S = Join-Path $UserDir "crt0.s"
 $UserLd = Join-Path $UserDir "user.ld"
+$UserGenDir = Join-Path $BuildDir "user_gen"
+$UserObjDir = Join-Path $BuildDir "user_obj"
 $UserHelloObj = Join-Path $BuildDir "hello_user.o"
 $UserHelloElf = Join-Path $BuildDir "hello.elf"
+$UserCrt0Obj = Join-Path $BuildDir "crt0.o"
+$UserElfs = @()
+
 if ((Test-Path $UserHelloS) -and (Test-Path $UserLd)) {
     & $AS_BIN $UserHelloS -o $UserHelloObj
     if ($LASTEXITCODE -ne 0) { throw "Failed to assemble user\hello.s with GAS" }
     & $LD_BIN -T $UserLd -z "max-page-size=0x1000" -static $UserHelloObj -o $UserHelloElf
     if ($LASTEXITCODE -ne 0) { throw "Failed to link user\hello.elf with ld" }
+    $UserElfs += Get-Item $UserHelloElf
+}
+
+if ((Test-Path $UserCrt0S) -and (Test-Path $UserLd)) {
+    & $AS_BIN $UserCrt0S -o $UserCrt0Obj
+    if ($LASTEXITCODE -ne 0) { throw "Failed to assemble user\crt0.s with GAS" }
+
+    New-Item -ItemType Directory -Path $UserGenDir -Force | Out-Null
+    New-Item -ItemType Directory -Path $UserObjDir -Force | Out-Null
+
+    $userDelsModules = @(
+        (Join-Path $UserDir "libuser.dels"),
+        (Join-Path $UserDir "fib.dels"),
+        (Join-Path $UserDir "shell_user.dels"),
+        (Join-Path $UserDir "pipe_prod.dels"),
+        (Join-Path $UserDir "pipe_cons.dels")
+    )
+
+    if ($Backend -eq "pascal") {
+        Push-Location $ProjectDir
+        try {
+            foreach ($umod in $userDelsModules) {
+                & $DELSAFEC_BIN emit pascal $umod --unit --freestanding --silent --out-dir="$UserGenDir"
+                if ($LASTEXITCODE -ne 0) { throw "Failed to transpile user module $umod with DelSafe" }
+            }
+        } finally {
+            Pop-Location
+        }
+
+        Copy-Item (Join-Path $BuildDir "system.ppu") (Join-Path $UserObjDir "system.ppu") -Force
+        Copy-Item (Join-Path $BuildDir "system.o") (Join-Path $UserObjDir "system.o") -Force
+
+        foreach ($uname in @("libuser", "fib", "shell_user", "pipe_prod", "pipe_cons")) {
+            $uPas = Join-Path $UserGenDir "$uname.pas"
+            & $FPC_BIN -n -Tlinux -Cn -O1 -FD"$BINUTILS_DIR" -XPx86_64-elf- -Fu"$UserObjDir" -FE"$UserObjDir" -FU"$UserObjDir" $uPas
+            if ($LASTEXITCODE -ne 0) { throw "Failed to compile user unit $uPas with FPC" }
+        }
+
+        foreach ($uapp in @("fib", "shell_user", "pipe_prod", "pipe_cons")) {
+            $uElf = Join-Path $BuildDir "$uapp.elf"
+            $uObjs = @(
+                $UserCrt0Obj,
+                (Join-Path $UserObjDir "$uapp.o"),
+                (Join-Path $UserObjDir "libuser.o"),
+                (Join-Path $UserObjDir "system.o")
+            )
+            & $LD_BIN -T $UserLd -z "max-page-size=0x1000" -static $uObjs -o $uElf
+            if ($LASTEXITCODE -ne 0) { throw "Failed to link user/$uapp.elf with ld" }
+            $UserElfs += Get-Item $uElf
+        }
+    } else {
+        Push-Location $ProjectDir
+        try {
+            foreach ($umod in $userDelsModules) {
+                & $DELSAFEC_BIN emit c $umod --unit --freestanding --silent --out-dir="$UserGenDir"
+                if ($LASTEXITCODE -ne 0) { throw "Failed to transpile user module $umod to C99 with DelSafe" }
+            }
+        } finally {
+            Pop-Location
+        }
+
+        $uCcArgsBase = @(
+            "-std=c99", "-ffreestanding", "-masm=intel", "-mcmodel=small",
+            "-mno-red-zone", "-mno-sse", "-mno-sse2", "-mno-mmx",
+            "-fno-stack-protector", "-fno-pic", "-fno-pie", "-O1",
+            "-I$UserGenDir", "-c"
+        )
+        if ($CLANG_BIN) {
+            $uCcArgsBase = @("--target=x86_64-none-elf", "-Wno-parentheses-equality") + $uCcArgsBase
+        }
+
+        foreach ($uname in @("libuser", "fib", "shell_user", "pipe_prod", "pipe_cons")) {
+            $uSrcC = Join-Path $UserGenDir "$uname.c"
+            $uOutObj = Join-Path $UserObjDir "$uname.o"
+            & $CC_BIN @uCcArgsBase $uSrcC -o $uOutObj
+            if ($LASTEXITCODE -ne 0) { throw "Failed to compile user unit $uSrcC with $CC_BIN" }
+        }
+
+        foreach ($uapp in @("fib", "shell_user", "pipe_prod", "pipe_cons")) {
+            $uElf = Join-Path $BuildDir "$uapp.elf"
+            $uObjs = @(
+                $UserCrt0Obj,
+                (Join-Path $UserObjDir "$uapp.o"),
+                (Join-Path $UserObjDir "libuser.o")
+            )
+            & $LD_BIN -T $UserLd -z "max-page-size=0x1000" -static $uObjs -o $uElf
+            if ($LASTEXITCODE -ne 0) { throw "Failed to link user/$uapp.elf with ld" }
+            $UserElfs += Get-Item $uElf
+        }
+    }
 }
 
 $InitrdDir = Join-Path $ProjectDir "initrd"
@@ -271,8 +417,8 @@ if (Test-Path $InitrdDir) {
     $tarStream = New-Object System.IO.MemoryStream
     $initrdFiles = @()
     $initrdFiles += Get-ChildItem -Path $InitrdDir -File | Sort-Object Name
-    if (Test-Path $UserHelloElf) {
-        $initrdFiles += Get-Item $UserHelloElf
+    foreach ($ue in $UserElfs) {
+        $initrdFiles += $ue
     }
     foreach ($f in $initrdFiles) {
         $data = [System.IO.File]::ReadAllBytes($f.FullName)
@@ -318,6 +464,13 @@ if (Test-Path $InitrdDir) {
     $tarStream.Dispose()
     $tarSize = (Get-Item $InitrdTar).Length
     Write-Host "[INITRD] USTAR archive generated at: $InitrdTar ($tarSize bytes)" -ForegroundColor Cyan
+}
+
+# 9. Ensure persistent 1 MB raw ATA disk image exists for interactive QEMU sessions
+$DiskImg = Join-Path $BuildDir "disk.img"
+if (-not (Test-Path $DiskImg)) {
+    [System.IO.File]::WriteAllBytes($DiskImg, (New-Object byte[] (1024 * 1024)))
+    Write-Host "[DISK] Created 1 MB raw IDE disk image at: $DiskImg" -ForegroundColor Cyan
 }
 
 Write-Host ""

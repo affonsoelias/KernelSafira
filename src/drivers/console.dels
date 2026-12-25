@@ -3,6 +3,7 @@ module console;
 interface
 
 import ports;
+import fb;
 
 const
     VGA_WIDTH  = 80;
@@ -58,6 +59,8 @@ var
     CursorX: Int32;
     CursorY: Int32;
     CurrentColor: UInt8;
+    CurrentFg: UInt8;
+    CurrentBg: UInt8;
 
 function VgaCellPtr(cellIndex: Int32) return ^UInt16 is
 var
@@ -103,7 +106,9 @@ end ConsoleSetCursor;
 
 procedure ConsoleSetColor(foreground: UInt8; background: UInt8) is
 begin
-    CurrentColor := ((foreground and $0F) or ((background and $07) shl 4)) as UInt8;
+    CurrentFg := foreground and $0F;
+    CurrentBg := background and $07;
+    CurrentColor := (CurrentFg or (CurrentBg shl 4)) as UInt8;
 end ConsoleSetColor;
 
 procedure ConsoleClear is
@@ -111,6 +116,12 @@ var
     i: Int32;
     blank: UInt16;
 begin
+    if FbIsActive() then
+        FbConsoleClear(CurrentBg);
+        CursorX := 0;
+        CursorY := 0;
+        return;
+    end if;
     blank := (32 as UInt16) or ((CurrentColor as UInt16) shl 8);
     unsafe
         for i := 0 to (VGA_WIDTH * VGA_HEIGHT) - 1 do
@@ -157,6 +168,10 @@ end Scroll;
 
 procedure ConsoleWriteChar(c: Char) is
 begin
+    if FbIsActive() then
+        FbConsoleWriteChar(c, CurrentFg, CurrentBg);
+        return;
+    end if;
     if c = '\n' then
         CursorX := 0;
         Inc(CursorY);

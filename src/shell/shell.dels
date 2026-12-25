@@ -7,9 +7,15 @@ import serial;
 import console;
 import pit;
 import keyboard;
+import pci;
 import pmm;
 import heap;
 import vmm;
+import acpi;
+import apic;
+import fb;
+import e1000;
+import net;
 import vfs;
 import sched;
 import elf64;
@@ -40,7 +46,16 @@ const
     CMD_CAT     = 9;
     CMD_USER    = 10;
     CMD_EXEC    = 11;
+    CMD_EXECBG  = 12;
+    CMD_WRITE   = 13;
+    CMD_RM      = 14;
+    CMD_LSPCI   = 15;
+    CMD_NETINFO = 16;
+    CMD_PING    = 17;
+    CMD_CPUINFO = 18;
+    CMD_FBINFO  = 19;
     CMD_UNKNOWN = -1;
+    SHELL_HEX_DIGITS: CStr = "0123456789ABCDEF";
 
 procedure ShellWriteBothStr(s: CStr) is
 begin
@@ -184,6 +199,22 @@ begin
         return CMD_USER;
     else if ShellSpanEqualsCStr(cmdTok, "exec") then
         return CMD_EXEC;
+    else if ShellSpanEqualsCStr(cmdTok, "execbg") then
+        return CMD_EXECBG;
+    else if ShellSpanEqualsCStr(cmdTok, "write") then
+        return CMD_WRITE;
+    else if ShellSpanEqualsCStr(cmdTok, "rm") then
+        return CMD_RM;
+    else if ShellSpanEqualsCStr(cmdTok, "lspci") then
+        return CMD_LSPCI;
+    else if ShellSpanEqualsCStr(cmdTok, "netinfo") then
+        return CMD_NETINFO;
+    else if ShellSpanEqualsCStr(cmdTok, "ping") then
+        return CMD_PING;
+    else if ShellSpanEqualsCStr(cmdTok, "cpuinfo") then
+        return CMD_CPUINFO;
+    else if ShellSpanEqualsCStr(cmdTok, "fbinfo") then
+        return CMD_FBINFO;
     end if;
     return CMD_UNKNOWN;
 end ShellMatchCommandId;
@@ -199,7 +230,15 @@ begin
     ShellWriteBothLn("  cat <file> - Display the contents of a file in VFS");
     ShellWriteBothLn("  user       - Run demo task in Ring 3 via int 0x80");
     ShellWriteBothLn("  exec <elf> - Load and execute an ELF64 binary from VFS in Ring 3");
-    ShellWriteBothLn("  clear      - Clear the VGA console");
+    ShellWriteBothLn("  execbg <e> - Spawn an ELF64 binary in the background (Ring 3)");
+    ShellWriteBothLn("  write <f> <txt> - Create or overwrite a file on persistent DiskFS");
+    ShellWriteBothLn("  rm <file>  - Remove a file from persistent DiskFS");
+    ShellWriteBothLn("  lspci      - List enumerated PCI devices (Bus 0)");
+    ShellWriteBothLn("  netinfo    - Display E1000 NIC MAC, IP, Gateway, and TX/RX stats");
+    ShellWriteBothLn("  ping <ip>  - Send 3 ICMP Echo requests (default: 10.0.2.2)");
+    ShellWriteBothLn("  cpuinfo    - Display ACPI, Local APIC/IOAPIC, and SMP status");
+    ShellWriteBothLn("  fbinfo     - Display BGA linear framebuffer and font status");
+    ShellWriteBothLn("  clear      - Clear the console");
     ShellWriteBothLn("  test       - Run live PMM + Heap self-check");
     ShellWriteBothLn("  reboot     - Reboot the machine via the 8042 controller");
 end ShellCmdHelp;
@@ -268,6 +307,10 @@ begin
                 ShellWriteBothStr("READY   ");
             else if st = TASK_FINISHED then
                 ShellWriteBothStr("FINISHED");
+            else if st = TASK_SLEEPING then
+                ShellWriteBothStr("SLEEPING");
+            else if st = TASK_BLOCKED then
+                ShellWriteBothStr("BLOCKED ");
             else
                 ShellWriteBothStr("OTHER   ");
             end if;
@@ -414,11 +457,9 @@ begin
         return;
     end if;
 
-    guard := 0;
-    while (SchedGetTaskState(tid) <> TASK_FINISHED) and (guard < 400) do
+    while SchedGetTaskState(tid) <> TASK_FINISHED do
         TaskYield();
         HaltCpu();
-        guard := guard + 1;
     end while;
 
     code := SchedGetTaskExitCode(tid);
@@ -450,11 +491,9 @@ begin
         return;
     end if;
 
-    guard := 0;
-    while (SchedGetTaskState(tid) <> TASK_FINISHED) and (guard < 400) do
+    while SchedGetTaskState(tid) <> TASK_FINISHED do
         TaskYield();
         HaltCpu();
-        guard := guard + 1;
     end while;
 
     code := SchedGetTaskExitCode(tid);
@@ -466,6 +505,275 @@ begin
     ShellWriteBothDec(code as UInt64);
     ShellWriteBothLn(").");
 end ShellCmdExec;
+
+procedure ShellCmdExecBg(argSpan: Span<UInt8>) is
+var
+    tid: Int32;
+begin
+    if (argSpan.len as Int32) = 0 then
+        ShellWriteBothLn("Usage: execbg <file.elf>");
+        return;
+    end if;
+
+    SchedReapFinished();
+    tid := Elf64SpawnFromVfs(argSpan);
+    if tid <= 0 then
+        ShellWriteBothLn("Failed to load ELF64 from VFS.");
+        return;
+    end if;
+
+    ShellWriteBothStr("[EXECBG] Spawned background ELF64 task #");
+    ShellWriteBothDec(tid as UInt64);
+    ShellWriteBothLn(".");
+end ShellCmdExecBg;
+
+procedure ShellCmdWrite(argSpan: Span<UInt8>) is
+var
+    nameTok: Span<UInt8>;
+    textSpan: Span<UInt8>;
+    textLen: Int32;
+    buf: array[128] of UInt8 := Default(array[128] of UInt8);
+    i: Int32;
+    nodeIdx: Int32;
+begin
+    nameTok := ShellFirstToken(argSpan);
+    textSpan := ShellArgsAfterFirstToken(argSpan);
+    if ((nameTok.len as Int32) = 0) or ((textSpan.len as Int32) = 0) then
+        ShellWriteBothLn("Usage: write <file> <text>");
+        return;
+    end if;
+
+    textLen := textSpan.len as Int32;
+    if textLen > 128 then
+        textLen := 128;
+    end if;
+    for i := 0 to textLen - 1 do
+        buf[i] := textSpan[i];
+    end for;
+
+    unsafe
+        nodeIdx := VfsCreateAndWrite(nameTok, PtrFromAddr<UInt8>(AddrOf(@buf[0])), textLen as USize);
+    end unsafe;
+    if nodeIdx < 0 then
+        ShellWriteBothLn("Failed to write file (read-only or disk full).");
+        return;
+    end if;
+
+    ShellWriteBothStr("[DISKFS] Wrote ");
+    ShellWriteBothDec(textLen as UInt64);
+    ShellWriteBothLn(" bytes.");
+end ShellCmdWrite;
+
+procedure ShellCmdRm(argSpan: Span<UInt8>) is
+begin
+    if (argSpan.len as Int32) = 0 then
+        ShellWriteBothLn("Usage: rm <file>");
+        return;
+    end if;
+    if VfsRemoveBySpan(argSpan) then
+        ShellWriteBothLn("[DISKFS] File removed.");
+    else
+        ShellWriteBothLn("Failed to remove file (not found or read-only).");
+    end if;
+end ShellCmdRm;
+
+procedure ShellCmdLsPci is
+var
+    cnt: Int32;
+    i: Int32;
+    dev: PciDeviceInfo;
+begin
+    cnt := PciGetDeviceCount();
+    ShellWriteBothStr("PCI Devices (");
+    ShellWriteBothDec(cnt as UInt64);
+    ShellWriteBothLn("):");
+    for i := 0 to cnt - 1 do
+        unsafe
+            if PciGetDevice(i, @dev) then
+                ShellWriteBothStr("  ");
+                ShellWriteBothDec(dev.bus as UInt64);
+                ShellWriteBothStr(":");
+                ShellWriteBothDec(dev.slot as UInt64);
+                ShellWriteBothStr(".");
+                ShellWriteBothDec(dev.func as UInt64);
+                ShellWriteBothStr(" vendor=");
+                ShellWriteBothHex(dev.vendorId as UInt64);
+                ShellWriteBothStr(" dev=");
+                ShellWriteBothHex(dev.deviceId as UInt64);
+                ShellWriteBothStr(" class=");
+                ShellWriteBothDec(dev.classCode as UInt64);
+                ShellWriteBothStr(":");
+                ShellWriteBothDec(dev.subClass as UInt64);
+                ShellWriteBothNewLine();
+            end if;
+        end unsafe;
+    end for;
+end ShellCmdLsPci;
+
+procedure ShellWriteByteHex(b: UInt8) is
+begin
+    ShellWriteBothChar(SHELL_HEX_DIGITS[(b shr 4) and $0F]);
+    ShellWriteBothChar(SHELL_HEX_DIGITS[b and $0F]);
+end ShellWriteByteHex;
+
+procedure ShellWriteIpv4(ip: Span<UInt8>) is
+begin
+    ShellWriteBothDec(ip[0] as UInt64);
+    ShellWriteBothChar('.');
+    ShellWriteBothDec(ip[1] as UInt64);
+    ShellWriteBothChar('.');
+    ShellWriteBothDec(ip[2] as UInt64);
+    ShellWriteBothChar('.');
+    ShellWriteBothDec(ip[3] as UInt64);
+end ShellWriteIpv4;
+
+procedure ShellCmdNetInfo is
+var
+    mac: array[6] of UInt8 := Default(array[6] of UInt8);
+    ip: array[4] of UInt8 := Default(array[4] of UInt8);
+    gw: array[4] of UInt8 := Default(array[4] of UInt8);
+    i: Int32;
+begin
+    if not E1000IsPresent() then
+        ShellWriteBothLn("E1000 NIC not detected.");
+        return;
+    end if;
+    E1000GetMac(SpanFromArray(mac));
+    NetGetIp(SpanFromArray(ip));
+    NetGetGateway(SpanFromArray(gw));
+
+    ShellWriteBothStr("NIC E1000 : MAC=");
+    for i := 0 to 5 do
+        if i > 0 then
+            ShellWriteBothChar(':');
+        end if;
+        ShellWriteByteHex(mac[i]);
+    end for;
+    ShellWriteBothNewLine();
+
+    ShellWriteBothStr("IPv4      : ");
+    ShellWriteIpv4(SpanFromArray(ip));
+    ShellWriteBothStr(" | Gateway=");
+    ShellWriteIpv4(SpanFromArray(gw));
+    ShellWriteBothNewLine();
+
+    ShellWriteBothStr("Packets   : tx=");
+    ShellWriteBothDec(E1000GetTxCount());
+    ShellWriteBothStr(" | rx=");
+    ShellWriteBothDec(E1000GetRxCount());
+    ShellWriteBothNewLine();
+end ShellCmdNetInfo;
+
+procedure ShellCmdPing(argSpan: Span<UInt8>) is
+var
+    targetIp: array[4] of UInt8 := Default(array[4] of UInt8);
+    seq: UInt16;
+    rttTicks: UInt64;
+    ok: Bool;
+begin
+    if not NetIsReady() then
+        ShellWriteBothLn("Network stack is not ready.");
+        return;
+    end if;
+    if (argSpan.len as Int32) = 0 then
+        NetGetGateway(SpanFromArray(targetIp));
+    else
+        if not NetParseIpv4(argSpan, SpanFromArray(targetIp)) then
+            ShellWriteBothLn("Usage: ping <a.b.c.d>");
+            return;
+        end if;
+    end if;
+
+    ShellWriteBothStr("PING ");
+    ShellWriteIpv4(SpanFromArray(targetIp));
+    ShellWriteBothLn(" (3 ICMP echo requests):");
+
+    for seq := 1 to 3 do
+        rttTicks := 0;
+        unsafe
+            ok := NetPing(targetIp[0], targetIp[1], targetIp[2], targetIp[3], seq, @rttTicks);
+        end unsafe;
+        if ok then
+            ShellWriteBothStr("  Reply from ");
+            ShellWriteIpv4(SpanFromArray(targetIp));
+            ShellWriteBothStr(": seq=");
+            ShellWriteBothDec(seq as UInt64);
+            ShellWriteBothStr(" time=");
+            ShellWriteBothDec(rttTicks * 10);
+            ShellWriteBothLn(" ms");
+        else
+            ShellWriteBothStr("  Request timeout for seq=");
+            ShellWriteBothDec(seq as UInt64);
+            ShellWriteBothNewLine();
+        end if;
+    end for;
+end ShellCmdPing;
+
+procedure ShellCmdCpuInfo is
+begin
+    if not AcpiIsPresent() then
+        ShellWriteBothLn("ACPI tables not detected.");
+        return;
+    end if;
+
+    ShellWriteBothStr("ACPI      : rsdp=");
+    ShellWriteBothHex(AcpiGetRsdpAddr() as UInt64);
+    ShellWriteBothStr(" | rsdt=");
+    ShellWriteBothHex(AcpiGetRsdtAddr() as UInt64);
+    ShellWriteBothStr(" | madt=");
+    ShellWriteBothHex(AcpiGetMadtAddr() as UInt64);
+    ShellWriteBothNewLine();
+
+    ShellWriteBothStr("APIC      : enabled=");
+    if ApicIsEnabled() then
+        ShellWriteBothStr("yes");
+    else
+        ShellWriteBothStr("no");
+    end if;
+    ShellWriteBothStr(" | lapic=");
+    ShellWriteBothHex(ApicGetLapicAddr() as UInt64);
+    ShellWriteBothStr(" | bsp_id=");
+    ShellWriteBothDec(ApicGetBspId() as UInt64);
+    ShellWriteBothNewLine();
+
+    ShellWriteBothStr("IOAPIC    : addr=");
+    ShellWriteBothHex(ApicGetIoApicAddr() as UInt64);
+    ShellWriteBothStr(" | max_redir=");
+    ShellWriteBothDec(ApicGetIoApicMaxRedir() as UInt64);
+    ShellWriteBothNewLine();
+
+    ShellWriteBothStr("SMP       : acpi_cpus=");
+    ShellWriteBothDec(AcpiGetCpuCount() as UInt64);
+    ShellWriteBothStr(" | online=");
+    ShellWriteBothDec(ApicGetOnlineCpuCount() as UInt64);
+    ShellWriteBothStr(" | spinlock_cnt=");
+    ShellWriteBothDec(ApicGetSmpCounter());
+    ShellWriteBothNewLine();
+end ShellCmdCpuInfo;
+
+procedure ShellCmdFbInfo is
+begin
+    if not FbIsActive() then
+        ShellWriteBothLn("Linear framebuffer not active (using VGA 0xB8000 text mode).");
+        return;
+    end if;
+
+    ShellWriteBothStr("FB (BGA)  : base=");
+    ShellWriteBothHex(FbGetBaseAddr() as UInt64);
+    ShellWriteBothStr(" | mode=");
+    ShellWriteBothDec(FbGetWidth() as UInt64);
+    ShellWriteBothChar('x');
+    ShellWriteBothDec(FbGetHeight() as UInt64);
+    ShellWriteBothChar('x');
+    ShellWriteBothDec(FbGetBpp() as UInt64);
+    ShellWriteBothNewLine();
+
+    ShellWriteBothStr("Geometry  : pitch=");
+    ShellWriteBothDec(FbGetPitch() as UInt64);
+    ShellWriteBothStr(" B | font8x16=");
+    ShellWriteBothDec(FbGetFontSize() as UInt64);
+    ShellWriteBothLn(" B (ASCII 0x20..0x7E)");
+end ShellCmdFbInfo;
 
 function ShellExecuteLine(line: Span<UInt8>) return Bool is
 var
@@ -492,7 +800,7 @@ begin
     else if cmdId = CMD_CLEAR then
         ConsoleClear();
         ConsoleSetColor(COLOR_LIGHT_CYAN, COLOR_BLUE);
-        ConsoleWriteLn(" KERNEL SAFIRA v1.0 - Interactive Shell (Ring 0 + Ring 3 ELF64)");
+        ConsoleWriteLn(" KERNEL SAFIRA v1.5 - Interactive Shell (Ring 0 + Ring 3 ELF64)");
         ConsoleSetColor(COLOR_WHITE, COLOR_BLUE);
         return true;
     else if cmdId = CMD_TEST then
@@ -511,6 +819,34 @@ begin
     else if cmdId = CMD_EXEC then
         argSpan := ShellArgsAfterFirstToken(trimmed);
         ShellCmdExec(argSpan);
+        return true;
+    else if cmdId = CMD_EXECBG then
+        argSpan := ShellArgsAfterFirstToken(trimmed);
+        ShellCmdExecBg(argSpan);
+        return true;
+    else if cmdId = CMD_WRITE then
+        argSpan := ShellArgsAfterFirstToken(trimmed);
+        ShellCmdWrite(argSpan);
+        return true;
+    else if cmdId = CMD_RM then
+        argSpan := ShellArgsAfterFirstToken(trimmed);
+        ShellCmdRm(argSpan);
+        return true;
+    else if cmdId = CMD_LSPCI then
+        ShellCmdLsPci();
+        return true;
+    else if cmdId = CMD_NETINFO then
+        ShellCmdNetInfo();
+        return true;
+    else if cmdId = CMD_PING then
+        argSpan := ShellArgsAfterFirstToken(trimmed);
+        ShellCmdPing(argSpan);
+        return true;
+    else if cmdId = CMD_CPUINFO then
+        ShellCmdCpuInfo();
+        return true;
+    else if cmdId = CMD_FBINFO then
+        ShellCmdFbInfo();
         return true;
     else if cmdId = CMD_REBOOT then
         ShellWriteBothLn("Rebooting system via 8042 controller...");
@@ -602,6 +938,30 @@ begin
 
     testLen := ShellLoadTestSpan(SpanFromArray(testBuf), "exec hello.elf");
     Assert(ShellMatchCommandId(SubSpan(SpanFromArray(testBuf), 0, testLen)) = CMD_EXEC, "Span match exec failed");
+
+    testLen := ShellLoadTestSpan(SpanFromArray(testBuf), "execbg pipe_cons.elf");
+    Assert(ShellMatchCommandId(SubSpan(SpanFromArray(testBuf), 0, testLen)) = CMD_EXECBG, "Span match execbg failed");
+
+    testLen := ShellLoadTestSpan(SpanFromArray(testBuf), "write note.txt hi");
+    Assert(ShellMatchCommandId(SubSpan(SpanFromArray(testBuf), 0, testLen)) = CMD_WRITE, "Span match write failed");
+
+    testLen := ShellLoadTestSpan(SpanFromArray(testBuf), "rm note.txt");
+    Assert(ShellMatchCommandId(SubSpan(SpanFromArray(testBuf), 0, testLen)) = CMD_RM, "Span match rm failed");
+
+    testLen := ShellLoadTestSpan(SpanFromArray(testBuf), "lspci");
+    Assert(ShellMatchCommandId(SubSpan(SpanFromArray(testBuf), 0, testLen)) = CMD_LSPCI, "Span match lspci failed");
+
+    testLen := ShellLoadTestSpan(SpanFromArray(testBuf), "netinfo");
+    Assert(ShellMatchCommandId(SubSpan(SpanFromArray(testBuf), 0, testLen)) = CMD_NETINFO, "Span match netinfo failed");
+
+    testLen := ShellLoadTestSpan(SpanFromArray(testBuf), "ping 10.0.2.2");
+    Assert(ShellMatchCommandId(SubSpan(SpanFromArray(testBuf), 0, testLen)) = CMD_PING, "Span match ping failed");
+
+    testLen := ShellLoadTestSpan(SpanFromArray(testBuf), "cpuinfo");
+    Assert(ShellMatchCommandId(SubSpan(SpanFromArray(testBuf), 0, testLen)) = CMD_CPUINFO, "Span match cpuinfo failed");
+
+    testLen := ShellLoadTestSpan(SpanFromArray(testBuf), "fbinfo");
+    Assert(ShellMatchCommandId(SubSpan(SpanFromArray(testBuf), 0, testLen)) = CMD_FBINFO, "Span match fbinfo failed");
 
     testLen := ShellLoadTestSpan(SpanFromArray(testBuf), "   ");
     Assert(ShellMatchCommandId(SubSpan(SpanFromArray(testBuf), 0, testLen)) = CMD_EMPTY, "Span match empty failed");

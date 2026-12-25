@@ -4,6 +4,7 @@ interface
 
 import ports;
 import gdt;
+import pit;
 import pmm;
 import vmm;
 import spinlock;
@@ -24,6 +25,8 @@ const
     TASK_READY    = 1;
     TASK_RUNNING  = 2;
     TASK_FINISHED = 3;
+    TASK_SLEEPING = 4;
+    TASK_BLOCKED  = 5;
 
 type
     TaskContextFrame = packed record
@@ -61,32 +64,41 @@ type
         entry: extern c procedure(arg: USize);
         arg: USize;
         kernelStackTop: USize;
+        cr3: USize;
         isUser: Bool;
         userPageCount: UInt32;
         userVirtPages: array[16] of USize;
         userPhysPages: array[16] of USize;
         exitCode: Int32;
+        wakeTick: UInt64;
+        blockChannel: UInt32;
     end record;
 
 procedure SchedInit;
 procedure SchedSetPreempt(enabled: Bool);
 function TaskSpawn(entry: extern c procedure(arg: USize); arg: USize) return Int32;
 function TaskSpawnUser(codeSrcAddr: USize; codeLen: USize) return Int32;
-function TaskSpawnUserMapped(entryRip: USize; userRsp: USize; virtPages: Span<USize>; physPages: Span<USize>; pageCount: UInt32) return Int32;
+function TaskSpawnUserMapped(procCr3: USize; entryRip: USize; userRsp: USize; virtPages: Span<USize>; physPages: Span<USize>; pageCount: UInt32) return Int32;
 procedure TaskYield;
 @noreturn
 procedure TaskExit;
 procedure SchedMarkCurrentFinished(code: Int32);
+procedure SchedSleepCurrent(ticks: UInt64);
+procedure SchedBlockCurrent(channel: UInt32);
+function SchedWakeChannel(channel: UInt32) return UInt32;
 function SchedOnTimerTick(currentRsp: USize) return USize;
 function SchedOnYield(currentRsp: USize) return USize;
 function SchedReapFinished return USize;
 function SchedGetCurrentId return Int32;
 function SchedGetTaskState(taskId: Int32) return UInt32;
 function SchedGetTaskExitCode(taskId: Int32) return Int32;
+function SchedGetTaskCr3(taskId: Int32) return USize;
 function SchedGetTaskTicks(taskId: Int32) return UInt64;
 function SchedGetActiveTaskCount return UInt32;
 function SchedGetCoopSwitches return UInt64;
 function SchedGetPreemptSwitches return UInt64;
+function SchedGetSleepCount return UInt64;
+function SchedGetBlockCount return UInt64;
 function SchedGetContextFrameSize return USize;
 
 implementation
@@ -102,6 +114,8 @@ var
     SchedPreemptEnabled: Bool;
     CoopSwitches: UInt64;
     PreemptSwitches: UInt64;
+    SleepCount: UInt64;
+    BlockCount: UInt64;
 
 function SchedLockPtr return ^SpinLock is
 var
@@ -176,17 +190,23 @@ begin
         Tasks[i].entry := nil;
         Tasks[i].arg := 0;
         Tasks[i].kernelStackTop := 0;
+        Tasks[i].cr3 := 0;
         SchedClearTaskUserPages(i);
         Tasks[i].exitCode := 0;
+        Tasks[i].wakeTick := 0;
+        Tasks[i].blockChannel := 0;
     end for;
 
     // Task 0 represents the main kernel flow (kmain)
     Tasks[0].id := 0;
     Tasks[0].state := TASK_RUNNING;
+    Tasks[0].cr3 := VmmGetPml4Phys();
     CurrentTask := 0;
     CurrentSliceTicks := 0;
     CoopSwitches := 0;
     PreemptSwitches := 0;
+    SleepCount := 0;
+    BlockCount := 0;
     SchedPreemptEnabled := false;
     MemoryFence();
     SchedInitialized := true;
@@ -273,8 +293,11 @@ begin
         Tasks[slot].entry := entry;
         Tasks[slot].arg := arg;
         Tasks[slot].kernelStackTop := stackTop;
+        Tasks[slot].cr3 := VmmGetPml4Phys();
         SchedClearTaskUserPages(slot);
         Tasks[slot].exitCode := 0;
+        Tasks[slot].wakeTick := 0;
+        Tasks[slot].blockChannel := 0;
     end if;
     SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
 
@@ -290,7 +313,7 @@ begin
     return slot;
 end TaskSpawn;
 
-function TaskSpawnUserMapped(entryRip: USize; userRsp: USize; virtPages: Span<USize>; physPages: Span<USize>; pageCount: UInt32) return Int32 is
+function TaskSpawnUserMapped(procCr3: USize; entryRip: USize; userRsp: USize; virtPages: Span<USize>; physPages: Span<USize>; pageCount: UInt32) return Int32 is
 var
     stackBase: USize;
     stackTop: USize;
@@ -302,7 +325,7 @@ var
     k: USize;
     pIdx: UInt32;
 begin
-    if (not SchedInitialized) or (entryRip = 0) or (userRsp = 0) or (pageCount = 0) or (pageCount > USER_MAX_MAPPED_PAGES) then
+    if (not SchedInitialized) or (procCr3 = 0) or (entryRip = 0) or (userRsp = 0) or (pageCount = 0) or (pageCount > USER_MAX_MAPPED_PAGES) then
         return -1;
     end if;
     if ((virtPages.len as UInt32) < pageCount) or ((physPages.len as UInt32) < pageCount) then
@@ -362,6 +385,7 @@ begin
         Tasks[slot].entry := nil;
         Tasks[slot].arg := 0;
         Tasks[slot].kernelStackTop := stackTop;
+        Tasks[slot].cr3 := procCr3;
         SchedClearTaskUserPages(slot);
         Tasks[slot].isUser := true;
         Tasks[slot].userPageCount := pageCount;
@@ -372,6 +396,8 @@ begin
             pIdx := pIdx + 1;
         end while;
         Tasks[slot].exitCode := 0;
+        Tasks[slot].wakeTick := 0;
+        Tasks[slot].blockChannel := 0;
     end if;
     SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
 
@@ -389,6 +415,7 @@ end TaskSpawnUserMapped;
 
 function TaskSpawnUser(codeSrcAddr: USize; codeLen: USize) return Int32 is
 var
+    procCr3: USize;
     uCodePhys: USize;
     uStackPhys: USize;
     k: USize;
@@ -402,6 +429,11 @@ begin
         return -1;
     end if;
 
+    procCr3 := VmmCreateAddressSpace();
+    if procCr3 = 0 then
+        return -1;
+    end if;
+
     uCodePhys := PmmAllocFrame();
     uStackPhys := PmmAllocFrame();
     if (uCodePhys = 0) or (uStackPhys = 0) then
@@ -411,6 +443,7 @@ begin
         if uStackPhys <> 0 then
             PmmFreeFrame(uStackPhys);
         end if;
+        VmmDestroyAddressSpace(procCr3);
         return -1;
     end if;
 
@@ -425,12 +458,11 @@ begin
         end while;
     end unsafe;
 
-    if (not VmmMapPage(USER_CODE_VADDR, uCodePhys, VMM_PRESENT or VMM_WRITABLE or VMM_USER)) or
-       (not VmmMapPage(USER_STACK_VADDR, uStackPhys, VMM_PRESENT or VMM_WRITABLE or VMM_USER)) then
-        VmmUnmapPage(USER_CODE_VADDR);
-        VmmUnmapPage(USER_STACK_VADDR);
+    if (not VmmMapPageIn(procCr3, USER_CODE_VADDR, uCodePhys, VMM_PRESENT or VMM_WRITABLE or VMM_USER)) or
+       (not VmmMapPageIn(procCr3, USER_STACK_VADDR, uStackPhys, VMM_PRESENT or VMM_WRITABLE or VMM_USER)) then
         PmmFreeFrame(uCodePhys);
         PmmFreeFrame(uStackPhys);
+        VmmDestroyAddressSpace(procCr3);
         return -1;
     end if;
 
@@ -440,6 +472,7 @@ begin
     physArr[1] := uStackPhys;
 
     slot := TaskSpawnUserMapped(
+        procCr3,
         USER_CODE_VADDR,
         USER_STACK_VADDR + PAGE_SIZE - 16,
         SpanFromArray(virtArr),
@@ -448,10 +481,9 @@ begin
     );
 
     if slot < 0 then
-        VmmUnmapPage(USER_CODE_VADDR);
-        VmmUnmapPage(USER_STACK_VADDR);
         PmmFreeFrame(uCodePhys);
         PmmFreeFrame(uStackPhys);
+        VmmDestroyAddressSpace(procCr3);
         return -1;
     end if;
 
@@ -471,6 +503,56 @@ begin
     SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
 end SchedMarkCurrentFinished;
 
+procedure SchedSleepCurrent(ticks: UInt64) is
+var
+    flags: USize;
+begin
+    if (not SchedInitialized) or (CurrentTask <= 0) or (ticks = 0) then
+        return;
+    end if;
+    flags := SpinLockAcquireIrqSave(SchedLockPtr());
+    Tasks[CurrentTask].wakeTick := PitGetTicks() + ticks;
+    Tasks[CurrentTask].state := TASK_SLEEPING;
+    SleepCount := SleepCount + 1;
+    SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
+end SchedSleepCurrent;
+
+procedure SchedBlockCurrent(channel: UInt32) is
+var
+    flags: USize;
+begin
+    if (not SchedInitialized) or (CurrentTask <= 0) then
+        return;
+    end if;
+    flags := SpinLockAcquireIrqSave(SchedLockPtr());
+    Tasks[CurrentTask].blockChannel := channel;
+    Tasks[CurrentTask].state := TASK_BLOCKED;
+    BlockCount := BlockCount + 1;
+    SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
+end SchedBlockCurrent;
+
+function SchedWakeChannel(channel: UInt32) return UInt32 is
+var
+    flags: USize;
+    i: Int32;
+    woken: UInt32;
+begin
+    if not SchedInitialized then
+        return 0;
+    end if;
+    woken := 0;
+    flags := SpinLockAcquireIrqSave(SchedLockPtr());
+    for i := 1 to MAX_TASKS - 1 do
+        if (Tasks[i].state = TASK_BLOCKED) and (Tasks[i].blockChannel = channel) then
+            Tasks[i].blockChannel := 0;
+            Tasks[i].state := TASK_READY;
+            woken := woken + 1;
+        end if;
+    end for;
+    SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
+    return woken;
+end SchedWakeChannel;
+
 procedure TaskYield is
 begin
     if SchedInitialized then
@@ -485,6 +567,7 @@ var
     step: Int32;
     cand: Int32;
     found: Int32;
+    nowTick: UInt64;
 begin
     if not SchedInitialized then
         return currentRsp;
@@ -496,6 +579,13 @@ begin
 
     if isTimer then
         Tasks[CurrentTask].ticksRun := Tasks[CurrentTask].ticksRun + 1;
+        nowTick := PitGetTicks();
+        for step := 1 to MAX_TASKS - 1 do
+            if (Tasks[step].state = TASK_SLEEPING) and (nowTick >= Tasks[step].wakeTick) then
+                Tasks[step].wakeTick := 0;
+                Tasks[step].state := TASK_READY;
+            end if;
+        end for;
         if not SchedPreemptEnabled then
             SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
             return currentRsp;
@@ -527,6 +617,11 @@ begin
         if Tasks[found].kernelStackTop <> 0 then
             GdtSetKernelStack(Tasks[found].kernelStackTop);
         end if;
+        if Tasks[found].cr3 <> 0 then
+            VmmSwitchAddressSpace(Tasks[found].cr3);
+        else
+            VmmSwitchAddressSpace(VmmGetPml4Phys());
+        end if;
         if isTimer then
             PreemptSwitches := PreemptSwitches + 1;
         else
@@ -556,6 +651,7 @@ var
     i: Int32;
     reapCount: USize;
     foundBase: USize;
+    reapCr3: USize;
     wasUser: Bool;
     pageCnt: UInt32;
     pIdx: UInt32;
@@ -573,6 +669,7 @@ begin
     while didFind do
         didFind := false;
         foundBase := 0;
+        reapCr3 := 0;
         wasUser := false;
         pageCnt := 0;
 
@@ -580,6 +677,7 @@ begin
         for i := 1 to MAX_TASKS - 1 do
             if Tasks[i].state = TASK_FINISHED then
                 foundBase := Tasks[i].stackBase;
+                reapCr3 := Tasks[i].cr3;
                 wasUser := Tasks[i].isUser;
                 pageCnt := Tasks[i].userPageCount;
                 if pageCnt > USER_MAX_MAPPED_PAGES then
@@ -599,6 +697,9 @@ begin
                 Tasks[i].entry := nil;
                 Tasks[i].arg := 0;
                 Tasks[i].kernelStackTop := 0;
+                Tasks[i].cr3 := 0;
+                Tasks[i].wakeTick := 0;
+                Tasks[i].blockChannel := 0;
                 SchedClearTaskUserPages(i);
                 didFind := true;
                 break;
@@ -611,14 +712,14 @@ begin
             if wasUser then
                 pIdx := 0;
                 while pIdx < pageCnt do
-                    if reapVirt[pIdx] <> 0 then
-                        VmmUnmapPage(reapVirt[pIdx]);
-                    end if;
                     if reapPhys[pIdx] <> 0 then
                         PmmFreeFrame(reapPhys[pIdx]);
                     end if;
                     pIdx := pIdx + 1;
                 end while;
+                if (reapCr3 <> 0) and (reapCr3 <> VmmGetPml4Phys()) then
+                    VmmDestroyAddressSpace(reapCr3);
+                end if;
             end if;
             if foundBase <> 0 then
                 k := 0;
@@ -666,6 +767,20 @@ begin
     return code;
 end SchedGetTaskExitCode;
 
+function SchedGetTaskCr3(taskId: Int32) return USize is
+var
+    flags: USize;
+    val: USize;
+begin
+    if (not SchedInitialized) or (taskId < 0) or (taskId >= MAX_TASKS) then
+        return 0;
+    end if;
+    flags := SpinLockAcquireIrqSave(SchedLockPtr());
+    val := Tasks[taskId].cr3;
+    SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
+    return val;
+end SchedGetTaskCr3;
+
 function SchedGetCoopSwitches return UInt64 is
 begin
     return CoopSwitches;
@@ -675,6 +790,16 @@ function SchedGetPreemptSwitches return UInt64 is
 begin
     return PreemptSwitches;
 end SchedGetPreemptSwitches;
+
+function SchedGetSleepCount return UInt64 is
+begin
+    return SleepCount;
+end SchedGetSleepCount;
+
+function SchedGetBlockCount return UInt64 is
+begin
+    return BlockCount;
+end SchedGetBlockCount;
 
 function SchedGetContextFrameSize return USize is
 begin

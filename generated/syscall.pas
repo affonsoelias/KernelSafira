@@ -7,13 +7,20 @@ unit syscall;
 interface
 
 uses
-  serial, console, vmm, sched;
+  serial, console, pit, keyboard, vmm, sched, pipe;
 
 const
   SYS_WRITE = 1;
   SYS_YIELD = 2;
   SYS_EXIT = 3;
   SYS_GETPID = 4;
+  SYS_UPTIME = 5;
+  SYS_READ = 6;
+  SYS_SLEEP = 7;
+  SYS_PIPE = 8;
+  SYS_READ_FD = 9;
+  SYS_WRITE_FD = 10;
+  SYS_CLOSE_FD = 11;
 
 type
   TDelSafeCFn_P1_2776E65A = sched.TDelSafeCFn_P1_2776E65A;
@@ -30,6 +37,12 @@ function SyscallGetTotalCount(): UInt64;
 function SyscallGetWriteCount(): UInt64;
 function SyscallGetYieldCount(): UInt64;
 function SyscallGetExitCount(): UInt64;
+function SyscallGetUptimeCount(): UInt64;
+function SyscallGetReadCount(): UInt64;
+function SyscallGetSleepCount(): UInt64;
+function SyscallGetPipeCount(): UInt64;
+function SyscallGetReadFdCount(): UInt64;
+function SyscallGetWriteFdCount(): UInt64;
 function SyscallGetLastExitCode(): Int32;
 
 implementation
@@ -39,6 +52,12 @@ var
   SyscallWriteCount: UInt64;
   SyscallYieldCount: UInt64;
   SyscallExitCount: UInt64;
+  SyscallUptimeCount: UInt64;
+  SyscallReadCount: UInt64;
+  SyscallSleepCount: UInt64;
+  SyscallPipeCount: UInt64;
+  SyscallReadFdCount: UInt64;
+  SyscallWriteFdCount: UInt64;
   LastUserExitCode: Int32;
 
 procedure DelSafePanic(const msg: PChar; const file_name: PChar; const line: Int32); cdecl; external name 'DelSafePanic';
@@ -46,6 +65,7 @@ procedure DelSafePanic(const msg: PChar; const file_name: PChar; const line: Int
 function UserDemoAddr(): PtrUInt; cdecl; external name 'user_demo_addr';
 function UserDemoSize(): PtrUInt; cdecl; external name 'user_demo_size';
 function SyscallHandleWrite(const bufAddr: PtrUInt; const len: PtrUInt): UInt64; forward;
+function SyscallHandleRead(const bufAddr: PtrUInt; const maxLen: PtrUInt): UInt64; forward;
 
 function DelSafeMakeSpan_USize(const p: PDelSafeSpanElem_USize; const n: PtrUInt): TDelSafeSpan_USize;
 begin
@@ -77,6 +97,12 @@ begin
   SyscallWriteCount := 0;
   SyscallYieldCount := 0;
   SyscallExitCount := 0;
+  SyscallUptimeCount := 0;
+  SyscallReadCount := 0;
+  SyscallSleepCount := 0;
+  SyscallPipeCount := 0;
+  SyscallReadFdCount := 0;
+  SyscallWriteFdCount := 0;
   LastUserExitCode := 0;
 end;
 
@@ -86,7 +112,12 @@ var
   sysNum: UInt64;
   arg0: UInt64;
   arg1: UInt64;
+  arg2: UInt64;
   retVal: UInt64;
+  ticks: UInt64;
+  fd: Int32;
+  pStatus: Int32;
+  nBytes: PtrUInt;
 begin
   frame := nil;
   if (frameAddr = 0) then
@@ -100,6 +131,7 @@ begin
     sysNum := frame^.rax;
     arg0 := frame^.rdi;
     arg1 := frame^.rsi;
+    arg2 := frame^.rdx;
   end;
   if (sysNum = SYS_WRITE) then
   begin
@@ -139,6 +171,181 @@ begin
             frame^.rax := UInt64(SchedGetCurrentId());
           end;
           Exit(frameAddr);
+        end
+        else
+        begin
+          if (sysNum = SYS_UPTIME) then
+          begin
+            SyscallUptimeCount := (SyscallUptimeCount + 1);
+            // unsafe block
+            begin
+              frame^.rax := PitGetTicks();
+            end;
+            Exit(frameAddr);
+          end
+          else
+          begin
+            if (sysNum = SYS_READ) then
+            begin
+              retVal := SyscallHandleRead(PtrUInt(arg0), PtrUInt(arg1));
+              // unsafe block
+              begin
+                frame^.rax := retVal;
+              end;
+              Exit(frameAddr);
+            end
+            else
+            begin
+              if (sysNum = SYS_SLEEP) then
+              begin
+                SyscallSleepCount := (SyscallSleepCount + 1);
+                ticks := ((arg0 + 9) div 10);
+                // unsafe block
+                begin
+                  frame^.rax := 0;
+                end;
+                if (ticks > UInt64(0)) then
+                begin
+                  SchedSleepCurrent(ticks);
+                end;
+                Exit(SchedOnYield(frameAddr));
+              end
+              else
+              begin
+                if (sysNum = SYS_PIPE) then
+                begin
+                  SyscallPipeCount := (SyscallPipeCount + 1);
+                  fd := PipeOpen(Int32(arg0));
+                  // unsafe block
+                  begin
+                    if (fd >= 0) then
+                    begin
+                      frame^.rax := UInt64(fd);
+                    end
+                    else
+                    begin
+                      frame^.rax := $FFFFFFFFFFFFFFFF;
+                    end;
+                  end;
+                  Exit(frameAddr);
+                end
+                else
+                begin
+                  if (sysNum = SYS_READ_FD) then
+                  begin
+                    if (((arg2 = UInt64(0)) or (arg2 > UInt64(256))) or (not VmmIsUserRange(PtrUInt(arg1), PtrUInt(arg2)))) then
+                    begin
+                      // unsafe block
+                      begin
+                        frame^.rax := $FFFFFFFFFFFFFFFF;
+                      end;
+                      Exit(frameAddr);
+                    end;
+                    nBytes := 0;
+                    pStatus := PipeTryRead(Int32(arg0), PtrUInt(arg1), PtrUInt(arg2), (@nBytes));
+                    if (pStatus = PIPE_STATUS_OK) then
+                    begin
+                      SyscallReadFdCount := (SyscallReadFdCount + 1);
+                      // unsafe block
+                      begin
+                        frame^.rax := UInt64(nBytes);
+                      end;
+                      Exit(frameAddr);
+                    end
+                    else
+                    begin
+                      if (pStatus = PIPE_STATUS_EOF) then
+                      begin
+                        SyscallReadFdCount := (SyscallReadFdCount + 1);
+                        // unsafe block
+                        begin
+                          frame^.rax := 0;
+                        end;
+                        Exit(frameAddr);
+                      end
+                      else
+                      begin
+                        if (pStatus = PIPE_STATUS_BLOCK) then
+                        begin
+                          // unsafe block
+                          begin
+                            frame^.rip := (frame^.rip - 2);
+                          end;
+                          SchedBlockCurrent(UInt32((PIPE_READ_CH_BASE + UInt32(arg0))));
+                          Exit(SchedOnYield(frameAddr));
+                        end;
+                      end;
+                    end;
+                    // unsafe block
+                    begin
+                      frame^.rax := $FFFFFFFFFFFFFFFF;
+                    end;
+                    Exit(frameAddr);
+                  end
+                  else
+                  begin
+                    if (sysNum = SYS_WRITE_FD) then
+                    begin
+                      if (((arg2 = UInt64(0)) or (arg2 > UInt64(256))) or (not VmmIsUserRange(PtrUInt(arg1), PtrUInt(arg2)))) then
+                      begin
+                        // unsafe block
+                        begin
+                          frame^.rax := $FFFFFFFFFFFFFFFF;
+                        end;
+                        Exit(frameAddr);
+                      end;
+                      nBytes := 0;
+                      pStatus := PipeTryWrite(Int32(arg0), PtrUInt(arg1), PtrUInt(arg2), (@nBytes));
+                      if (pStatus = PIPE_STATUS_OK) then
+                      begin
+                        SyscallWriteFdCount := (SyscallWriteFdCount + 1);
+                        // unsafe block
+                        begin
+                          frame^.rax := UInt64(nBytes);
+                        end;
+                        Exit(frameAddr);
+                      end
+                      else
+                      begin
+                        if (pStatus = PIPE_STATUS_BLOCK) then
+                        begin
+                          // unsafe block
+                          begin
+                            frame^.rip := (frame^.rip - 2);
+                          end;
+                          SchedBlockCurrent(UInt32((PIPE_WRITE_CH_BASE + UInt32(arg0))));
+                          Exit(SchedOnYield(frameAddr));
+                        end;
+                      end;
+                      // unsafe block
+                      begin
+                        frame^.rax := $FFFFFFFFFFFFFFFF;
+                      end;
+                      Exit(frameAddr);
+                    end
+                    else
+                    begin
+                      if (sysNum = SYS_CLOSE_FD) then
+                      begin
+                        // unsafe block
+                        begin
+                          if PipeClose(Int32(arg0)) then
+                          begin
+                            frame^.rax := 0;
+                          end
+                          else
+                          begin
+                            frame^.rax := $FFFFFFFFFFFFFFFF;
+                          end;
+                        end;
+                        Exit(frameAddr);
+                      end;
+                    end;
+                  end;
+                end;
+              end;
+            end;
+          end;
         end;
       end;
     end;
@@ -173,6 +380,36 @@ end;
 function SyscallGetExitCount(): UInt64;
 begin
   Exit(SyscallExitCount);
+end;
+
+function SyscallGetUptimeCount(): UInt64;
+begin
+  Exit(SyscallUptimeCount);
+end;
+
+function SyscallGetReadCount(): UInt64;
+begin
+  Exit(SyscallReadCount);
+end;
+
+function SyscallGetSleepCount(): UInt64;
+begin
+  Exit(SyscallSleepCount);
+end;
+
+function SyscallGetPipeCount(): UInt64;
+begin
+  Exit(SyscallPipeCount);
+end;
+
+function SyscallGetReadFdCount(): UInt64;
+begin
+  Exit(SyscallReadFdCount);
+end;
+
+function SyscallGetWriteFdCount(): UInt64;
+begin
+  Exit(SyscallWriteFdCount);
 end;
 
 function SyscallGetLastExitCode(): Int32;
@@ -220,6 +457,46 @@ begin
   end;
   SyscallWriteCount := (SyscallWriteCount + 1);
   Exit(UInt64(len));
+end;
+
+function SyscallHandleRead(const bufAddr: PtrUInt; const maxLen: PtrUInt): UInt64;
+var
+  count: PtrUInt;
+  ch: Char;
+  hasCh: Boolean;
+  p: PUInt8;
+begin
+  p := nil;
+  if ((maxLen = 0) or (maxLen > 256)) then
+  begin
+    Exit($FFFFFFFFFFFFFFFF);
+  end;
+  if (not VmmIsUserRange(bufAddr, maxLen)) then
+  begin
+    Exit($FFFFFFFFFFFFFFFF);
+  end;
+  count := 0;
+  ch := #0;
+  while (count < maxLen) do
+  begin
+    hasCh := KeyboardTryReadChar((@ch));
+    if (not hasCh) then
+    begin
+      hasCh := SerialTryReadChar((@ch));
+    end;
+    if (not hasCh) then
+    begin
+      break;
+    end;
+    // unsafe block
+    begin
+      p := PUInt8(PtrUInt((bufAddr + count)));
+      p^ := UInt8(Ord(ch));
+    end;
+    count := (count + 1);
+  end;
+  SyscallReadCount := (SyscallReadCount + 1);
+  Exit(UInt64(count));
 end;
 
 end.

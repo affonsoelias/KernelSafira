@@ -12,6 +12,14 @@
 #endif
 #endif
 
+extern uint16_t AsmInPortW(uint16_t port) __asm__("io_inw");
+
+extern void AsmOutPortW(uint16_t port, uint16_t val) __asm__("io_outw");
+
+extern uint32_t AsmInPortL(uint16_t port) __asm__("io_inl");
+
+extern void AsmOutPortL(uint16_t port, uint32_t val) __asm__("io_outl");
+
 void OutPortB(uint16_t port, uint8_t val) {
     __asm__ volatile (
         "mov dx, %[port]\n\t"
@@ -37,6 +45,26 @@ uint8_t InPortB(uint16_t port) {
     );
     return res;
     return result;
+}
+
+uint16_t InPortW(uint16_t port) {
+    uint16_t result = {0};
+    return AsmInPortW(port);
+    return result;
+}
+
+void OutPortW(uint16_t port, uint16_t val) {
+    AsmOutPortW(port, val);
+}
+
+uint32_t InPortL(uint16_t port) {
+    uint32_t result = {0};
+    return AsmInPortL(port);
+    return result;
+}
+
+void OutPortL(uint16_t port, uint32_t val) {
+    AsmOutPortL(port, val);
 }
 
 void IoWait(void) {

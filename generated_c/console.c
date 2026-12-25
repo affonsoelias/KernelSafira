@@ -20,6 +20,8 @@ static const char* const DEC_CHARS = "0123456789";
 static int32_t CursorX;
 static int32_t CursorY;
 static uint8_t CurrentColor;
+static uint8_t CurrentFg;
+static uint8_t CurrentBg;
 
 static uint16_t* VgaCellPtr(int32_t cellIndex);
 static void UpdateHardwareCursor(void);
@@ -36,6 +38,12 @@ void ConsoleInit(void) {
 void ConsoleClear(void) {
     int32_t i;
     uint16_t blank;
+    if (FbIsActive()) {
+        FbConsoleClear(CurrentBg);
+        CursorX = 0;
+        CursorY = 0;
+        return;
+    }
     blank = (((uint16_t)(32)) | (((uint16_t)(CurrentColor)) << 8));
     // unsafe block
     {
@@ -61,22 +69,28 @@ void ConsoleDisableCursor(void) {
 }
 
 void ConsoleSetCursor(int32_t x, int32_t y) {
-    if (!((x >= 0))) { DelSafePanic("Pre-condition (require) violation in ConsoleSetCursor", "console", 36); }
-    if (!((x < VGA_WIDTH))) { DelSafePanic("Pre-condition (require) violation in ConsoleSetCursor", "console", 37); }
-    if (!((y >= 0))) { DelSafePanic("Pre-condition (require) violation in ConsoleSetCursor", "console", 38); }
-    if (!((y < VGA_HEIGHT))) { DelSafePanic("Pre-condition (require) violation in ConsoleSetCursor", "console", 39); }
+    if (!((x >= 0))) { DelSafePanic("Pre-condition (require) violation in ConsoleSetCursor", "console", 37); }
+    if (!((x < VGA_WIDTH))) { DelSafePanic("Pre-condition (require) violation in ConsoleSetCursor", "console", 38); }
+    if (!((y >= 0))) { DelSafePanic("Pre-condition (require) violation in ConsoleSetCursor", "console", 39); }
+    if (!((y < VGA_HEIGHT))) { DelSafePanic("Pre-condition (require) violation in ConsoleSetCursor", "console", 40); }
     CursorX = x;
     CursorY = y;
     UpdateHardwareCursor();
 }
 
 void ConsoleSetColor(uint8_t foreground, uint8_t background) {
-    if (!((foreground <= 15))) { DelSafePanic("Pre-condition (require) violation in ConsoleSetColor", "console", 43); }
-    if (!((background <= 15))) { DelSafePanic("Pre-condition (require) violation in ConsoleSetColor", "console", 44); }
-    CurrentColor = ((uint8_t)(((foreground & 0x0F) | ((background & 0x07) << 4))));
+    if (!((foreground <= 15))) { DelSafePanic("Pre-condition (require) violation in ConsoleSetColor", "console", 44); }
+    if (!((background <= 15))) { DelSafePanic("Pre-condition (require) violation in ConsoleSetColor", "console", 45); }
+    CurrentFg = (foreground & 0x0F);
+    CurrentBg = (background & 0x07);
+    CurrentColor = ((uint8_t)((CurrentFg | (CurrentBg << 4))));
 }
 
 void ConsoleWriteChar(char c) {
+    if (FbIsActive()) {
+        FbConsoleWriteChar(c, CurrentFg, CurrentBg);
+        return;
+    }
     if ((c == '\n')) {
         CursorX = 0;
         (CursorY) += 1;

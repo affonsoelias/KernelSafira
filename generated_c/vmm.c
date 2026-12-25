@@ -15,6 +15,7 @@
 extern void DelSafePanic(const char* msg, const char* fileName, int32_t line);
 
 static uintptr_t KernelPml4Phys;
+static uintptr_t KernelPdpt0Phys;
 static uintptr_t VmmMappedPages;
 static TSpinLock VmmLock;
 static bool VmmInitialized;
@@ -36,6 +37,7 @@ extern void VmmInvlpg(uintptr_t virtAddr) __asm__("vmm_invlpg");
 void VmmInit(void) {
     uintptr_t pdptPhys;
     uintptr_t pdPhys;
+    uintptr_t mmioPdPhys;
     uintptr_t ptPhys;
     uintptr_t pdIdx;
     uintptr_t ptIdx;
@@ -46,14 +48,17 @@ void VmmInit(void) {
     VmmMappedPages = 0;
     VmmInitialized = false;
     KernelPml4Phys = PmmAllocFrame();
-    do { if (!((KernelPml4Phys != 0))) { DelSafePanic("Failed to allocate PML4 in VmmInit", "vmm", 149); } } while (0);
+    do { if (!((KernelPml4Phys != 0))) { DelSafePanic("Failed to allocate PML4 in VmmInit", "vmm", 158); } } while (0);
     pdptPhys = VmmGetOrCreateSubTable(KernelPml4Phys, 0, false);
-    do { if (!((pdptPhys != 0))) { DelSafePanic("Failed to allocate PDPT in VmmInit", "vmm", 152); } } while (0);
+    do { if (!((pdptPhys != 0))) { DelSafePanic("Failed to allocate PDPT in VmmInit", "vmm", 161); } } while (0);
+    KernelPdpt0Phys = pdptPhys;
     pdPhys = VmmGetOrCreateSubTable(pdptPhys, 0, false);
-    do { if (!((pdPhys != 0))) { DelSafePanic("Failed to allocate PD in VmmInit", "vmm", 155); } } while (0);
+    do { if (!((pdPhys != 0))) { DelSafePanic("Failed to allocate PD in VmmInit", "vmm", 165); } } while (0);
+    mmioPdPhys = VmmGetOrCreateSubTable(pdptPhys, 3, false);
+    do { if (!((mmioPdPhys != 0))) { DelSafePanic("Failed to allocate MMIO PD in VmmInit", "vmm", 169); } } while (0);
     for (pdIdx = 0; pdIdx <= 63; pdIdx++) {
         ptPhys = VmmGetOrCreateSubTable(pdPhys, pdIdx, false);
-        do { if (!((ptPhys != 0))) { DelSafePanic("Failed to allocate PT in VmmInit", "vmm", 160); } } while (0);
+        do { if (!((ptPhys != 0))) { DelSafePanic("Failed to allocate PT in VmmInit", "vmm", 174); } } while (0);
         if ((pdIdx == 0)) {
             startPt = 1;
         } else {
@@ -79,7 +84,97 @@ void VmmInit(void) {
     VmmLoadCr3(KernelPml4Phys);
 }
 
-bool VmmMapPage(uintptr_t virtAddr, uintptr_t physAddr, uint64_t flags) {
+uintptr_t VmmCreateAddressSpace(void) {
+    uintptr_t result = {0};
+    uintptr_t newPml4;
+    uintptr_t newPdpt0;
+    TPteEntry pml4Entry = {0};
+    TPteEntry kPdpt0Entry = {0};
+    uintptr_t irqFlags;
+    if ((((!VmmInitialized) || (KernelPml4Phys == 0)) || (KernelPdpt0Phys == 0))) {
+        return 0;
+    }
+    newPml4 = PmmAllocFrame();
+    if ((newPml4 == 0)) {
+        return 0;
+    }
+    newPdpt0 = PmmAllocFrame();
+    if ((newPdpt0 == 0)) {
+        PmmFreeFrame(newPml4);
+        return 0;
+    }
+    irqFlags = SpinLockAcquireIrqSave(VmmLockPtr());
+    // unsafe block
+    {
+        pml4Entry.raw = 0;
+        pml4Entry.bits.present = true;
+        pml4Entry.bits.writable = true;
+        pml4Entry.bits.user = true;
+        pml4Entry.bits.pfn = (((uint64_t)(newPdpt0)) >> 12);
+        VmmWriteTableEntry(newPml4, 0, pml4Entry.raw);
+    }
+    kPdpt0Entry = VmmReadTableEntry(KernelPdpt0Phys, 0);
+    // unsafe block
+    {
+        VmmWriteTableEntry(newPdpt0, 0, kPdpt0Entry.raw);
+    }
+    kPdpt0Entry = VmmReadTableEntry(KernelPdpt0Phys, 3);
+    // unsafe block
+    {
+        VmmWriteTableEntry(newPdpt0, 3, kPdpt0Entry.raw);
+    }
+    SpinLockReleaseIrqRestore(VmmLockPtr(), irqFlags);
+    return newPml4;
+    return result;
+}
+
+void VmmDestroyAddressSpace(uintptr_t pml4Phys) {
+    uintptr_t pdpt0;
+    uintptr_t pdptIdx;
+    uintptr_t pdIdx;
+    uintptr_t pdPhys;
+    uintptr_t ptPhys;
+    uintptr_t irqFlags;
+    if ((((!VmmInitialized) || (pml4Phys == 0)) || (pml4Phys == KernelPml4Phys))) {
+        return;
+    }
+    if ((VmmReadCr3() == pml4Phys)) {
+        VmmLoadCr3(KernelPml4Phys);
+    }
+    irqFlags = SpinLockAcquireIrqSave(VmmLockPtr());
+    pdpt0 = VmmLookupSubTable(pml4Phys, 0);
+    if ((pdpt0 != 0)) {
+        pdptIdx = 1;
+        while ((pdptIdx < 512)) {
+            if ((pdptIdx != 3)) {
+                pdPhys = VmmLookupSubTable(pdpt0, pdptIdx);
+                if ((pdPhys != 0)) {
+                    pdIdx = 0;
+                    while ((pdIdx < 512)) {
+                        ptPhys = VmmLookupSubTable(pdPhys, pdIdx);
+                        if ((ptPhys != 0)) {
+                            PmmFreeFrame(ptPhys);
+                        }
+                        pdIdx = (pdIdx + 1);
+                    }
+                    PmmFreeFrame(pdPhys);
+                }
+            }
+            pdptIdx = (pdptIdx + 1);
+        }
+        PmmFreeFrame(pdpt0);
+    }
+    PmmFreeFrame(pml4Phys);
+    SpinLockReleaseIrqRestore(VmmLockPtr(), irqFlags);
+}
+
+void VmmSwitchAddressSpace(uintptr_t pml4Phys) {
+    if (((pml4Phys != 0) && (VmmReadCr3() != pml4Phys))) {
+        VmmLoadCr3(pml4Phys);
+    }
+}
+
+bool VmmMapPageIn(uintptr_t pml4Phys, uintptr_t virtAddr, uintptr_t physAddr, uint64_t flags) {
     bool result = {0};
     uintptr_t vAligned;
     uintptr_t pAligned;
@@ -94,7 +189,7 @@ bool VmmMapPage(uintptr_t virtAddr, uintptr_t physAddr, uint64_t flags) {
     TPteEntry oldPte = {0};
     TPteEntry newPte = {0};
     uintptr_t irqFlags;
-    if (((!VmmInitialized) || (KernelPml4Phys == 0))) {
+    if (((!VmmInitialized) || (pml4Phys == 0))) {
         return false;
     }
     vAligned = (virtAddr & ((uintptr_t)(0xFFFFFFFFFFFFF000)));
@@ -105,7 +200,7 @@ bool VmmMapPage(uintptr_t virtAddr, uintptr_t physAddr, uint64_t flags) {
     pdIdx = ((vAligned >> 21) & 0x1FF);
     ptIdx = ((vAligned >> 12) & 0x1FF);
     irqFlags = SpinLockAcquireIrqSave(VmmLockPtr());
-    pdptPhys = VmmGetOrCreateSubTable(KernelPml4Phys, pml4Idx, allowUser);
+    pdptPhys = VmmGetOrCreateSubTable(pml4Phys, pml4Idx, allowUser);
     if ((pdptPhys == 0)) {
         SpinLockReleaseIrqRestore(VmmLockPtr(), irqFlags);
         return false;
@@ -123,7 +218,7 @@ bool VmmMapPage(uintptr_t virtAddr, uintptr_t physAddr, uint64_t flags) {
     oldPte = VmmReadTableEntry(ptPhys, ptIdx);
     // unsafe block
     {
-        if ((!oldPte.bits.present)) {
+        if (((pml4Phys == KernelPml4Phys) && (!oldPte.bits.present))) {
             VmmMappedPages = (VmmMappedPages + 1);
         }
         newPte.raw = 0;
@@ -133,13 +228,15 @@ bool VmmMapPage(uintptr_t virtAddr, uintptr_t physAddr, uint64_t flags) {
         newPte.bits.pfn = (((uint64_t)(pAligned)) >> 12);
         VmmWriteTableEntry(ptPhys, ptIdx, newPte.raw);
     }
-    VmmInvlpg(vAligned);
+    if ((pml4Phys == VmmReadCr3())) {
+        VmmInvlpg(vAligned);
+    }
     SpinLockReleaseIrqRestore(VmmLockPtr(), irqFlags);
     return true;
     return result;
 }
 
-bool VmmUnmapPage(uintptr_t virtAddr) {
+bool VmmUnmapPageIn(uintptr_t pml4Phys, uintptr_t virtAddr) {
     bool result = {0};
     uintptr_t vAligned;
     uintptr_t pml4Idx;
@@ -151,7 +248,7 @@ bool VmmUnmapPage(uintptr_t virtAddr) {
     uintptr_t ptPhys;
     TPteEntry oldPte = {0};
     uintptr_t irqFlags;
-    if (((!VmmInitialized) || (KernelPml4Phys == 0))) {
+    if (((!VmmInitialized) || (pml4Phys == 0))) {
         return false;
     }
     vAligned = (virtAddr & ((uintptr_t)(0xFFFFFFFFFFFFF000)));
@@ -160,7 +257,7 @@ bool VmmUnmapPage(uintptr_t virtAddr) {
     pdIdx = ((vAligned >> 21) & 0x1FF);
     ptIdx = ((vAligned >> 12) & 0x1FF);
     irqFlags = SpinLockAcquireIrqSave(VmmLockPtr());
-    pdptPhys = VmmLookupSubTable(KernelPml4Phys, pml4Idx);
+    pdptPhys = VmmLookupSubTable(pml4Phys, pml4Idx);
     if ((pdptPhys == 0)) {
         SpinLockReleaseIrqRestore(VmmLockPtr(), irqFlags);
         return false;
@@ -184,16 +281,18 @@ bool VmmUnmapPage(uintptr_t virtAddr) {
         }
     }
     VmmWriteTableEntry(ptPhys, ptIdx, 0);
-    if ((VmmMappedPages > 0)) {
+    if (((pml4Phys == KernelPml4Phys) && (VmmMappedPages > 0))) {
         VmmMappedPages = (VmmMappedPages - 1);
     }
-    VmmInvlpg(vAligned);
+    if ((pml4Phys == VmmReadCr3())) {
+        VmmInvlpg(vAligned);
+    }
     SpinLockReleaseIrqRestore(VmmLockPtr(), irqFlags);
     return true;
     return result;
 }
 
-uintptr_t VmmVirtToPhys(uintptr_t virtAddr) {
+uintptr_t VmmVirtToPhysIn(uintptr_t pml4Phys, uintptr_t virtAddr) {
     uintptr_t result = {0};
     uintptr_t vAligned;
     uintptr_t pml4Idx;
@@ -206,7 +305,7 @@ uintptr_t VmmVirtToPhys(uintptr_t virtAddr) {
     TPteEntry pte = {0};
     uintptr_t physBase;
     uintptr_t irqFlags;
-    if (((!VmmInitialized) || (KernelPml4Phys == 0))) {
+    if (((!VmmInitialized) || (pml4Phys == 0))) {
         return 0;
     }
     vAligned = (virtAddr & ((uintptr_t)(0xFFFFFFFFFFFFF000)));
@@ -215,7 +314,7 @@ uintptr_t VmmVirtToPhys(uintptr_t virtAddr) {
     pdIdx = ((vAligned >> 21) & 0x1FF);
     ptIdx = ((vAligned >> 12) & 0x1FF);
     irqFlags = SpinLockAcquireIrqSave(VmmLockPtr());
-    pdptPhys = VmmLookupSubTable(KernelPml4Phys, pml4Idx);
+    pdptPhys = VmmLookupSubTable(pml4Phys, pml4Idx);
     if ((pdptPhys == 0)) {
         SpinLockReleaseIrqRestore(VmmLockPtr(), irqFlags);
         return 0;
@@ -243,7 +342,7 @@ uintptr_t VmmVirtToPhys(uintptr_t virtAddr) {
     return result;
 }
 
-bool VmmIsUserRange(uintptr_t virtAddr, uintptr_t length) {
+bool VmmIsUserRangeIn(uintptr_t pml4Phys, uintptr_t virtAddr, uintptr_t length) {
     bool result = {0};
     uintptr_t endAddr;
     uintptr_t curPage;
@@ -261,7 +360,7 @@ bool VmmIsUserRange(uintptr_t virtAddr, uintptr_t length) {
     uintptr_t ptPhys;
     uintptr_t irqFlags;
     bool ok;
-    if (((((!VmmInitialized) || (KernelPml4Phys == 0)) || (virtAddr == 0)) || (length == 0))) {
+    if (((((!VmmInitialized) || (pml4Phys == 0)) || (virtAddr == 0)) || (length == 0))) {
         return false;
     }
     endAddr = ((virtAddr + length) - 1);
@@ -277,7 +376,7 @@ bool VmmIsUserRange(uintptr_t virtAddr, uintptr_t length) {
         pdptIdx = ((curPage >> 30) & 0x1FF);
         pdIdx = ((curPage >> 21) & 0x1FF);
         ptIdx = ((curPage >> 12) & 0x1FF);
-        e0 = VmmReadTableEntry(KernelPml4Phys, pml4Idx);
+        e0 = VmmReadTableEntry(pml4Phys, pml4Idx);
         // unsafe block
         {
             if (((!e0.bits.present) || (!e0.bits.user))) {
@@ -319,6 +418,30 @@ bool VmmIsUserRange(uintptr_t virtAddr, uintptr_t length) {
     }
     SpinLockReleaseIrqRestore(VmmLockPtr(), irqFlags);
     return ok;
+    return result;
+}
+
+bool VmmMapPage(uintptr_t virtAddr, uintptr_t physAddr, uint64_t flags) {
+    bool result = {0};
+    return VmmMapPageIn(KernelPml4Phys, virtAddr, physAddr, flags);
+    return result;
+}
+
+bool VmmUnmapPage(uintptr_t virtAddr) {
+    bool result = {0};
+    return VmmUnmapPageIn(KernelPml4Phys, virtAddr);
+    return result;
+}
+
+uintptr_t VmmVirtToPhys(uintptr_t virtAddr) {
+    uintptr_t result = {0};
+    return VmmVirtToPhysIn(KernelPml4Phys, virtAddr);
+    return result;
+}
+
+bool VmmIsUserRange(uintptr_t virtAddr, uintptr_t length) {
+    bool result = {0};
+    return VmmIsUserRangeIn(VmmReadCr3(), virtAddr, length);
     return result;
 }
 
