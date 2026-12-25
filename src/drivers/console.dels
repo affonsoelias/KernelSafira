@@ -38,6 +38,12 @@ contract
         x < VGA_WIDTH;
         y >= 0;
         y < VGA_HEIGHT;
+procedure ConsoleMoveCursor(x: Int32; y: Int32);
+function ConsoleGetCols return Int32;
+function ConsoleGetRows return Int32;
+procedure ConsoleScrollView(deltaLines: Int32);
+function ConsoleGetScrollOffset return Int32;
+function ConsoleGetHistoryLines return Int32;
 procedure ConsoleSetColor(foreground: UInt8; background: UInt8)
 contract
     require
@@ -103,6 +109,65 @@ begin
     CursorY := y;
     UpdateHardwareCursor();
 end ConsoleSetCursor;
+
+procedure ConsoleMoveCursor(x: Int32; y: Int32) is
+var
+    cx: Int32;
+    cy: Int32;
+begin
+    if FbIsActive() then
+        FbConsoleSetCursor(x, y);
+        return;
+    end if;
+    cx := x;
+    cy := y;
+    if cx < 0 then cx := 0; end if;
+    if cx >= VGA_WIDTH then cx := VGA_WIDTH - 1; end if;
+    if cy < 0 then cy := 0; end if;
+    if cy >= VGA_HEIGHT then cy := VGA_HEIGHT - 1; end if;
+    CursorX := cx;
+    CursorY := cy;
+    UpdateHardwareCursor();
+end ConsoleMoveCursor;
+
+function ConsoleGetCols return Int32 is
+begin
+    if FbIsActive() then
+        return FB_COLS;
+    end if;
+    return VGA_WIDTH;
+end ConsoleGetCols;
+
+function ConsoleGetRows return Int32 is
+begin
+    if FbIsActive() then
+        return FB_ROWS;
+    end if;
+    return VGA_HEIGHT;
+end ConsoleGetRows;
+
+procedure ConsoleScrollView(deltaLines: Int32) is
+begin
+    if FbIsActive() then
+        FbConsoleScrollView(deltaLines);
+    end if;
+end ConsoleScrollView;
+
+function ConsoleGetScrollOffset return Int32 is
+begin
+    if FbIsActive() then
+        return FbConsoleGetScrollOffset();
+    end if;
+    return 0;
+end ConsoleGetScrollOffset;
+
+function ConsoleGetHistoryLines return Int32 is
+begin
+    if FbIsActive() then
+        return FbConsoleGetHistoryLines();
+    end if;
+    return VGA_HEIGHT;
+end ConsoleGetHistoryLines;
 
 procedure ConsoleSetColor(foreground: UInt8; background: UInt8) is
 begin

@@ -1,0 +1,524 @@
+module edit;
+
+interface
+
+import libuser;
+
+export extern c function user_main return Int32;
+
+implementation
+
+const
+    EDIT_MAX_BYTES = 4000;
+    KEY_ESC        = 27;
+    KEY_CTRL_Q     = 17;
+    KEY_CTRL_S     = 19;
+    KEY_DEL        = 127;
+    KEY_UP         = 128;
+    KEY_DOWN       = 129;
+    KEY_LEFT       = 130;
+    KEY_RIGHT      = 131;
+    KEY_HOME       = 132;
+    KEY_END        = 133;
+
+    COLOR_BLUE        = 1;
+    COLOR_CYAN        = 3;
+    COLOR_WHITE       = 15;
+    COLOR_BLACK       = 0;
+    COLOR_LIGHT_CYAN  = 11;
+    COLOR_LIGHT_GREEN = 10;
+
+var
+    EditBuf: array[4096] of UInt8;
+    EditLen: Int32;
+    CursorPos: Int32;
+    TopLine: Int32;
+    FileNameBuf: array[64] of UInt8;
+    FileNameLen: Int32;
+    ScreenCols: Int32;
+    ScreenRows: Int32;
+    Dirty: Bool;
+    StatusMsg: CStr;
+
+procedure EditWriteDecScreen(val: Int32) is
+var
+    buf: array[12] of UInt8 := Default(array[12] of UInt8);
+    len: Int32;
+    n: Int32;
+    l: Int32;
+    r: Int32;
+    t: UInt8;
+begin
+    if val <= 0 then
+        SysConsoleWriteChar('0');
+        return;
+    end if;
+    n := val;
+    len := 0;
+    while (n > 0) and (len < 11) do
+        buf[len] := (48 + (n mod 10)) as UInt8;
+        n := n div 10;
+        len := len + 1;
+    end while;
+    l := 0;
+    r := len - 1;
+    while l < r do
+        t := buf[l];
+        buf[l] := buf[r];
+        buf[r] := t;
+        l := l + 1;
+        r := r - 1;
+    end while;
+    unsafe
+        SysConsoleWriteScreen(AddrOf(@buf[0]), len as USize);
+    end unsafe;
+end EditWriteDecScreen;
+
+procedure EditCursorLineCol(outLine: ^Int32; outCol: ^Int32) is
+var
+    i: Int32;
+    line: Int32;
+    col: Int32;
+begin
+    line := 0;
+    col := 0;
+    i := 0;
+    while i < CursorPos do
+        if EditBuf[i] = 10 then
+            line := line + 1;
+            col := 0;
+        else
+            col := col + 1;
+            if col >= ScreenCols then
+                line := line + 1;
+                col := 0;
+            end if;
+        end if;
+        i := i + 1;
+    end while;
+    unsafe
+        outLine^ := line;
+        outCol^ := col;
+    end unsafe;
+end EditCursorLineCol;
+
+procedure EditEnsureVisible is
+var
+    curLine: Int32;
+    curCol: Int32;
+    viewRows: Int32;
+begin
+    curLine := 0;
+    curCol := 0;
+    viewRows := ScreenRows - 2;
+    if viewRows < 1 then
+        viewRows := 1;
+    end if;
+    unsafe
+        EditCursorLineCol(@curLine, @curCol);
+    end unsafe;
+    if curLine < TopLine then
+        TopLine := curLine;
+    else if curLine >= (TopLine + viewRows) then
+        TopLine := curLine - viewRows + 1;
+    end if;
+    if TopLine < 0 then
+        TopLine := 0;
+    end if;
+end EditEnsureVisible;
+
+procedure EditRender is
+var
+    viewRows: Int32;
+    i: Int32;
+    line: Int32;
+    col: Int32;
+    screenRow: Int32;
+    curLine: Int32;
+    curCol: Int32;
+    rowBuf: array[80] of UInt8 := Default(array[80] of UInt8);
+    rowLen: Int32;
+    b: UInt8;
+begin
+    EditEnsureVisible();
+    viewRows := ScreenRows - 2;
+    if viewRows < 1 then
+        viewRows := 1;
+    end if;
+
+    // Top bar
+    SysConsoleColor(COLOR_WHITE, COLOR_CYAN);
+    SysConsoleMove(0, 0);
+    SysConsoleWriteScreenStr(" EDIT: ");
+    if FileNameLen > 0 then
+        unsafe
+            SysConsoleWriteScreen(AddrOf(@FileNameBuf[0]), FileNameLen as USize);
+        end unsafe;
+    end if;
+    if Dirty then
+        SysConsoleWriteScreenStr(" *");
+    end if;
+    SysConsoleWriteScreenStr(" | ");
+    EditWriteDecScreen(EditLen);
+    SysConsoleWriteScreenStr(" B | Ctrl+S:Save Ctrl+Q:Quit ");
+
+    // Text viewport
+    SysConsoleColor(COLOR_WHITE, COLOR_BLUE);
+    screenRow := 0;
+    while screenRow < viewRows do
+        SysConsoleMove(0, 1 + screenRow);
+        rowLen := 0;
+        while rowLen < ScreenCols do
+            rowBuf[rowLen] := 32;
+            rowLen := rowLen + 1;
+        end while;
+        unsafe
+            SysConsoleWriteScreen(AddrOf(@rowBuf[0]), ScreenCols as USize);
+        end unsafe;
+        screenRow := screenRow + 1;
+    end while;
+
+    line := 0;
+    col := 0;
+    rowLen := 0;
+    i := 0;
+    while i < EditLen do
+        b := EditBuf[i];
+        if b = 10 then
+            if (line >= TopLine) and (line < (TopLine + viewRows)) and (rowLen > 0) then
+                SysConsoleMove(0, 1 + (line - TopLine));
+                unsafe
+                    SysConsoleWriteScreen(AddrOf(@rowBuf[0]), rowLen as USize);
+                end unsafe;
+            end if;
+            line := line + 1;
+            col := 0;
+            rowLen := 0;
+        else
+            if (line >= TopLine) and (line < (TopLine + viewRows)) then
+                if (b >= 32) and (b <= 126) then
+                    rowBuf[col] := b;
+                else
+                    rowBuf[col] := 46;
+                end if;
+                rowLen := col + 1;
+            end if;
+            col := col + 1;
+            if col >= ScreenCols then
+                if (line >= TopLine) and (line < (TopLine + viewRows)) and (rowLen > 0) then
+                    SysConsoleMove(0, 1 + (line - TopLine));
+                    unsafe
+                        SysConsoleWriteScreen(AddrOf(@rowBuf[0]), rowLen as USize);
+                    end unsafe;
+                end if;
+                line := line + 1;
+                col := 0;
+                rowLen := 0;
+            end if;
+        end if;
+        i := i + 1;
+    end while;
+
+    if (line >= TopLine) and (line < (TopLine + viewRows)) and (rowLen > 0) then
+        SysConsoleMove(0, 1 + (line - TopLine));
+        unsafe
+            SysConsoleWriteScreen(AddrOf(@rowBuf[0]), rowLen as USize);
+        end unsafe;
+    end if;
+
+    // Bottom status bar
+    SysConsoleColor(COLOR_LIGHT_GREEN, COLOR_BLACK);
+    SysConsoleMove(0, ScreenRows - 1);
+    SysConsoleWriteScreenStr(" ");
+    SysConsoleWriteScreenStr(StatusMsg);
+    SysConsoleWriteScreenStr("  |  Ln ");
+    curLine := 0;
+    curCol := 0;
+    unsafe
+        EditCursorLineCol(@curLine, @curCol);
+    end unsafe;
+    EditWriteDecScreen(curLine + 1);
+    SysConsoleWriteScreenStr(", Col ");
+    EditWriteDecScreen(curCol + 1);
+    SysConsoleWriteScreenStr("          ");
+
+    // Place active cursor
+    SysConsoleColor(COLOR_WHITE, COLOR_BLUE);
+    if (curLine >= TopLine) and (curLine < (TopLine + viewRows)) then
+        SysConsoleMove(curCol, 1 + (curLine - TopLine));
+    end if;
+end EditRender;
+
+procedure EditInsertByte(b: UInt8) is
+var
+    i: Int32;
+begin
+    if EditLen >= EDIT_MAX_BYTES then
+        StatusMsg := "Buffer full (4000 B)";
+        return;
+    end if;
+    i := EditLen;
+    while i > CursorPos do
+        EditBuf[i] := EditBuf[i - 1];
+        i := i - 1;
+    end while;
+    EditBuf[CursorPos] := b;
+    EditLen := EditLen + 1;
+    CursorPos := CursorPos + 1;
+    Dirty := true;
+    StatusMsg := "Modified";
+end EditInsertByte;
+
+procedure EditBackspace is
+var
+    i: Int32;
+begin
+    if CursorPos <= 0 then
+        return;
+    end if;
+    i := CursorPos - 1;
+    while i < (EditLen - 1) do
+        EditBuf[i] := EditBuf[i + 1];
+        i := i + 1;
+    end while;
+    EditLen := EditLen - 1;
+    CursorPos := CursorPos - 1;
+    Dirty := true;
+    StatusMsg := "Modified";
+end EditBackspace;
+
+procedure EditDeleteAt is
+var
+    i: Int32;
+begin
+    if CursorPos >= EditLen then
+        return;
+    end if;
+    i := CursorPos;
+    while i < (EditLen - 1) do
+        EditBuf[i] := EditBuf[i + 1];
+        i := i + 1;
+    end while;
+    EditLen := EditLen - 1;
+    Dirty := true;
+    StatusMsg := "Modified";
+end EditDeleteAt;
+
+procedure EditMoveHome is
+begin
+    while (CursorPos > 0) and (EditBuf[CursorPos - 1] <> 10) do
+        CursorPos := CursorPos - 1;
+    end while;
+end EditMoveHome;
+
+procedure EditMoveEnd is
+begin
+    while (CursorPos < EditLen) and (EditBuf[CursorPos] <> 10) do
+        CursorPos := CursorPos + 1;
+    end while;
+end EditMoveEnd;
+
+procedure EditMoveUp is
+var
+    col: Int32;
+    targetCol: Int32;
+begin
+    col := 0;
+    while (CursorPos > 0) and (EditBuf[CursorPos - 1] <> 10) do
+        CursorPos := CursorPos - 1;
+        col := col + 1;
+    end while;
+    if CursorPos = 0 then
+        return;
+    end if;
+    // Step over previous newline
+    CursorPos := CursorPos - 1;
+    EditMoveHome();
+    targetCol := 0;
+    while (targetCol < col) and (CursorPos < EditLen) and (EditBuf[CursorPos] <> 10) do
+        CursorPos := CursorPos + 1;
+        targetCol := targetCol + 1;
+    end while;
+end EditMoveUp;
+
+procedure EditMoveDown is
+var
+    col: Int32;
+    targetCol: Int32;
+begin
+    col := 0;
+    while (CursorPos > 0) and (EditBuf[CursorPos - 1] <> 10) do
+        CursorPos := CursorPos - 1;
+        col := col + 1;
+    end while;
+    EditMoveEnd();
+    if CursorPos >= EditLen then
+        return;
+    end if;
+    // Step over newline
+    CursorPos := CursorPos + 1;
+    targetCol := 0;
+    while (targetCol < col) and (CursorPos < EditLen) and (EditBuf[CursorPos] <> 10) do
+        CursorPos := CursorPos + 1;
+        targetCol := targetCol + 1;
+    end while;
+end EditMoveDown;
+
+procedure EditSaveFile is
+var
+    written: UInt64;
+begin
+    unsafe
+        written := SysFileWrite(AddrOf(@FileNameBuf[0]), FileNameLen as USize, AddrOf(@EditBuf[0]), EditLen as USize);
+    end unsafe;
+    if written = $FFFFFFFFFFFFFFFF then
+        StatusMsg := "Save failed (read-only?)";
+        return;
+    end if;
+    Dirty := false;
+    StatusMsg := "Saved!";
+    SysWriteStr("[EDIT] Saved ");
+    unsafe
+        SysWrite(AddrOf(@FileNameBuf[0]), FileNameLen as USize);
+    end unsafe;
+    SysWriteStr(" (");
+    SysWriteDec(EditLen as UInt64);
+    SysWriteLn(" B).");
+end EditSaveFile;
+
+export extern c function user_main return Int32 is
+var
+    rawArgs: array[128] of UInt8 := Default(array[128] of UInt8);
+    argLen: UInt64;
+    sIdx: Int32;
+    eIdx: Int32;
+    i: Int32;
+    sizePack: UInt64;
+    readLen: UInt64;
+    keyBuf: array[16] of UInt8 := Default(array[16] of UInt8);
+    got: UInt64;
+    ch: UInt8;
+    changed: Bool;
+    running: Bool;
+begin
+    unsafe
+        argLen := SysGetArgs(AddrOf(@rawArgs[0]), 128);
+    end unsafe;
+    if (argLen = $FFFFFFFFFFFFFFFF) or (argLen = 0) then
+        SysWriteLn("Usage: edit <filename>");
+        return 1;
+    end if;
+
+    sIdx := 0;
+    eIdx := argLen as Int32;
+    while (sIdx < eIdx) and ((rawArgs[sIdx] = 32) or (rawArgs[sIdx] = 9) or (rawArgs[sIdx] = 13) or (rawArgs[sIdx] = 10)) do
+        sIdx := sIdx + 1;
+    end while;
+    while (eIdx > sIdx) and ((rawArgs[eIdx - 1] = 32) or (rawArgs[eIdx - 1] = 9) or (rawArgs[eIdx - 1] = 13) or (rawArgs[eIdx - 1] = 10)) do
+        eIdx := eIdx - 1;
+    end while;
+
+    FileNameLen := eIdx - sIdx;
+    if (FileNameLen <= 0) or (FileNameLen > 63) then
+        SysWriteLn("Usage: edit <filename>");
+        return 1;
+    end if;
+    i := 0;
+    while i < FileNameLen do
+        FileNameBuf[i] := rawArgs[sIdx + i];
+        i := i + 1;
+    end while;
+    FileNameBuf[FileNameLen] := 0;
+
+    sizePack := SysConsoleSize();
+    ScreenCols := (sizePack and $FFFF) as Int32;
+    ScreenRows := ((sizePack shr 16) and $FFFF) as Int32;
+    if ScreenCols < 40 then ScreenCols := 80; end if;
+    if ScreenCols > 80 then ScreenCols := 80; end if;
+    if ScreenRows < 10 then ScreenRows := 25; end if;
+
+    EditLen := 0;
+    CursorPos := 0;
+    TopLine := 0;
+    Dirty := false;
+    unsafe
+        readLen := SysFileRead(AddrOf(@FileNameBuf[0]), FileNameLen as USize, AddrOf(@EditBuf[0]), EDIT_MAX_BYTES as USize);
+    end unsafe;
+    if readLen <> $FFFFFFFFFFFFFFFF then
+        EditLen := readLen as Int32;
+        StatusMsg := "Loaded";
+    else
+        StatusMsg := "New file";
+    end if;
+
+    SysConsoleColor(COLOR_WHITE, COLOR_BLUE);
+    SysConsoleClear();
+    EditRender();
+
+    running := true;
+    while running do
+        unsafe
+            got := SysRead(AddrOf(@keyBuf[0]), 16);
+        end unsafe;
+        if (got = 0) or (got = $FFFFFFFFFFFFFFFF) then
+            SysYield();
+        else
+            changed := false;
+            i := 0;
+            while i < (got as Int32) do
+                ch := keyBuf[i];
+                if (ch = KEY_CTRL_Q) or (ch = KEY_ESC) then
+                    running := false;
+                    break;
+                else if ch = KEY_CTRL_S then
+                    EditSaveFile();
+                    changed := true;
+                else if (ch = 10) or (ch = 13) then
+                    EditInsertByte(10);
+                    changed := true;
+                else if ch = 9 then
+                    EditInsertByte(32);
+                    EditInsertByte(32);
+                    changed := true;
+                else if ch = 8 then
+                    EditBackspace();
+                    changed := true;
+                else if ch = KEY_DEL then
+                    EditDeleteAt();
+                    changed := true;
+                else if ch = KEY_LEFT then
+                    if CursorPos > 0 then CursorPos := CursorPos - 1; end if;
+                    changed := true;
+                else if ch = KEY_RIGHT then
+                    if CursorPos < EditLen then CursorPos := CursorPos + 1; end if;
+                    changed := true;
+                else if ch = KEY_HOME then
+                    EditMoveHome();
+                    changed := true;
+                else if ch = KEY_END then
+                    EditMoveEnd();
+                    changed := true;
+                else if ch = KEY_UP then
+                    EditMoveUp();
+                    changed := true;
+                else if ch = KEY_DOWN then
+                    EditMoveDown();
+                    changed := true;
+                else if (ch >= 32) and (ch <= 126) then
+                    EditInsertByte(ch);
+                    changed := true;
+                end if;
+                i := i + 1;
+            end while;
+            if running and changed then
+                EditRender();
+            end if;
+        end if;
+    end while;
+
+    SysConsoleColor(COLOR_WHITE, COLOR_BLUE);
+    SysConsoleClear();
+    return 0;
+end user_main;
+
+end edit.

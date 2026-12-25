@@ -13,6 +13,8 @@ const
   ETH_TYPE_ARP = $0806;
   ETH_TYPE_IPV4 = $0800;
   IP_PROTO_ICMP = 1;
+  IP_PROTO_TCP = 6;
+  IP_PROTO_UDP = 17;
   ICMP_ECHO_REQ = 8;
   ICMP_ECHO_REP = 0;
 
@@ -25,6 +27,8 @@ type
   PTIpv4Header = ^TIpv4Header;
   PIcmpHeader = ^TIcmpHeader;
   PTIcmpHeader = ^TIcmpHeader;
+  PUdpHeader = ^TUdpHeader;
+  PTUdpHeader = ^TUdpHeader;
   TEthHeader = packed record
     dst: array[0..5] of UInt8;
     src: array[0..5] of UInt8;
@@ -64,6 +68,13 @@ type
     seq: UInt16;
   end;
 
+  TUdpHeader = packed record
+    srcPort: UInt16;
+    dstPort: UInt16;
+    length: UInt16;
+    checksum: UInt16;
+  end;
+
   PDelSafeSpanElem_UInt8 = e1000.PDelSafeSpanElem_UInt8;
   TDelSafeSpan_UInt8 = e1000.TDelSafeSpan_UInt8;
 
@@ -72,14 +83,28 @@ type
 
 
 function IcmpHeader(const A_icmpType: UInt8; const A_code: UInt8; const A_checksum: UInt16; const A_ident: UInt16; const A_seq: UInt16): TIcmpHeader;
+function UdpHeader(const A_srcPort: UInt16; const A_dstPort: UInt16; const A_length: UInt16; const A_checksum: UInt16): TUdpHeader;
 
+function NetHtons(const v: UInt16): UInt16;
+function NetNtohs(const v: UInt16): UInt16;
+function NetHtonl(const v: UInt32): UInt32;
+function NetNtohl(const v: UInt32): UInt32;
+function NetChecksum16(const addr: PtrUInt; const len: Int32): UInt16;
+function NetPseudoChecksum16(const s0: UInt8; const s1: UInt8; const s2: UInt8; const s3: UInt8; const d0: UInt8; const d1: UInt8; const d2: UInt8; const d3: UInt8; const proto: UInt8; const l4Addr: PtrUInt; const l4Len: Int32): UInt16;
 function NetVerifyLayouts(): Boolean;
 procedure NetInit();
 function NetIsReady(): Boolean;
 procedure NetGetIp(const outIp: TDelSafeSpan_UInt8);
 procedure NetGetGateway(const outGw: TDelSafeSpan_UInt8);
+procedure NetGetDnsServer(const outDns: TDelSafeSpan_UInt8);
+function NetIsSameSubnet(const ip0: UInt8; const ip1: UInt8; const ip2: UInt8; const ip3: UInt8): Boolean;
 function NetParseIpv4(const sp: TDelSafeSpan_UInt8; const outIp: TDelSafeSpan_UInt8): Boolean;
 function NetResolveArp(const ip0: UInt8; const ip1: UInt8; const ip2: UInt8; const ip3: UInt8; const outMac: TDelSafeSpan_UInt8): Boolean;
+function NetResolveNextHopMac(const ip0: UInt8; const ip1: UInt8; const ip2: UInt8; const ip3: UInt8; const outMac: TDelSafeSpan_UInt8): Boolean;
+function NetSendIpv4(const dst0: UInt8; const dst1: UInt8; const dst2: UInt8; const dst3: UInt8; const proto: UInt8; const payloadAddr: PtrUInt; const payloadLen: Int32): Boolean;
+function NetPollIpv4(const expectedProto: UInt8; const outSrcIp: TDelSafeSpan_UInt8; const dstPayloadAddr: PtrUInt; const maxLen: Int32; const outLen: PInt32): Boolean;
+function NetSendUdp(const dst0: UInt8; const dst1: UInt8; const dst2: UInt8; const dst3: UInt8; const srcPort: UInt16; const dstPort: UInt16; const dataAddr: PtrUInt; const dataLen: Int32): Boolean;
+function NetPollUdp(const listenPort: UInt16; const outSrcIp: TDelSafeSpan_UInt8; const outSrcPort: PUInt16; const dstDataAddr: PtrUInt; const maxLen: Int32; const outLen: PInt32): Boolean;
 function NetPing(const ip0: UInt8; const ip1: UInt8; const ip2: UInt8; const ip3: UInt8; const seq: UInt16; const outRttTicks: PUInt64): Boolean;
 
 implementation
@@ -102,15 +127,18 @@ var
   LocalMac: array[0..5] of UInt8;
   LocalIp: array[0..3] of UInt8;
   GatewayIp: array[0..3] of UInt8;
+  DnsServerIp: array[0..3] of UInt8;
+  NextIpIdent: UInt16;
   ArpCache: array[0..3] of TArpCacheEntry;
   TxFrameBuf: array[0..1535] of UInt8;
   RxFrameBuf: array[0..1535] of UInt8;
+  UdpTxBuf: array[0..1479] of UInt8;
+  UdpRxBuf: array[0..1479] of UInt8;
 
 procedure DelSafePanic(const msg: PChar; const file_name: PChar; const line: Int32); cdecl; external name 'DelSafePanic';
 
 function Htons(const v: UInt16): UInt16; forward;
 function Ntohs(const v: UInt16): UInt16; forward;
-function NetChecksum16(const addr: PtrUInt; const len: Int32): UInt16; forward;
 function ArpCacheLookup(const ip0: UInt8; const ip1: UInt8; const ip2: UInt8; const ip3: UInt8; const outMac: TDelSafeSpan_UInt8): Boolean; forward;
 procedure ArpCacheStore(const ip0: UInt8; const ip1: UInt8; const ip2: UInt8; const ip3: UInt8; const macAddr: PtrUInt); forward;
 procedure NetSendArpReply(const dstMacAddr: PtrUInt; const dstIp0: UInt8; const dstIp1: UInt8; const dstIp2: UInt8; const dstIp3: UInt8); forward;
@@ -123,6 +151,14 @@ begin
   Result.checksum := A_checksum;
   Result.ident := A_ident;
   Result.seq := A_seq;
+end;
+
+function UdpHeader(const A_srcPort: UInt16; const A_dstPort: UInt16; const A_length: UInt16; const A_checksum: UInt16): TUdpHeader;
+begin
+  Result.srcPort := A_srcPort;
+  Result.dstPort := A_dstPort;
+  Result.length := A_length;
+  Result.checksum := A_checksum;
 end;
 
 function DelSafeMakeSpan_UInt8(const p: PDelSafeSpanElem_UInt8; const n: PtrUInt): TDelSafeSpan_UInt8;
@@ -149,9 +185,99 @@ begin
   Result.len := PtrUInt(subLen);
 end;
 
+function NetHtons(const v: UInt16): UInt16;
+begin
+  Exit(UInt16((((v and $FF) shl 8) or ((v shr 8) and $FF))));
+end;
+
+function NetNtohs(const v: UInt16): UInt16;
+begin
+  Exit(NetHtons(v));
+end;
+
+function NetHtonl(const v: UInt32): UInt32;
+begin
+  Exit(UInt32((((((v and $000000FF) shl 24) or ((v and $0000FF00) shl 8)) or ((v and $00FF0000) shr 8)) or ((v shr 24) and $000000FF))));
+end;
+
+function NetNtohl(const v: UInt32): UInt32;
+begin
+  Exit(NetHtonl(v));
+end;
+
+function NetChecksum16(const addr: PtrUInt; const len: Int32): UInt16;
+var
+  sum: UInt32;
+  i: Int32;
+  hi: PUInt8;
+  lo: PUInt8;
+  word: UInt16;
+begin
+  hi := nil;
+  lo := nil;
+  sum := 0;
+  i := 0;
+  // unsafe block
+  begin
+    while ((i + 1) < len) do
+    begin
+      hi := PUInt8(PtrUInt((addr + PtrUInt(i))));
+      lo := PUInt8(PtrUInt((addr + PtrUInt((i + 1)))));
+      word := UInt16(((UInt16(hi^) shl 8) or UInt16(lo^)));
+      sum := (sum + UInt32(word));
+      i := (i + 2);
+    end;
+    if (i < len) then
+    begin
+      hi := PUInt8(PtrUInt((addr + PtrUInt(i))));
+      sum := (sum + (UInt32(hi^) shl 8));
+    end;
+  end;
+  while ((sum shr 16) <> 0) do
+  begin
+    sum := ((sum and $FFFF) + (sum shr 16));
+  end;
+  Exit(Htons(UInt16((not sum))));
+end;
+
+function NetPseudoChecksum16(const s0: UInt8; const s1: UInt8; const s2: UInt8; const s3: UInt8; const d0: UInt8; const d1: UInt8; const d2: UInt8; const d3: UInt8; const proto: UInt8; const l4Addr: PtrUInt; const l4Len: Int32): UInt16;
+var
+  sum: UInt32;
+  i: Int32;
+  hi: PUInt8;
+  lo: PUInt8;
+  word: UInt16;
+begin
+  hi := nil;
+  lo := nil;
+  sum := (((((((UInt32(s0) shl 8) or UInt32(s1)) + ((UInt32(s2) shl 8) or UInt32(s3))) + ((UInt32(d0) shl 8) or UInt32(d1))) + ((UInt32(d2) shl 8) or UInt32(d3))) + UInt32(proto)) + UInt32(l4Len));
+  i := 0;
+  // unsafe block
+  begin
+    while ((i + 1) < l4Len) do
+    begin
+      hi := PUInt8(PtrUInt((l4Addr + PtrUInt(i))));
+      lo := PUInt8(PtrUInt((l4Addr + PtrUInt((i + 1)))));
+      word := UInt16(((UInt16(hi^) shl 8) or UInt16(lo^)));
+      sum := (sum + UInt32(word));
+      i := (i + 2);
+    end;
+    if (i < l4Len) then
+    begin
+      hi := PUInt8(PtrUInt((l4Addr + PtrUInt(i))));
+      sum := (sum + (UInt32(hi^) shl 8));
+    end;
+  end;
+  while ((sum shr 16) <> 0) do
+  begin
+    sum := ((sum and $FFFF) + (sum shr 16));
+  end;
+  Exit(Htons(UInt16((not sum))));
+end;
+
 function NetVerifyLayouts(): Boolean;
 begin
-  Exit(((((Int32(SizeOf(TEthHeader)) = 14) and (Int32(SizeOf(TArpPacket)) = 28)) and (Int32(SizeOf(TIpv4Header)) = 20)) and (Int32(SizeOf(TIcmpHeader)) = 8)));
+  Exit((((((Int32(SizeOf(TEthHeader)) = 14) and (Int32(SizeOf(TArpPacket)) = 28)) and (Int32(SizeOf(TIpv4Header)) = 20)) and (Int32(SizeOf(TIcmpHeader)) = 8)) and (Int32(SizeOf(TUdpHeader)) = 8)));
 end;
 
 procedure NetInit();
@@ -172,6 +298,11 @@ begin
   GatewayIp[1] := 0;
   GatewayIp[2] := 2;
   GatewayIp[3] := 2;
+  DnsServerIp[0] := 10;
+  DnsServerIp[1] := 0;
+  DnsServerIp[2] := 2;
+  DnsServerIp[3] := 3;
+  NextIpIdent := 1;
   for i := 0 to (ARP_CACHE_SIZE - 1) do
   begin
     ArpCache[i].valid := false;
@@ -194,7 +325,7 @@ begin
   end;
   for i := 0 to 3 do
   begin
-    DelSafeSpanAt_UInt8(outIp, PtrUInt(i), PChar('net'#0), 177)^ := LocalIp[i];
+    DelSafeSpanAt_UInt8(outIp, PtrUInt(i), PChar('net'#0), 276)^ := LocalIp[i];
   end;
 end;
 
@@ -208,8 +339,30 @@ begin
   end;
   for i := 0 to 3 do
   begin
-    DelSafeSpanAt_UInt8(outGw, PtrUInt(i), PChar('net'#0), 189)^ := GatewayIp[i];
+    DelSafeSpanAt_UInt8(outGw, PtrUInt(i), PChar('net'#0), 288)^ := GatewayIp[i];
   end;
+end;
+
+procedure NetGetDnsServer(const outDns: TDelSafeSpan_UInt8);
+var
+  i: Int32;
+begin
+  if (Int32(outDns.len) < 4) then
+  begin
+    Exit;
+  end;
+  for i := 0 to 3 do
+  begin
+    DelSafeSpanAt_UInt8(outDns, PtrUInt(i), PChar('net'#0), 300)^ := DnsServerIp[i];
+  end;
+end;
+
+function NetIsSameSubnet(const ip0: UInt8; const ip1: UInt8; const ip2: UInt8; const ip3: UInt8): Boolean;
+var
+  unusedLast: UInt8;
+begin
+  unusedLast := ip3;
+  Exit(((((ip0 = LocalIp[0]) and (ip1 = LocalIp[1])) and (ip2 = LocalIp[2])) and (unusedLast <= 255)));
 end;
 
 function NetParseIpv4(const sp: TDelSafeSpan_UInt8; const outIp: TDelSafeSpan_UInt8): Boolean;
@@ -231,7 +384,7 @@ begin
   hasDigit := false;
   for i := 0 to (len - 1) do
   begin
-    b := DelSafeSpanAt_UInt8(sp, PtrUInt(i), PChar('net'#0), 211)^;
+    b := DelSafeSpanAt_UInt8(sp, PtrUInt(i), PChar('net'#0), 330)^;
     if ((b >= 48) and (b <= 57)) then
     begin
       val := ((val * 10) + Int32((b - 48)));
@@ -249,7 +402,7 @@ begin
         begin
           Exit(false);
         end;
-        DelSafeSpanAt_UInt8(outIp, PtrUInt(part), PChar('net'#0), 222)^ := UInt8(val);
+        DelSafeSpanAt_UInt8(outIp, PtrUInt(part), PChar('net'#0), 341)^ := UInt8(val);
         part := (part + 1);
         val := 0;
         hasDigit := false;
@@ -264,7 +417,7 @@ begin
   begin
     Exit(false);
   end;
-  DelSafeSpanAt_UInt8(outIp, PtrUInt(3), PChar('net'#0), 234)^ := UInt8(val);
+  DelSafeSpanAt_UInt8(outIp, PtrUInt(3), PChar('net'#0), 353)^ := UInt8(val);
   Exit(true);
 end;
 
@@ -345,6 +498,256 @@ begin
   Exit(false);
 end;
 
+function NetResolveNextHopMac(const ip0: UInt8; const ip1: UInt8; const ip2: UInt8; const ip3: UInt8; const outMac: TDelSafeSpan_UInt8): Boolean;
+begin
+  if NetIsSameSubnet(ip0, ip1, ip2, ip3) then
+  begin
+    Exit(NetResolveArp(ip0, ip1, ip2, ip3, outMac));
+  end;
+  Exit(NetResolveArp(GatewayIp[0], GatewayIp[1], GatewayIp[2], GatewayIp[3], outMac));
+end;
+
+function NetSendIpv4(const dst0: UInt8; const dst1: UInt8; const dst2: UInt8; const dst3: UInt8; const proto: UInt8; const payloadAddr: PtrUInt; const payloadLen: Int32): Boolean;
+var
+  dstMac: array[0..5] of UInt8;
+  eth: PTEthHeader;
+  ip: PTIpv4Header;
+  i: Int32;
+  sPtr: PUInt8;
+  ident: UInt16;
+begin
+  FillChar(dstMac, SizeOf(dstMac), 0);
+  eth := nil;
+  ip := nil;
+  sPtr := nil;
+  if (((not NetReady) or (payloadLen < 0)) or (payloadLen > 1480)) then
+  begin
+    Exit(false);
+  end;
+  if (not NetResolveNextHopMac(dst0, dst1, dst2, dst3, DelSafeMakeSpan_UInt8(@((dstMac)[0]), PtrUInt(Length(dstMac))))) then
+  begin
+    Exit(false);
+  end;
+  ident := NextIpIdent;
+  NextIpIdent := (NextIpIdent + 1);
+  // unsafe block
+  begin
+    eth := PTEthHeader(PtrUInt(PtrUInt((@TxFrameBuf[0]))));
+    ip := PTIpv4Header(PtrUInt(PtrUInt((@TxFrameBuf[14]))));
+    for i := 0 to 5 do
+    begin
+      eth^.dst[i] := dstMac[i];
+      eth^.src[i] := LocalMac[i];
+    end;
+    eth^.ethType := Htons(ETH_TYPE_IPV4);
+    ip^.verIhl := $45;
+    ip^.tos := 0;
+    ip^.totalLen := Htons(UInt16((20 + payloadLen)));
+    ip^.ident := Htons(ident);
+    ip^.flagsFrag := 0;
+    ip^.ttl := 64;
+    ip^.proto := proto;
+    ip^.checksum := 0;
+    for i := 0 to 3 do
+    begin
+      ip^.srcIp[i] := LocalIp[i];
+    end;
+    ip^.dstIp[0] := dst0;
+    ip^.dstIp[1] := dst1;
+    ip^.dstIp[2] := dst2;
+    ip^.dstIp[3] := dst3;
+    ip^.checksum := NetChecksum16(PtrUInt((@TxFrameBuf[14])), 20);
+    i := 0;
+    while (i < payloadLen) do
+    begin
+      sPtr := PUInt8(PtrUInt((payloadAddr + PtrUInt(i))));
+      TxFrameBuf[(34 + i)] := sPtr^;
+      i := (i + 1);
+    end;
+    Exit(E1000SendPacket(PtrUInt((@TxFrameBuf[0])), PtrUInt((34 + payloadLen))));
+  end;
+end;
+
+function NetPollIpv4(const expectedProto: UInt8; const outSrcIp: TDelSafeSpan_UInt8; const dstPayloadAddr: PtrUInt; const maxLen: Int32; const outLen: PInt32): Boolean;
+var
+  rxLen: PtrUInt;
+  rxEth: PTEthHeader;
+  rxIp: PTIpv4Header;
+  ihlBytes: Int32;
+  ipTotal: Int32;
+  payLen: Int32;
+  i: Int32;
+  dPtr: PUInt8;
+begin
+  rxEth := nil;
+  rxIp := nil;
+  dPtr := nil;
+  if ((not NetReady) or (maxLen <= 0)) then
+  begin
+    Exit(false);
+  end;
+  // unsafe block
+  begin
+    rxLen := E1000PollRx(PtrUInt((@RxFrameBuf[0])), 1536);
+    if (rxLen < 34) then
+    begin
+      Exit(false);
+    end;
+    rxEth := PTEthHeader(PtrUInt(PtrUInt((@RxFrameBuf[0]))));
+    if (Ntohs(rxEth^.ethType) = ETH_TYPE_ARP) then
+    begin
+      NetProcessIncomingArp(rxLen);
+      Exit(false);
+    end;
+    if (Ntohs(rxEth^.ethType) <> ETH_TYPE_IPV4) then
+    begin
+      Exit(false);
+    end;
+    rxIp := PTIpv4Header(PtrUInt(PtrUInt((@RxFrameBuf[14]))));
+    ihlBytes := (Int32((rxIp^.verIhl and $0F)) * 4);
+    if ((ihlBytes < 20) or (rxLen < PtrUInt((14 + ihlBytes)))) then
+    begin
+      Exit(false);
+    end;
+    if (rxIp^.proto <> expectedProto) then
+    begin
+      Exit(false);
+    end;
+    if ((((rxIp^.dstIp[0] <> LocalIp[0]) or (rxIp^.dstIp[1] <> LocalIp[1])) or (rxIp^.dstIp[2] <> LocalIp[2])) or (rxIp^.dstIp[3] <> LocalIp[3])) then
+    begin
+      Exit(false);
+    end;
+    ipTotal := Int32(Ntohs(rxIp^.totalLen));
+    if (ipTotal < ihlBytes) then
+    begin
+      Exit(false);
+    end;
+    payLen := (ipTotal - ihlBytes);
+    if (PtrUInt(((14 + ihlBytes) + payLen)) > rxLen) then
+    begin
+      payLen := (Int32(rxLen) - (14 + ihlBytes));
+    end;
+    if (payLen > maxLen) then
+    begin
+      payLen := maxLen;
+    end;
+    if (Int32(outSrcIp.len) >= 4) then
+    begin
+      for i := 0 to 3 do
+      begin
+        DelSafeSpanAt_UInt8(outSrcIp, PtrUInt(i), PChar('net'#0), 654)^ := rxIp^.srcIp[i];
+      end;
+    end;
+    i := 0;
+    while (i < payLen) do
+    begin
+      dPtr := PUInt8(PtrUInt((dstPayloadAddr + PtrUInt(i))));
+      dPtr^ := RxFrameBuf[((14 + ihlBytes) + i)];
+      i := (i + 1);
+    end;
+    if (outLen <> nil) then
+    begin
+      outLen^ := payLen;
+    end;
+    Exit(true);
+  end;
+end;
+
+function NetSendUdp(const dst0: UInt8; const dst1: UInt8; const dst2: UInt8; const dst3: UInt8; const srcPort: UInt16; const dstPort: UInt16; const dataAddr: PtrUInt; const dataLen: Int32): Boolean;
+var
+  udp: PTUdpHeader;
+  udpTotal: Int32;
+  i: Int32;
+  sPtr: PUInt8;
+  csum: UInt16;
+begin
+  udp := nil;
+  sPtr := nil;
+  if (((not NetReady) or (dataLen < 0)) or (dataLen > 1472)) then
+  begin
+    Exit(false);
+  end;
+  udpTotal := (8 + dataLen);
+  // unsafe block
+  begin
+    udp := PTUdpHeader(PtrUInt(PtrUInt((@UdpTxBuf[0]))));
+    udp^.srcPort := Htons(srcPort);
+    udp^.dstPort := Htons(dstPort);
+    udp^.length := Htons(UInt16(udpTotal));
+    udp^.checksum := 0;
+    i := 0;
+    while (i < dataLen) do
+    begin
+      sPtr := PUInt8(PtrUInt((dataAddr + PtrUInt(i))));
+      UdpTxBuf[(8 + i)] := sPtr^;
+      i := (i + 1);
+    end;
+    csum := NetPseudoChecksum16(LocalIp[0], LocalIp[1], LocalIp[2], LocalIp[3], dst0, dst1, dst2, dst3, IP_PROTO_UDP, PtrUInt((@UdpTxBuf[0])), udpTotal);
+    if (csum = 0) then
+    begin
+      csum := $FFFF;
+    end;
+    udp^.checksum := csum;
+    Exit(NetSendIpv4(dst0, dst1, dst2, dst3, IP_PROTO_UDP, PtrUInt((@UdpTxBuf[0])), udpTotal));
+  end;
+end;
+
+function NetPollUdp(const listenPort: UInt16; const outSrcIp: TDelSafeSpan_UInt8; const outSrcPort: PUInt16; const dstDataAddr: PtrUInt; const maxLen: Int32; const outLen: PInt32): Boolean;
+var
+  ipPayLen: Int32;
+  udp: PTUdpHeader;
+  udpLen: Int32;
+  dataLen: Int32;
+  i: Int32;
+  dPtr: PUInt8;
+begin
+  udp := nil;
+  dPtr := nil;
+  ipPayLen := 0;
+  // unsafe block
+  begin
+    if (not NetPollIpv4(IP_PROTO_UDP, outSrcIp, PtrUInt((@UdpRxBuf[0])), 1480, (@ipPayLen))) then
+    begin
+      Exit(false);
+    end;
+    if (ipPayLen < 8) then
+    begin
+      Exit(false);
+    end;
+    udp := PTUdpHeader(PtrUInt(PtrUInt((@UdpRxBuf[0]))));
+    if (Ntohs(udp^.dstPort) <> listenPort) then
+    begin
+      Exit(false);
+    end;
+    udpLen := Int32(Ntohs(udp^.length));
+    if ((udpLen < 8) or (udpLen > ipPayLen)) then
+    begin
+      udpLen := ipPayLen;
+    end;
+    dataLen := (udpLen - 8);
+    if (dataLen > maxLen) then
+    begin
+      dataLen := maxLen;
+    end;
+    if (outSrcPort <> nil) then
+    begin
+      outSrcPort^ := Ntohs(udp^.srcPort);
+    end;
+    i := 0;
+    while (i < dataLen) do
+    begin
+      dPtr := PUInt8(PtrUInt((dstDataAddr + PtrUInt(i))));
+      dPtr^ := UdpRxBuf[(8 + i)];
+      i := (i + 1);
+    end;
+    if (outLen <> nil) then
+    begin
+      outLen^ := dataLen;
+    end;
+    Exit(true);
+  end;
+end;
+
 function NetPing(const ip0: UInt8; const ip1: UInt8; const ip2: UInt8; const ip3: UInt8; const seq: UInt16; const outRttTicks: PUInt64): Boolean;
 var
   dstMac: array[0..5] of UInt8;
@@ -372,7 +775,7 @@ begin
   begin
     Exit(false);
   end;
-  if (not NetResolveArp(ip0, ip1, ip2, ip3, DelSafeMakeSpan_UInt8(@((dstMac)[0]), PtrUInt(Length(dstMac))))) then
+  if (not NetResolveNextHopMac(ip0, ip1, ip2, ip3, DelSafeMakeSpan_UInt8(@((dstMac)[0]), PtrUInt(Length(dstMac))))) then
   begin
     Exit(false);
   end;
@@ -465,47 +868,12 @@ end;
 
 function Htons(const v: UInt16): UInt16;
 begin
-  Exit(UInt16((((v and $FF) shl 8) or ((v shr 8) and $FF))));
+  Exit(NetHtons(v));
 end;
 
 function Ntohs(const v: UInt16): UInt16;
 begin
-  Exit(Htons(v));
-end;
-
-function NetChecksum16(const addr: PtrUInt; const len: Int32): UInt16;
-var
-  sum: UInt32;
-  i: Int32;
-  hi: PUInt8;
-  lo: PUInt8;
-  word: UInt16;
-begin
-  hi := nil;
-  lo := nil;
-  sum := 0;
-  i := 0;
-  // unsafe block
-  begin
-    while ((i + 1) < len) do
-    begin
-      hi := PUInt8(PtrUInt((addr + PtrUInt(i))));
-      lo := PUInt8(PtrUInt((addr + PtrUInt((i + 1)))));
-      word := UInt16(((UInt16(hi^) shl 8) or UInt16(lo^)));
-      sum := (sum + UInt32(word));
-      i := (i + 2);
-    end;
-    if (i < len) then
-    begin
-      hi := PUInt8(PtrUInt((addr + PtrUInt(i))));
-      sum := (sum + (UInt32(hi^) shl 8));
-    end;
-  end;
-  while ((sum shr 16) <> 0) do
-  begin
-    sum := ((sum and $FFFF) + (sum shr 16));
-  end;
-  Exit(Htons(UInt16((not sum))));
+  Exit(NetHtons(v));
 end;
 
 function ArpCacheLookup(const ip0: UInt8; const ip1: UInt8; const ip2: UInt8; const ip3: UInt8; const outMac: TDelSafeSpan_UInt8): Boolean;
@@ -521,7 +889,7 @@ begin
       begin
         for j := 0 to 5 do
         begin
-          DelSafeSpanAt_UInt8(outMac, PtrUInt(j), PChar('net'#0), 251)^ := ArpCache[i].mac[j];
+          DelSafeSpanAt_UInt8(outMac, PtrUInt(j), PChar('net'#0), 370)^ := ArpCache[i].mac[j];
         end;
       end;
       Exit(true);

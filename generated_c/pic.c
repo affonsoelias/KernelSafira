@@ -68,6 +68,11 @@ void PicClearMask(uint8_t irqLine) {
     OutPortB(port, val);
 }
 
+void PicMaskAll(void) {
+    OutPortB(PIC1_DATA, 0xFF);
+    OutPortB(PIC2_DATA, 0xFF);
+}
+
 void PicSendEoi(uint8_t irq) {
     if ((irq >= 8)) {
         OutPortB(PIC2_CMD, PIC_EOI);

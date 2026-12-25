@@ -1,0 +1,58 @@
+module top;
+
+interface
+
+import libuser;
+
+export extern c function user_main return Int32;
+
+implementation
+
+function IsTestArg(buf: Span<UInt8>; len: UInt64) return Bool is
+begin
+    if len < 6 then
+        return false;
+    end if;
+    return (buf[0] = 45) and (buf[1] = 45) and (buf[2] = 116) and
+           (buf[3] = 101) and (buf[4] = 115) and (buf[5] = 116); // "--test"
+end IsTestArg;
+
+export extern c function user_main return Int32 is
+var
+    argBuf: array[32] of UInt8 := Default(array[32] of UInt8);
+    argLen: UInt64;
+    info: SysInfoRec := Default(SysInfoRec);
+begin
+    if SysGetInfo(AddrOf(@info)) <> 0 then
+        SysWriteLn("[TOP] SYS_SYSINFO failed.");
+        return 1;
+    end if;
+
+    if (info.totalFrames = 0) or (info.onlineCpus = 0) or (info.activeTasks = 0) then
+        SysWriteLn("[TOP] Invalid SYS_SYSINFO telemetry.");
+        return 2;
+    end if;
+
+    argLen := SysGetArgs(AddrOf(@argBuf[0]), 32);
+    if (argLen <> $FFFFFFFFFFFFFFFF) and IsTestArg(SpanFromArray(argBuf), argLen) then
+        SysWriteLn("[TOP] Ring 3 system monitor (SYS_SYSINFO) OK.");
+        return 0;
+    end if;
+
+    SysWriteStr("[TOP] Safira v2.0 | CPUs=");
+    SysWriteDec(info.onlineCpus);
+    SysWriteStr(" | Tasks=");
+    SysWriteDec(info.activeTasks);
+    SysWriteStr(" | RAM=");
+    SysWriteDec(info.freeFrames * 4);
+    SysWriteStr("/");
+    SysWriteDec(info.totalFrames * 4);
+    SysWriteStr(" KB | Uptime=");
+    SysWriteDec(info.uptimeTicks div 100);
+    SysWriteStr("s | FPU_sw=");
+    SysWriteDec(info.fpuSwitches);
+    SysWriteLn("");
+    return 0;
+end user_main;
+
+end top.

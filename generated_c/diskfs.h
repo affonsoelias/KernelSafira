@@ -20,12 +20,15 @@
 #endif
 
 static const int32_t DISKFS_MAGIC = 0x53414646;
-static const int32_t DISKFS_VERSION = 1;
-static const int32_t DISKFS_MAX_FILES = 16;
-static const int32_t DISKFS_SECTORS_PER_FILE = 8;
-static const int32_t DISKFS_MAX_FILE_BYTES = 4096;
+static const int32_t DISKFS_VERSION = 2;
+static const int32_t DISKFS_MAX_FILES = 32;
+static const int32_t DISKFS_BLOCK_SECTORS = 8;
+static const int32_t DISKFS_MAX_BLOCKS_PER_FILE = 8;
+static const int32_t DISKFS_MAX_FILE_BYTES = 32768;
+static const int32_t DISKFS_TOTAL_BLOCKS = 248;
 static const int32_t DISKFS_NAME_MAX = 48;
 static const int32_t DISKFS_DATA_START_LBA = 16;
+static const int32_t DISKFS_CACHE_SLOTS = 8;
 
 typedef struct TDiskFsSuperblock TDiskFsSuperblock;
 typedef TDiskFsSuperblock* PTDiskFsSuperblock;
@@ -35,16 +38,18 @@ struct __attribute__((packed)) TDiskFsSuperblock {
     uint32_t magic;
     uint32_t version;
     uint32_t maxFiles;
-    uint32_t sectorsPerFile;
-    uint8_t reserved[496];
+    uint32_t blockSectors;
+    uint32_t totalBlocks;
+    uint8_t reserved[492];
 };
 
-static inline TDiskFsSuperblock DiskFsSuperblock(uint32_t a_magic, uint32_t a_version, uint32_t a_maxFiles, uint32_t a_sectorsPerFile, const void* a_reserved) {
+static inline TDiskFsSuperblock DiskFsSuperblock(uint32_t a_magic, uint32_t a_version, uint32_t a_maxFiles, uint32_t a_blockSectors, uint32_t a_totalBlocks, const void* a_reserved) {
     TDiskFsSuperblock _r = {0};
     _r.magic = a_magic;
     _r.version = a_version;
     _r.maxFiles = a_maxFiles;
-    _r.sectorsPerFile = a_sectorsPerFile;
+    _r.blockSectors = a_blockSectors;
+    _r.totalBlocks = a_totalBlocks;
     if (a_reserved) {
         size_t _n = sizeof(_r.reserved);
         for (size_t _fi = 0; _fi < _n; _fi++) ((uint8_t*)&_r.reserved)[_fi] = ((const uint8_t*)a_reserved)[_fi];
@@ -55,21 +60,24 @@ static inline TDiskFsSuperblock DiskFsSuperblock(uint32_t a_magic, uint32_t a_ve
 struct __attribute__((packed)) TDiskFsEntry {
     uint8_t used;
     uint8_t nameLen;
-    uint16_t reserved;
+    uint8_t blockCount;
+    uint8_t reserved;
     uint32_t size;
-    uint32_t startLba;
-    uint32_t reserved2;
+    uint8_t blocks[8];
     uint8_t name[48];
 };
 
-static inline TDiskFsEntry DiskFsEntry(uint8_t a_used, uint8_t a_nameLen, uint16_t a_reserved, uint32_t a_size, uint32_t a_startLba, uint32_t a_reserved2, const void* a_name) {
+static inline TDiskFsEntry DiskFsEntry(uint8_t a_used, uint8_t a_nameLen, uint8_t a_blockCount, uint8_t a_reserved, uint32_t a_size, const void* a_blocks, const void* a_name) {
     TDiskFsEntry _r = {0};
     _r.used = a_used;
     _r.nameLen = a_nameLen;
+    _r.blockCount = a_blockCount;
     _r.reserved = a_reserved;
     _r.size = a_size;
-    _r.startLba = a_startLba;
-    _r.reserved2 = a_reserved2;
+    if (a_blocks) {
+        size_t _n = sizeof(_r.blocks);
+        for (size_t _fi = 0; _fi < _n; _fi++) ((uint8_t*)&_r.blocks)[_fi] = ((const uint8_t*)a_blocks)[_fi];
+    }
     if (a_name) {
         size_t _n = sizeof(_r.name);
         for (size_t _fi = 0; _fi < _n; _fi++) ((uint8_t*)&_r.name)[_fi] = ((const uint8_t*)a_name)[_fi];
@@ -81,5 +89,9 @@ bool DiskFsVerifyLayout(void);
 int32_t DiskFsMount(void);
 bool DiskFsIsMounted(void);
 bool DiskFsWasFormatted(void);
+uint32_t DiskFsGetVersion(void);
+uintptr_t DiskFsGetMaxFileBytes(void);
+uint64_t DiskFsGetCacheHits(void);
+uint64_t DiskFsGetCacheMisses(void);
 
 #endif // DELSAFE_DISKFS_H

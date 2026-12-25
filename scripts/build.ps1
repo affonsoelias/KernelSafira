@@ -81,18 +81,22 @@ $delsModules = @(
     (Join-Path $SrcDir "arch\pic.dels"),
     (Join-Path $SrcDir "drivers\pit.dels"),
     (Join-Path $SrcDir "drivers\keyboard.dels"),
+    (Join-Path $SrcDir "drivers\mouse.dels"),
     (Join-Path $SrcDir "drivers\pci.dels"),
     (Join-Path $SrcDir "drivers\ata.dels"),
     (Join-Path $SrcDir "mm\multiboot.dels"),
     (Join-Path $SrcDir "mm\pmm.dels"),
     (Join-Path $SrcDir "mm\heap.dels"),
     (Join-Path $SrcDir "mm\vmm.dels"),
+    (Join-Path $SrcDir "drivers\virtio.dels"),
     (Join-Path $SrcDir "arch\acpi.dels"),
     (Join-Path $SrcDir "arch\apic.dels"),
     (Join-Path $SrcDir "drivers\fb.dels"),
     (Join-Path $SrcDir "drivers\console.dels"),
     (Join-Path $SrcDir "drivers\e1000.dels"),
     (Join-Path $SrcDir "net\net.dels"),
+    (Join-Path $SrcDir "net\dns.dels"),
+    (Join-Path $SrcDir "net\tcp.dels"),
     (Join-Path $SrcDir "fs\vfs.dels"),
     (Join-Path $SrcDir "fs\tarfs.dels"),
     (Join-Path $SrcDir "fs\diskfs.dels"),
@@ -101,6 +105,10 @@ $delsModules = @(
     (Join-Path $SrcDir "fs\elf64.dels"),
     (Join-Path $SrcDir "sched\syscall.dels"),
     (Join-Path $SrcDir "arch\idt.dels"),
+    (Join-Path $SrcDir "gui\files.dels"),
+    (Join-Path $SrcDir "gui\ide.dels"),
+    (Join-Path $SrcDir "gui\settings.dels"),
+    (Join-Path $SrcDir "gui\wm.dels"),
     (Join-Path $SrcDir "shell\shell.dels"),
     (Join-Path $SrcDir "kernel.dels")
 )
@@ -129,7 +137,7 @@ if ($Backend -eq "pascal") {
     if ($LASTEXITCODE -ne 0) { throw "Failed to compile system.pas" }
 
     # 5. Compile DelSafe-generated Pascal units in dependency order
-    Write-Host "[4/6] Compiling generated Pascal units (ports, spinlock, serial, gdt, pic, pit, keyboard, pci, ata, multiboot, pmm, heap, vmm, acpi, apic, fb, console, e1000, net, vfs, tarfs, diskfs, sched, pipe, elf64, syscall, idt, shell, kernel)..." -ForegroundColor Yellow
+    Write-Host "[4/6] Compiling generated Pascal units (ports, spinlock, serial, gdt, pic, pit, keyboard, mouse, pci, ata, multiboot, pmm, heap, vmm, virtio, acpi, apic, fb, console, e1000, net, dns, tcp, vfs, tarfs, diskfs, sched, pipe, elf64, syscall, idt, files, ide, settings, wm, shell, kernel)..." -ForegroundColor Yellow
     $genUnits = @(
         (Join-Path $GenDir "ports.pas"),
         (Join-Path $GenDir "spinlock.pas"),
@@ -138,18 +146,22 @@ if ($Backend -eq "pascal") {
         (Join-Path $GenDir "pic.pas"),
         (Join-Path $GenDir "pit.pas"),
         (Join-Path $GenDir "keyboard.pas"),
+        (Join-Path $GenDir "mouse.pas"),
         (Join-Path $GenDir "pci.pas"),
         (Join-Path $GenDir "ata.pas"),
         (Join-Path $GenDir "multiboot.pas"),
         (Join-Path $GenDir "pmm.pas"),
         (Join-Path $GenDir "heap.pas"),
         (Join-Path $GenDir "vmm.pas"),
+        (Join-Path $GenDir "virtio.pas"),
         (Join-Path $GenDir "acpi.pas"),
         (Join-Path $GenDir "apic.pas"),
         (Join-Path $GenDir "fb.pas"),
         (Join-Path $GenDir "console.pas"),
         (Join-Path $GenDir "e1000.pas"),
         (Join-Path $GenDir "net.pas"),
+        (Join-Path $GenDir "dns.pas"),
+        (Join-Path $GenDir "tcp.pas"),
         (Join-Path $GenDir "vfs.pas"),
         (Join-Path $GenDir "tarfs.pas"),
         (Join-Path $GenDir "diskfs.pas"),
@@ -158,6 +170,10 @@ if ($Backend -eq "pascal") {
         (Join-Path $GenDir "elf64.pas"),
         (Join-Path $GenDir "syscall.pas"),
         (Join-Path $GenDir "idt.pas"),
+        (Join-Path $GenDir "files.pas"),
+        (Join-Path $GenDir "ide.pas"),
+        (Join-Path $GenDir "settings.pas"),
+        (Join-Path $GenDir "wm.pas"),
         (Join-Path $GenDir "shell.pas"),
         (Join-Path $GenDir "kernel.pas")
     )
@@ -173,6 +189,10 @@ if ($Backend -eq "pascal") {
         $fontObj,
         (Join-Path $BuildDir "kernel.o"),
         (Join-Path $BuildDir "shell.o"),
+        (Join-Path $BuildDir "wm.o"),
+        (Join-Path $BuildDir "settings.o"),
+        (Join-Path $BuildDir "ide.o"),
+        (Join-Path $BuildDir "files.o"),
         (Join-Path $BuildDir "idt.o"),
         (Join-Path $BuildDir "syscall.o"),
         (Join-Path $BuildDir "elf64.o"),
@@ -181,18 +201,22 @@ if ($Backend -eq "pascal") {
         (Join-Path $BuildDir "diskfs.o"),
         (Join-Path $BuildDir "tarfs.o"),
         (Join-Path $BuildDir "vfs.o"),
+        (Join-Path $BuildDir "tcp.o"),
+        (Join-Path $BuildDir "dns.o"),
         (Join-Path $BuildDir "net.o"),
         (Join-Path $BuildDir "e1000.o"),
         (Join-Path $BuildDir "console.o"),
         (Join-Path $BuildDir "fb.o"),
         (Join-Path $BuildDir "apic.o"),
         (Join-Path $BuildDir "acpi.o"),
+        (Join-Path $BuildDir "virtio.o"),
         (Join-Path $BuildDir "vmm.o"),
         (Join-Path $BuildDir "heap.o"),
         (Join-Path $BuildDir "pmm.o"),
         (Join-Path $BuildDir "multiboot.o"),
         (Join-Path $BuildDir "ata.o"),
         (Join-Path $BuildDir "pci.o"),
+        (Join-Path $BuildDir "mouse.o"),
         (Join-Path $BuildDir "keyboard.o"),
         (Join-Path $BuildDir "pit.o"),
         (Join-Path $BuildDir "pic.o"),
@@ -244,8 +268,8 @@ if ($Backend -eq "pascal") {
     }
 
     # 5. Compile generated C units into ELF64 objects
-    Write-Host "[4/6] Compiling generated C99 units (ports, spinlock, serial, gdt, pic, pit, keyboard, pci, ata, multiboot, pmm, heap, vmm, acpi, apic, fb, console, e1000, net, vfs, tarfs, diskfs, sched, pipe, elf64, syscall, idt, shell, kernel)..." -ForegroundColor Yellow
-    $cModules = @("ports", "spinlock", "serial", "gdt", "pic", "pit", "keyboard", "pci", "ata", "multiboot", "pmm", "heap", "vmm", "acpi", "apic", "fb", "console", "e1000", "net", "vfs", "tarfs", "diskfs", "sched", "pipe", "elf64", "syscall", "idt", "shell", "kernel")
+    Write-Host "[4/6] Compiling generated C99 units (ports, spinlock, serial, gdt, pic, pit, keyboard, mouse, pci, ata, multiboot, pmm, heap, vmm, virtio, acpi, apic, fb, console, e1000, net, dns, tcp, vfs, tarfs, diskfs, sched, pipe, elf64, syscall, idt, files, ide, settings, wm, shell, kernel)..." -ForegroundColor Yellow
+    $cModules = @("ports", "spinlock", "serial", "gdt", "pic", "pit", "keyboard", "mouse", "pci", "ata", "multiboot", "pmm", "heap", "vmm", "virtio", "acpi", "apic", "fb", "console", "e1000", "net", "dns", "tcp", "vfs", "tarfs", "diskfs", "sched", "pipe", "elf64", "syscall", "idt", "files", "ide", "settings", "wm", "shell", "kernel")
     foreach ($m in $cModules) {
         $srcC = Join-Path $GenCDir "$m.c"
         $outObj = Join-Path $BuildDir "$m.o"
@@ -260,6 +284,10 @@ if ($Backend -eq "pascal") {
         $fontObj,
         (Join-Path $BuildDir "kernel.o"),
         (Join-Path $BuildDir "shell.o"),
+        (Join-Path $BuildDir "wm.o"),
+        (Join-Path $BuildDir "settings.o"),
+        (Join-Path $BuildDir "ide.o"),
+        (Join-Path $BuildDir "files.o"),
         (Join-Path $BuildDir "idt.o"),
         (Join-Path $BuildDir "syscall.o"),
         (Join-Path $BuildDir "elf64.o"),
@@ -268,18 +296,22 @@ if ($Backend -eq "pascal") {
         (Join-Path $BuildDir "diskfs.o"),
         (Join-Path $BuildDir "tarfs.o"),
         (Join-Path $BuildDir "vfs.o"),
+        (Join-Path $BuildDir "tcp.o"),
+        (Join-Path $BuildDir "dns.o"),
         (Join-Path $BuildDir "net.o"),
         (Join-Path $BuildDir "e1000.o"),
         (Join-Path $BuildDir "console.o"),
         (Join-Path $BuildDir "fb.o"),
         (Join-Path $BuildDir "apic.o"),
         (Join-Path $BuildDir "acpi.o"),
+        (Join-Path $BuildDir "virtio.o"),
         (Join-Path $BuildDir "vmm.o"),
         (Join-Path $BuildDir "heap.o"),
         (Join-Path $BuildDir "pmm.o"),
         (Join-Path $BuildDir "multiboot.o"),
         (Join-Path $BuildDir "ata.o"),
         (Join-Path $BuildDir "pci.o"),
+        (Join-Path $BuildDir "mouse.o"),
         (Join-Path $BuildDir "keyboard.o"),
         (Join-Path $BuildDir "pit.o"),
         (Join-Path $BuildDir "pic.o"),
@@ -334,7 +366,13 @@ if ((Test-Path $UserCrt0S) -and (Test-Path $UserLd)) {
         (Join-Path $UserDir "fib.dels"),
         (Join-Path $UserDir "shell_user.dels"),
         (Join-Path $UserDir "pipe_prod.dels"),
-        (Join-Path $UserDir "pipe_cons.dels")
+        (Join-Path $UserDir "pipe_cons.dels"),
+        (Join-Path $UserDir "edit.dels"),
+        (Join-Path $UserDir "delscc.dels"),
+        (Join-Path $UserDir "gfx_demo.dels"),
+        (Join-Path $UserDir "posix_demo.dels"),
+        (Join-Path $UserDir "fpu_demo.dels"),
+        (Join-Path $UserDir "top.dels")
     )
 
     if ($Backend -eq "pascal") {
@@ -351,13 +389,13 @@ if ((Test-Path $UserCrt0S) -and (Test-Path $UserLd)) {
         Copy-Item (Join-Path $BuildDir "system.ppu") (Join-Path $UserObjDir "system.ppu") -Force
         Copy-Item (Join-Path $BuildDir "system.o") (Join-Path $UserObjDir "system.o") -Force
 
-        foreach ($uname in @("libuser", "fib", "shell_user", "pipe_prod", "pipe_cons")) {
+        foreach ($uname in @("libuser", "fib", "shell_user", "pipe_prod", "pipe_cons", "edit", "delscc", "gfx_demo", "posix_demo", "fpu_demo", "top")) {
             $uPas = Join-Path $UserGenDir "$uname.pas"
             & $FPC_BIN -n -Tlinux -Cn -O1 -FD"$BINUTILS_DIR" -XPx86_64-elf- -Fu"$UserObjDir" -FE"$UserObjDir" -FU"$UserObjDir" $uPas
             if ($LASTEXITCODE -ne 0) { throw "Failed to compile user unit $uPas with FPC" }
         }
 
-        foreach ($uapp in @("fib", "shell_user", "pipe_prod", "pipe_cons")) {
+        foreach ($uapp in @("fib", "shell_user", "pipe_prod", "pipe_cons", "edit", "delscc", "gfx_demo", "posix_demo", "fpu_demo", "top")) {
             $uElf = Join-Path $BuildDir "$uapp.elf"
             $uObjs = @(
                 $UserCrt0Obj,
@@ -390,14 +428,14 @@ if ((Test-Path $UserCrt0S) -and (Test-Path $UserLd)) {
             $uCcArgsBase = @("--target=x86_64-none-elf", "-Wno-parentheses-equality") + $uCcArgsBase
         }
 
-        foreach ($uname in @("libuser", "fib", "shell_user", "pipe_prod", "pipe_cons")) {
+        foreach ($uname in @("libuser", "fib", "shell_user", "pipe_prod", "pipe_cons", "edit", "delscc", "gfx_demo", "posix_demo", "fpu_demo", "top")) {
             $uSrcC = Join-Path $UserGenDir "$uname.c"
             $uOutObj = Join-Path $UserObjDir "$uname.o"
             & $CC_BIN @uCcArgsBase $uSrcC -o $uOutObj
             if ($LASTEXITCODE -ne 0) { throw "Failed to compile user unit $uSrcC with $CC_BIN" }
         }
 
-        foreach ($uapp in @("fib", "shell_user", "pipe_prod", "pipe_cons")) {
+        foreach ($uapp in @("fib", "shell_user", "pipe_prod", "pipe_cons", "edit", "delscc", "gfx_demo", "posix_demo", "fpu_demo", "top")) {
             $uElf = Join-Path $BuildDir "$uapp.elf"
             $uObjs = @(
                 $UserCrt0Obj,
@@ -471,6 +509,11 @@ $DiskImg = Join-Path $BuildDir "disk.img"
 if (-not (Test-Path $DiskImg)) {
     [System.IO.File]::WriteAllBytes($DiskImg, (New-Object byte[] (1024 * 1024)))
     Write-Host "[DISK] Created 1 MB raw IDE disk image at: $DiskImg" -ForegroundColor Cyan
+}
+$VirtioImg = Join-Path $BuildDir "virtio.img"
+if (-not (Test-Path $VirtioImg)) {
+    [System.IO.File]::WriteAllBytes($VirtioImg, (New-Object byte[] (64 * 1024)))
+    Write-Host "[VIRTIO] Created 64 KB raw VirtIO-Blk image at: $VirtioImg" -ForegroundColor Cyan
 }
 
 Write-Host ""

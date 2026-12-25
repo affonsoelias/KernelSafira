@@ -19,6 +19,7 @@ const
 procedure PicRemap(const offset1: UInt8; const offset2: UInt8);
 procedure PicSetMask(const irqLine: UInt8);
 procedure PicClearMask(const irqLine: UInt8);
+procedure PicMaskAll();
 procedure PicSendEoi(const irq: UInt8);
 
 implementation
@@ -90,6 +91,12 @@ begin
   end;
   val := UInt8((InPortB(port) and (not (1 shl line))));
   OutPortB(port, val);
+end;
+
+procedure PicMaskAll();
+begin
+  OutPortB(PIC1_DATA, $FF);
+  OutPortB(PIC2_DATA, $FF);
 end;
 
 procedure PicSendEoi(const irq: UInt8);

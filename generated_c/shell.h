@@ -11,15 +11,20 @@
 #include "console.h"
 #include "pit.h"
 #include "keyboard.h"
+#include "mouse.h"
 #include "pci.h"
+#include "virtio.h"
 #include "pmm.h"
 #include "heap.h"
 #include "vmm.h"
 #include "acpi.h"
 #include "apic.h"
 #include "fb.h"
+#include "wm.h"
 #include "e1000.h"
 #include "net.h"
+#include "dns.h"
+#include "tcp.h"
 #include "vfs.h"
 #include "sched.h"
 #include "elf64.h"
@@ -36,6 +41,7 @@
 #endif
 
 static const int32_t SHELL_LINE_MAX = 128;
+static const int32_t SHELL_HIST_MAX = 16;
 
 #ifndef DELSAFE_SPAN_UInt8_DEFINED
 #define DELSAFE_SPAN_UInt8_DEFINED
@@ -46,6 +52,13 @@ DelSafeSpan_UInt8 ShellTrimSpan(DelSafeSpan_UInt8 raw);
 bool ShellSpanEqualsCStr(DelSafeSpan_UInt8 sp, const char* literal);
 int32_t ShellMatchCommandId(DelSafeSpan_UInt8 line);
 bool ShellExecuteLine(DelSafeSpan_UInt8 line);
+uint64_t ShellGetLastWcBytes(void);
+int32_t ShellExecCaptured(uintptr_t cmdAddr, int32_t cmdLen, uintptr_t outAddr, int32_t outCap);
+void ShellRegisterGuiHooks(void);
+void ShellHistoryClear(void);
+void ShellHistoryPush(DelSafeSpan_UInt8 lineSpan);
+int32_t ShellHistoryGet(int32_t backOffset, DelSafeSpan_UInt8 outBuf);
+int32_t ShellHistoryGetCount(void);
 void ShellRunSelfTests(void);
 void ShellTaskMain(uintptr_t arg);
 

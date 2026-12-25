@@ -12,9 +12,9 @@
 #endif
 #endif
 
-static TGdtEntry GdtEntries[7] __attribute__((aligned(16)));
+static TGdtEntry GdtEntries[13] __attribute__((aligned(16)));
 static TGdtPointer GdtPtr;
-static TTss64 KernelTss __attribute__((aligned(16)));
+static TTss64 KernelTss[4] __attribute__((aligned(16)));
 
 static void GdtSetGate(int32_t index, uint32_t base, uint32_t limit, uint8_t access, uint8_t gran);
 static void GdtSetTssDesc(int32_t index, uint64_t base, uint32_t limit);
@@ -24,42 +24,62 @@ extern void GdtLoad(uintptr_t ptrAddr) __asm__("gdt_load");
 extern void TssLoad(uint16_t selector) __asm__("tss_load");
 
 void GdtInit(void) {
+    int32_t i;
     uint64_t tssAddr;
-    KernelTss.reserved0 = 0;
-    KernelTss.rsp0 = 0;
-    KernelTss.rsp1 = 0;
-    KernelTss.rsp2 = 0;
-    KernelTss.reserved1 = 0;
-    KernelTss.ist1 = 0;
-    KernelTss.ist2 = 0;
-    KernelTss.ist3 = 0;
-    KernelTss.ist4 = 0;
-    KernelTss.ist5 = 0;
-    KernelTss.ist6 = 0;
-    KernelTss.ist7 = 0;
-    KernelTss.reserved2 = 0;
-    KernelTss.reserved3 = 0;
-    KernelTss.iomapBase = 104;
+    for (i = 0; i <= (GDT_MAX_CPUS - 1); i++) {
+        KernelTss[i].reserved0 = 0;
+        KernelTss[i].rsp0 = 0;
+        KernelTss[i].rsp1 = 0;
+        KernelTss[i].rsp2 = 0;
+        KernelTss[i].reserved1 = 0;
+        KernelTss[i].ist1 = 0;
+        KernelTss[i].ist2 = 0;
+        KernelTss[i].ist3 = 0;
+        KernelTss[i].ist4 = 0;
+        KernelTss[i].ist5 = 0;
+        KernelTss[i].ist6 = 0;
+        KernelTss[i].ist7 = 0;
+        KernelTss[i].reserved2 = 0;
+        KernelTss[i].reserved3 = 0;
+        KernelTss[i].iomapBase = 104;
+    }
     GdtSetGate(0, 0, 0, 0, 0);
     GdtSetGate(1, 0, 0xFFFFF, 0x9A, 0x20);
     GdtSetGate(2, 0, 0xFFFFF, 0x92, 0x00);
     GdtSetGate(3, 0, 0xFFFFF, 0xFA, 0x20);
     GdtSetGate(4, 0, 0xFFFFF, 0xF2, 0x00);
-    tssAddr = ((uint64_t)(((uintptr_t)((&(KernelTss))))));
-    GdtSetTssDesc(5, tssAddr, 103);
-    GdtPtr.limit = 55;
+    for (i = 0; i <= (GDT_MAX_CPUS - 1); i++) {
+        tssAddr = ((uint64_t)(((uintptr_t)((&(KernelTss[i]))))));
+        GdtSetTssDesc((5 + (i * 2)), tssAddr, 103);
+    }
+    GdtPtr.limit = 103;
     GdtPtr.base = ((uint64_t)(((uintptr_t)((&(GdtEntries[0]))))));
+    GdtLoadForCpu(0);
+}
+
+void GdtLoadForCpu(uint32_t cpuIdx) {
+    uint16_t sel;
+    if ((cpuIdx >= GDT_MAX_CPUS)) {
+        return;
+    }
+    sel = ((uint16_t)((0x0028 + (cpuIdx * 0x0010))));
     GdtLoad(((uintptr_t)((&(GdtPtr)))));
-    TssLoad(0x0028);
+    TssLoad(sel);
 }
 
 void GdtSetKernelStack(uintptr_t rsp0) {
-    KernelTss.rsp0 = ((uint64_t)(rsp0));
+    KernelTss[0].rsp0 = ((uint64_t)(rsp0));
+}
+
+void GdtSetKernelStackForCpu(uint32_t cpuIdx, uintptr_t rsp0) {
+    if ((cpuIdx < GDT_MAX_CPUS)) {
+        KernelTss[cpuIdx].rsp0 = ((uint64_t)(rsp0));
+    }
 }
 
 uintptr_t GdtGetKernelStack(void) {
     uintptr_t result = {0};
-    return ((uintptr_t)(KernelTss.rsp0));
+    return ((uintptr_t)(KernelTss[0].rsp0));
     return result;
 }
 

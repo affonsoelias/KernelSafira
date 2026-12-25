@@ -23,6 +23,8 @@
 static const int32_t ETH_TYPE_ARP = 0x0806;
 static const int32_t ETH_TYPE_IPV4 = 0x0800;
 static const int32_t IP_PROTO_ICMP = 1;
+static const int32_t IP_PROTO_TCP = 6;
+static const int32_t IP_PROTO_UDP = 17;
 static const int32_t ICMP_ECHO_REQ = 8;
 static const int32_t ICMP_ECHO_REP = 0;
 
@@ -34,6 +36,8 @@ typedef struct TIpv4Header TIpv4Header;
 typedef TIpv4Header* PTIpv4Header;
 typedef struct TIcmpHeader TIcmpHeader;
 typedef TIcmpHeader* PTIcmpHeader;
+typedef struct TUdpHeader TUdpHeader;
+typedef TUdpHeader* PTUdpHeader;
 struct __attribute__((packed)) TEthHeader {
     uint8_t dst[6];
     uint8_t src[6];
@@ -136,17 +140,39 @@ struct __attribute__((packed)) TIcmpHeader {
 
 static inline TIcmpHeader IcmpHeader(uint8_t a_icmpType, uint8_t a_code, uint16_t a_checksum, uint16_t a_ident, uint16_t a_seq) { return (TIcmpHeader){ .icmpType = a_icmpType, .code = a_code, .checksum = a_checksum, .ident = a_ident, .seq = a_seq }; }
 
+struct __attribute__((packed)) TUdpHeader {
+    uint16_t srcPort;
+    uint16_t dstPort;
+    uint16_t length;
+    uint16_t checksum;
+};
+
+static inline TUdpHeader UdpHeader(uint16_t a_srcPort, uint16_t a_dstPort, uint16_t a_length, uint16_t a_checksum) { return (TUdpHeader){ .srcPort = a_srcPort, .dstPort = a_dstPort, .length = a_length, .checksum = a_checksum }; }
+
 #ifndef DELSAFE_SPAN_UInt8_DEFINED
 #define DELSAFE_SPAN_UInt8_DEFINED
 typedef struct { uint8_t* ptr; size_t len; } DelSafeSpan_UInt8;
 #endif
+uint16_t NetHtons(uint16_t v);
+uint16_t NetNtohs(uint16_t v);
+uint32_t NetHtonl(uint32_t v);
+uint32_t NetNtohl(uint32_t v);
+uint16_t NetChecksum16(uintptr_t addr, int32_t len);
+uint16_t NetPseudoChecksum16(uint8_t s0, uint8_t s1, uint8_t s2, uint8_t s3, uint8_t d0, uint8_t d1, uint8_t d2, uint8_t d3, uint8_t proto, uintptr_t l4Addr, int32_t l4Len);
 bool NetVerifyLayouts(void);
 void NetInit(void);
 bool NetIsReady(void);
 void NetGetIp(DelSafeSpan_UInt8 outIp);
 void NetGetGateway(DelSafeSpan_UInt8 outGw);
+void NetGetDnsServer(DelSafeSpan_UInt8 outDns);
+bool NetIsSameSubnet(uint8_t ip0, uint8_t ip1, uint8_t ip2, uint8_t ip3);
 bool NetParseIpv4(DelSafeSpan_UInt8 sp, DelSafeSpan_UInt8 outIp);
 bool NetResolveArp(uint8_t ip0, uint8_t ip1, uint8_t ip2, uint8_t ip3, DelSafeSpan_UInt8 outMac);
+bool NetResolveNextHopMac(uint8_t ip0, uint8_t ip1, uint8_t ip2, uint8_t ip3, DelSafeSpan_UInt8 outMac);
+bool NetSendIpv4(uint8_t dst0, uint8_t dst1, uint8_t dst2, uint8_t dst3, uint8_t proto, uintptr_t payloadAddr, int32_t payloadLen);
+bool NetPollIpv4(uint8_t expectedProto, DelSafeSpan_UInt8 outSrcIp, uintptr_t dstPayloadAddr, int32_t maxLen, int32_t* outLen);
+bool NetSendUdp(uint8_t dst0, uint8_t dst1, uint8_t dst2, uint8_t dst3, uint16_t srcPort, uint16_t dstPort, uintptr_t dataAddr, int32_t dataLen);
+bool NetPollUdp(uint16_t listenPort, DelSafeSpan_UInt8 outSrcIp, uint16_t* outSrcPort, uintptr_t dstDataAddr, int32_t maxLen, int32_t* outLen);
 bool NetPing(uint8_t ip0, uint8_t ip1, uint8_t ip2, uint8_t ip3, uint16_t seq, uint64_t* outRttTicks);
 
 #endif // DELSAFE_NET_H

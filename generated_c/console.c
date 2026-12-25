@@ -78,9 +78,77 @@ void ConsoleSetCursor(int32_t x, int32_t y) {
     UpdateHardwareCursor();
 }
 
+void ConsoleMoveCursor(int32_t x, int32_t y) {
+    int32_t cx;
+    int32_t cy;
+    if (FbIsActive()) {
+        FbConsoleSetCursor(x, y);
+        return;
+    }
+    cx = x;
+    cy = y;
+    if ((cx < 0)) {
+        cx = 0;
+    }
+    if ((cx >= VGA_WIDTH)) {
+        cx = (VGA_WIDTH - 1);
+    }
+    if ((cy < 0)) {
+        cy = 0;
+    }
+    if ((cy >= VGA_HEIGHT)) {
+        cy = (VGA_HEIGHT - 1);
+    }
+    CursorX = cx;
+    CursorY = cy;
+    UpdateHardwareCursor();
+}
+
+int32_t ConsoleGetCols(void) {
+    int32_t result = {0};
+    if (FbIsActive()) {
+        return FB_COLS;
+    }
+    return VGA_WIDTH;
+    return result;
+}
+
+int32_t ConsoleGetRows(void) {
+    int32_t result = {0};
+    if (FbIsActive()) {
+        return FB_ROWS;
+    }
+    return VGA_HEIGHT;
+    return result;
+}
+
+void ConsoleScrollView(int32_t deltaLines) {
+    if (FbIsActive()) {
+        FbConsoleScrollView(deltaLines);
+    }
+}
+
+int32_t ConsoleGetScrollOffset(void) {
+    int32_t result = {0};
+    if (FbIsActive()) {
+        return FbConsoleGetScrollOffset();
+    }
+    return 0;
+    return result;
+}
+
+int32_t ConsoleGetHistoryLines(void) {
+    int32_t result = {0};
+    if (FbIsActive()) {
+        return FbConsoleGetHistoryLines();
+    }
+    return VGA_HEIGHT;
+    return result;
+}
+
 void ConsoleSetColor(uint8_t foreground, uint8_t background) {
-    if (!((foreground <= 15))) { DelSafePanic("Pre-condition (require) violation in ConsoleSetColor", "console", 44); }
-    if (!((background <= 15))) { DelSafePanic("Pre-condition (require) violation in ConsoleSetColor", "console", 45); }
+    if (!((foreground <= 15))) { DelSafePanic("Pre-condition (require) violation in ConsoleSetColor", "console", 50); }
+    if (!((background <= 15))) { DelSafePanic("Pre-condition (require) violation in ConsoleSetColor", "console", 51); }
     CurrentFg = (foreground & 0x0F);
     CurrentBg = (background & 0x07);
     CurrentColor = ((uint8_t)((CurrentFg | (CurrentBg << 4))));

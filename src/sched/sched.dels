@@ -8,6 +8,7 @@ import pit;
 import pmm;
 import vmm;
 import spinlock;
+import apic;
 
 const
     MAX_TASKS        = 16;
@@ -16,8 +17,16 @@ const
     SCHED_QUANTUM    = 2;
 
     USER_CODE_VADDR       = $40000000;
+    USER_HEAP_BASE        = $40020000;
+    USER_HEAP_MAX         = $40038000;
     USER_STACK_VADDR      = $40040000;
-    USER_MAX_MAPPED_PAGES = 16;
+    USER_MAX_MAPPED_PAGES = 32;
+    TASK_ARGS_MAX         = 128;
+    PROC_MAX_FDS          = 16;
+    FD_TYPE_NONE          = 0;
+    FD_TYPE_CONSOLE       = 1;
+    FD_TYPE_FILE          = 2;
+    FD_TYPE_PIPE          = 3;
     USER_CS               = $001B;
     USER_SS               = $0023;
 
@@ -27,6 +36,7 @@ const
     TASK_FINISHED = 3;
     TASK_SLEEPING = 4;
     TASK_BLOCKED  = 5;
+    TASK_EXITING  = 6;
 
 type
     TaskContextFrame = packed record
@@ -67,18 +77,32 @@ type
         cr3: USize;
         isUser: Bool;
         userPageCount: UInt32;
-        userVirtPages: array[16] of USize;
-        userPhysPages: array[16] of USize;
+        userVirtPages: array[32] of USize;
+        userPhysPages: array[32] of USize;
         exitCode: Int32;
         wakeTick: UInt64;
         blockChannel: UInt32;
+        argsLen: UInt32;
+        argsBuf: array[128] of UInt8;
+        allowSmp: Bool;
+        lastCpu: UInt32;
+        exitIdleSeq: UInt64;
+        heapBreak: USize;
+        heapMappedEnd: USize;
+        fdType: array[16] of UInt8;
+        fdTarget: array[16] of Int32;
+        fdOffset: array[16] of UInt32;
+        fdFlags: array[16] of UInt8;
     end record;
 
 procedure SchedInit;
 procedure SchedSetPreempt(enabled: Bool);
 function TaskSpawn(entry: extern c procedure(arg: USize); arg: USize) return Int32;
+function TaskSpawnSmp(entry: extern c procedure(arg: USize); arg: USize) return Int32;
 function TaskSpawnUser(codeSrcAddr: USize; codeLen: USize) return Int32;
 function TaskSpawnUserMapped(procCr3: USize; entryRip: USize; userRsp: USize; virtPages: Span<USize>; physPages: Span<USize>; pageCount: UInt32) return Int32;
+function TaskSpawnUserMappedWithArgs(procCr3: USize; entryRip: USize; userRsp: USize; virtPages: Span<USize>; physPages: Span<USize>; pageCount: UInt32; argsSpan: Span<UInt8>) return Int32;
+function SchedGetCurrentArgs(dstAddr: USize; maxLen: USize) return USize;
 procedure TaskYield;
 @noreturn
 procedure TaskExit;
@@ -87,16 +111,30 @@ procedure SchedSleepCurrent(ticks: UInt64);
 procedure SchedBlockCurrent(channel: UInt32);
 function SchedWakeChannel(channel: UInt32) return UInt32;
 function SchedOnTimerTick(currentRsp: USize) return USize;
+function SchedOnApicTimerTick(cpuIdx: UInt32; currentRsp: USize) return USize;
+function SchedOnIpi(cpuIdx: UInt32; currentRsp: USize) return USize;
 function SchedOnYield(currentRsp: USize) return USize;
 function SchedReapFinished return USize;
+function SchedReapTask(taskId: Int32) return Bool;
+function SchedFdAllocFile(vfsNodeIdx: Int32; flags: UInt8) return Int32;
+procedure SchedFdBindPipe(pipeFd: Int32);
+function SchedFdGetType(fd: Int32) return UInt8;
+function SchedFdGetTarget(fd: Int32) return Int32;
+function SchedFdGetOffset(fd: Int32) return UInt32;
+procedure SchedFdAdvanceOffset(fd: Int32; delta: UInt32);
+procedure SchedFdClose(fd: Int32);
+function SchedSbrkCurrent(inc: USize) return USize;
 function SchedGetCurrentId return Int32;
 function SchedGetTaskState(taskId: Int32) return UInt32;
 function SchedGetTaskExitCode(taskId: Int32) return Int32;
 function SchedGetTaskCr3(taskId: Int32) return USize;
 function SchedGetTaskTicks(taskId: Int32) return UInt64;
+function SchedGetTaskLastCpu(taskId: Int32) return UInt32;
 function SchedGetActiveTaskCount return UInt32;
 function SchedGetCoopSwitches return UInt64;
 function SchedGetPreemptSwitches return UInt64;
+function SchedGetFpuSwitches return UInt64;
+function SchedIsFpuReady return Bool;
 function SchedGetSleepCount return UInt64;
 function SchedGetBlockCount return UInt64;
 function SchedGetContextFrameSize return USize;
@@ -104,11 +142,15 @@ function SchedGetContextFrameSize return USize;
 implementation
 
 extern asm "sched_yield_int" procedure SchedYieldInt;
+extern asm "fpu_init" procedure FpuInit;
+extern asm "fpu_save" procedure FpuSave(bufAddr: USize);
+extern asm "fpu_restore" procedure FpuRestore(bufAddr: USize);
 
 var
     Tasks: array[16] of TaskControlBlock;
     SchedLock: SpinLock;
-    CurrentTask: Int32;
+    CpuCurrentTask: array[4] of Int32;
+    CpuIdleRsp: array[4] of USize;
     CurrentSliceTicks: UInt32;
     SchedInitialized: Bool;
     SchedPreemptEnabled: Bool;
@@ -116,6 +158,34 @@ var
     PreemptSwitches: UInt64;
     SleepCount: UInt64;
     BlockCount: UInt64;
+    TaskFpuStorage: array[8208] of UInt8;
+    FpuTemplateStorage: array[528] of UInt8;
+    TaskFpuBase: USize;
+    FpuTemplateBase: USize;
+    FpuReady: Bool;
+    FpuSwitches: UInt64;
+
+procedure SchedInitTaskFpu(slot: Int32) is
+var
+    i: USize;
+    sp: ^UInt8;
+    dp: ^UInt8;
+    dstBase: USize;
+begin
+    if (not FpuReady) or (slot < 0) or (slot >= MAX_TASKS) then
+        return;
+    end if;
+    dstBase := TaskFpuBase + ((slot as USize) shl 9);
+    unsafe
+        i := 0;
+        while i < 512 do
+            sp := PtrFromAddr<UInt8>(FpuTemplateBase + i);
+            dp := PtrFromAddr<UInt8>(dstBase + i);
+            dp^ := sp^;
+            i := i + 1;
+        end while;
+    end unsafe;
+end SchedInitTaskFpu;
 
 function SchedLockPtr return ^SpinLock is
 var
@@ -131,10 +201,23 @@ end SchedLockPtr;
 procedure TaskExit is
 var
     flags: USize;
+    cpuIdx: UInt32;
+    cur: Int32;
 begin
     if SchedInitialized then
         flags := SpinLockAcquireIrqSave(SchedLockPtr());
-        Tasks[CurrentTask].state := TASK_FINISHED;
+        cpuIdx := ApicGetCurrentCpuIdx();
+        if cpuIdx < APIC_MAX_CPUS then
+            cur := CpuCurrentTask[cpuIdx];
+            if (cur >= 0) and (cur < MAX_TASKS) then
+                if cpuIdx >= 1 then
+                    Tasks[cur].exitIdleSeq := ApicGetIdleSeq(cpuIdx);
+                    Tasks[cur].state := TASK_EXITING;
+                else
+                    Tasks[cur].state := TASK_FINISHED;
+                end if;
+            end if;
+        end if;
         SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
     end if;
     while true do
@@ -147,12 +230,22 @@ end TaskExit;
 procedure TaskTrampoline is
 var
     flags: USize;
+    cpuIdx: UInt32;
+    cur: Int32;
     entryFn: extern c procedure(arg: USize);
     taskArg: USize;
 begin
+    entryFn := nil;
+    taskArg := 0;
     flags := SpinLockAcquireIrqSave(SchedLockPtr());
-    entryFn := Tasks[CurrentTask].entry;
-    taskArg := Tasks[CurrentTask].arg;
+    cpuIdx := ApicGetCurrentCpuIdx();
+    if cpuIdx < APIC_MAX_CPUS then
+        cur := CpuCurrentTask[cpuIdx];
+        if (cur >= 0) and (cur < MAX_TASKS) then
+            entryFn := Tasks[cur].entry;
+            taskArg := Tasks[cur].arg;
+        end if;
+    end if;
     SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
 
     if entryFn <> nil then
@@ -173,6 +266,25 @@ begin
         Tasks[idx].userPhysPages[p] := 0;
     end for;
 end SchedClearTaskUserPages;
+
+procedure SchedInitTaskFds(idx: Int32) is
+var
+    f: Int32;
+begin
+    for f := 0 to PROC_MAX_FDS - 1 do
+        Tasks[idx].fdType[f] := FD_TYPE_NONE;
+        Tasks[idx].fdTarget[f] := -1;
+        Tasks[idx].fdOffset[f] := 0;
+        Tasks[idx].fdFlags[f] := 0;
+    end for;
+    // Standard POSIX streams: 0=stdin, 1=stdout, 2=stderr
+    Tasks[idx].fdType[0] := FD_TYPE_CONSOLE;
+    Tasks[idx].fdFlags[0] := 1;
+    Tasks[idx].fdType[1] := FD_TYPE_CONSOLE;
+    Tasks[idx].fdFlags[1] := 2;
+    Tasks[idx].fdType[2] := FD_TYPE_CONSOLE;
+    Tasks[idx].fdFlags[2] := 2;
+end SchedInitTaskFds;
 
 procedure SchedInit is
 var
@@ -195,19 +307,39 @@ begin
         Tasks[i].exitCode := 0;
         Tasks[i].wakeTick := 0;
         Tasks[i].blockChannel := 0;
+        Tasks[i].argsLen := 0;
+        Tasks[i].allowSmp := false;
+        Tasks[i].lastCpu := 0;
+        Tasks[i].exitIdleSeq := 0;
+        Tasks[i].heapBreak := USER_HEAP_BASE;
+        Tasks[i].heapMappedEnd := USER_HEAP_BASE;
+        SchedInitTaskFds(i);
     end for;
 
-    // Task 0 represents the main kernel flow (kmain)
+    // Task 0 represents the main kernel flow (kmain) on BSP (CPU 0)
     Tasks[0].id := 0;
     Tasks[0].state := TASK_RUNNING;
     Tasks[0].cr3 := VmmGetPml4Phys();
-    CurrentTask := 0;
+    Tasks[0].lastCpu := 0;
+    CpuCurrentTask[0] := 0;
+    CpuIdleRsp[0] := 0;
+    for i := 1 to APIC_MAX_CPUS - 1 do
+        CpuCurrentTask[i] := -1;
+        CpuIdleRsp[i] := 0;
+    end for;
     CurrentSliceTicks := 0;
     CoopSwitches := 0;
     PreemptSwitches := 0;
     SleepCount := 0;
     BlockCount := 0;
     SchedPreemptEnabled := false;
+    FpuSwitches := 0;
+    FpuInit();
+    TaskFpuBase := (AddrOf(@TaskFpuStorage[0]) + 15) and ($FFFFFFFFFFFFFFF0 as USize);
+    FpuTemplateBase := (AddrOf(@FpuTemplateStorage[0]) + 15) and ($FFFFFFFFFFFFFFF0 as USize);
+    FpuSave(FpuTemplateBase);
+    FpuReady := true;
+    SchedInitTaskFpu(0);
     MemoryFence();
     SchedInitialized := true;
 end SchedInit;
@@ -298,6 +430,14 @@ begin
         Tasks[slot].exitCode := 0;
         Tasks[slot].wakeTick := 0;
         Tasks[slot].blockChannel := 0;
+        Tasks[slot].argsLen := 0;
+        Tasks[slot].allowSmp := false;
+        Tasks[slot].lastCpu := 0;
+        Tasks[slot].exitIdleSeq := 0;
+        Tasks[slot].heapBreak := USER_HEAP_BASE;
+        Tasks[slot].heapMappedEnd := USER_HEAP_BASE;
+        SchedInitTaskFds(slot);
+        SchedInitTaskFpu(slot);
     end if;
     SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
 
@@ -313,7 +453,28 @@ begin
     return slot;
 end TaskSpawn;
 
-function TaskSpawnUserMapped(procCr3: USize; entryRip: USize; userRsp: USize; virtPages: Span<USize>; physPages: Span<USize>; pageCount: UInt32) return Int32 is
+function TaskSpawnSmp(entry: extern c procedure(arg: USize); arg: USize) return Int32 is
+var
+    slot: Int32;
+    flags: USize;
+    online: UInt32;
+begin
+    slot := TaskSpawn(entry, arg);
+    if slot <= 0 then
+        return slot;
+    end if;
+    flags := SpinLockAcquireIrqSave(SchedLockPtr());
+    Tasks[slot].allowSmp := true;
+    SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
+
+    online := ApicGetOnlineCpuCount();
+    if online > 1 then
+        ApicSendIpi(1, APIC_VEC_IPI);
+    end if;
+    return slot;
+end TaskSpawnSmp;
+
+function TaskSpawnUserMappedWithArgs(procCr3: USize; entryRip: USize; userRsp: USize; virtPages: Span<USize>; physPages: Span<USize>; pageCount: UInt32; argsSpan: Span<UInt8>) return Int32 is
 var
     stackBase: USize;
     stackTop: USize;
@@ -324,6 +485,8 @@ var
     slot: Int32;
     k: USize;
     pIdx: UInt32;
+    copyLen: UInt32;
+    aIdx: UInt32;
 begin
     if (not SchedInitialized) or (procCr3 = 0) or (entryRip = 0) or (userRsp = 0) or (pageCount = 0) or (pageCount > USER_MAX_MAPPED_PAGES) then
         return -1;
@@ -398,6 +561,23 @@ begin
         Tasks[slot].exitCode := 0;
         Tasks[slot].wakeTick := 0;
         Tasks[slot].blockChannel := 0;
+        Tasks[slot].allowSmp := false;
+        Tasks[slot].lastCpu := 0;
+        Tasks[slot].exitIdleSeq := 0;
+        Tasks[slot].heapBreak := USER_HEAP_BASE;
+        Tasks[slot].heapMappedEnd := USER_HEAP_BASE;
+        SchedInitTaskFds(slot);
+        SchedInitTaskFpu(slot);
+        copyLen := argsSpan.len as UInt32;
+        if copyLen > TASK_ARGS_MAX then
+            copyLen := TASK_ARGS_MAX;
+        end if;
+        Tasks[slot].argsLen := copyLen;
+        aIdx := 0;
+        while aIdx < copyLen do
+            Tasks[slot].argsBuf[aIdx] := argsSpan[aIdx];
+            aIdx := aIdx + 1;
+        end while;
     end if;
     SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
 
@@ -411,7 +591,51 @@ begin
     end if;
 
     return slot;
+end TaskSpawnUserMappedWithArgs;
+
+function TaskSpawnUserMapped(procCr3: USize; entryRip: USize; userRsp: USize; virtPages: Span<USize>; physPages: Span<USize>; pageCount: UInt32) return Int32 is
+var
+    emptyBuf: array[1] of UInt8 := Default(array[1] of UInt8);
+begin
+    return TaskSpawnUserMappedWithArgs(procCr3, entryRip, userRsp, virtPages, physPages, pageCount, SubSpan(SpanFromArray(emptyBuf), 0, 0));
 end TaskSpawnUserMapped;
+
+function SchedGetCurrentArgs(dstAddr: USize; maxLen: USize) return USize is
+var
+    flags: USize;
+    n: USize;
+    i: USize;
+    p: ^UInt8;
+    localCopy: array[128] of UInt8 := Default(array[128] of UInt8);
+begin
+    if (not SchedInitialized) or (dstAddr = 0) or (maxLen = 0) then
+        return 0;
+    end if;
+    flags := SpinLockAcquireIrqSave(SchedLockPtr());
+    n := Tasks[CpuCurrentTask[ApicGetCurrentCpuIdx()]].argsLen as USize;
+    if n > maxLen then
+        n := maxLen;
+    end if;
+    if n > TASK_ARGS_MAX then
+        n := TASK_ARGS_MAX;
+    end if;
+    i := 0;
+    while i < n do
+        localCopy[i] := Tasks[CpuCurrentTask[ApicGetCurrentCpuIdx()]].argsBuf[i];
+        i := i + 1;
+    end while;
+    SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
+
+    unsafe
+        i := 0;
+        while i < n do
+            p := PtrFromAddr<UInt8>(dstAddr + i);
+            p^ := localCopy[i];
+            i := i + 1;
+        end while;
+    end unsafe;
+    return n;
+end SchedGetCurrentArgs;
 
 function TaskSpawnUser(codeSrcAddr: USize; codeLen: USize) return Int32 is
 var
@@ -493,26 +717,41 @@ end TaskSpawnUser;
 procedure SchedMarkCurrentFinished(code: Int32) is
 var
     flags: USize;
+    cpuIdx: UInt32;
+    cur: Int32;
 begin
     if not SchedInitialized then
         return;
     end if;
     flags := SpinLockAcquireIrqSave(SchedLockPtr());
-    Tasks[CurrentTask].exitCode := code;
-    Tasks[CurrentTask].state := TASK_FINISHED;
+    cpuIdx := ApicGetCurrentCpuIdx();
+    if cpuIdx < APIC_MAX_CPUS then
+        cur := CpuCurrentTask[cpuIdx];
+        if (cur >= 0) and (cur < MAX_TASKS) then
+            Tasks[cur].exitCode := code;
+            if cpuIdx >= 1 then
+                Tasks[cur].exitIdleSeq := ApicGetIdleSeq(cpuIdx);
+                Tasks[cur].state := TASK_EXITING;
+            else
+                Tasks[cur].state := TASK_FINISHED;
+            end if;
+        end if;
+    end if;
     SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
 end SchedMarkCurrentFinished;
 
 procedure SchedSleepCurrent(ticks: UInt64) is
 var
     flags: USize;
+    cur: Int32;
 begin
-    if (not SchedInitialized) or (CurrentTask <= 0) or (ticks = 0) then
+    cur := CpuCurrentTask[ApicGetCurrentCpuIdx()];
+    if (not SchedInitialized) or (cur <= 0) or (ticks = 0) then
         return;
     end if;
     flags := SpinLockAcquireIrqSave(SchedLockPtr());
-    Tasks[CurrentTask].wakeTick := PitGetTicks() + ticks;
-    Tasks[CurrentTask].state := TASK_SLEEPING;
+    Tasks[cur].wakeTick := PitGetTicks() + ticks;
+    Tasks[cur].state := TASK_SLEEPING;
     SleepCount := SleepCount + 1;
     SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
 end SchedSleepCurrent;
@@ -520,13 +759,15 @@ end SchedSleepCurrent;
 procedure SchedBlockCurrent(channel: UInt32) is
 var
     flags: USize;
+    cur: Int32;
 begin
-    if (not SchedInitialized) or (CurrentTask <= 0) then
+    cur := CpuCurrentTask[ApicGetCurrentCpuIdx()];
+    if (not SchedInitialized) or (cur <= 0) then
         return;
     end if;
     flags := SpinLockAcquireIrqSave(SchedLockPtr());
-    Tasks[CurrentTask].blockChannel := channel;
-    Tasks[CurrentTask].state := TASK_BLOCKED;
+    Tasks[cur].blockChannel := channel;
+    Tasks[cur].state := TASK_BLOCKED;
     BlockCount := BlockCount + 1;
     SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
 end SchedBlockCurrent;
@@ -567,18 +808,22 @@ var
     step: Int32;
     cand: Int32;
     found: Int32;
+    cur: Int32;
     nowTick: UInt64;
+    online: UInt32;
 begin
     if not SchedInitialized then
         return currentRsp;
     end if;
 
+    online := ApicGetOnlineCpuCount();
     flags := SpinLockAcquireIrqSave(SchedLockPtr());
-    Tasks[CurrentTask].savedRsp := currentRsp;
+    cur := CpuCurrentTask[0];
+    Tasks[cur].savedRsp := currentRsp;
     nextRsp := currentRsp;
 
     if isTimer then
-        Tasks[CurrentTask].ticksRun := Tasks[CurrentTask].ticksRun + 1;
+        Tasks[cur].ticksRun := Tasks[cur].ticksRun + 1;
         nowTick := PitGetTicks();
         for step := 1 to MAX_TASKS - 1 do
             if (Tasks[step].state = TASK_SLEEPING) and (nowTick >= Tasks[step].wakeTick) then
@@ -591,7 +836,7 @@ begin
             return currentRsp;
         end if;
         CurrentSliceTicks := CurrentSliceTicks + 1;
-        if (Tasks[CurrentTask].state = TASK_RUNNING) and (CurrentSliceTicks < SCHED_QUANTUM) then
+        if (Tasks[cur].state = TASK_RUNNING) and (CurrentSliceTicks < SCHED_QUANTUM) then
             SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
             return currentRsp;
         end if;
@@ -599,8 +844,8 @@ begin
 
     found := -1;
     for step := 1 to MAX_TASKS - 1 do
-        cand := (CurrentTask + step) mod MAX_TASKS;
-        if Tasks[cand].state = TASK_READY then
+        cand := (cur + step) mod MAX_TASKS;
+        if (Tasks[cand].state = TASK_READY) and ((not Tasks[cand].allowSmp) or (online <= 1)) then
             found := cand;
             break;
         end if;
@@ -608,20 +853,27 @@ begin
 
     if found >= 0 then
         CurrentSliceTicks := 0;
-        if Tasks[CurrentTask].state = TASK_RUNNING then
-            Tasks[CurrentTask].state := TASK_READY;
+        if Tasks[cur].state = TASK_RUNNING then
+            Tasks[cur].state := TASK_READY;
         end if;
         Tasks[found].state := TASK_RUNNING;
-        CurrentTask := found;
+        Tasks[found].lastCpu := 0;
+        CpuCurrentTask[0] := found;
         nextRsp := Tasks[found].savedRsp;
         if Tasks[found].kernelStackTop <> 0 then
-            GdtSetKernelStack(Tasks[found].kernelStackTop);
+            GdtSetKernelStackForCpu(0, Tasks[found].kernelStackTop);
         end if;
         if Tasks[found].cr3 <> 0 then
             VmmSwitchAddressSpace(Tasks[found].cr3);
         else
             VmmSwitchAddressSpace(VmmGetPml4Phys());
         end if;
+        if FpuReady and (cur <> found) then
+            FpuSave(TaskFpuBase + ((cur as USize) shl 9));
+            FpuRestore(TaskFpuBase + ((found as USize) shl 9));
+            FpuSwitches := FpuSwitches + 1;
+        end if;
+        ApicRecordSchedRun(0);
         if isTimer then
             PreemptSwitches := PreemptSwitches + 1;
         else
@@ -635,13 +887,135 @@ begin
     return nextRsp;
 end SchedSelectNextAndSwitch;
 
+function SchedSelectForAp(cpuIdx: UInt32; currentRsp: USize; isTimer: Bool) return USize is
+var
+    flags: USize;
+    cur: Int32;
+    step: Int32;
+    found: Int32;
+    nextRsp: USize;
+begin
+    if (not SchedInitialized) or (cpuIdx = 0) or (cpuIdx >= APIC_MAX_CPUS) then
+        return currentRsp;
+    end if;
+
+    flags := SpinLockAcquireIrqSave(SchedLockPtr());
+    cur := CpuCurrentTask[cpuIdx];
+    nextRsp := currentRsp;
+
+    if cur < 0 then
+        // AP is currently in its idle loop: look for an SMP-eligible ready task
+        found := -1;
+        for step := 1 to MAX_TASKS - 1 do
+            if (Tasks[step].state = TASK_READY) and Tasks[step].allowSmp then
+                found := step;
+                break;
+            end if;
+        end for;
+
+        if found >= 0 then
+            CpuIdleRsp[cpuIdx] := currentRsp;
+            Tasks[found].state := TASK_RUNNING;
+            Tasks[found].lastCpu := cpuIdx;
+            CpuCurrentTask[cpuIdx] := found;
+            nextRsp := Tasks[found].savedRsp;
+            if Tasks[found].kernelStackTop <> 0 then
+                GdtSetKernelStackForCpu(cpuIdx, Tasks[found].kernelStackTop);
+            end if;
+            if Tasks[found].cr3 <> 0 then
+                VmmSwitchAddressSpace(Tasks[found].cr3);
+            else
+                VmmSwitchAddressSpace(VmmGetPml4Phys());
+            end if;
+            if FpuReady then
+                FpuRestore(TaskFpuBase + ((found as USize) shl 9));
+                FpuSwitches := FpuSwitches + 1;
+            end if;
+            ApicRecordSchedRun(cpuIdx);
+            if isTimer then
+                PreemptSwitches := PreemptSwitches + 1;
+            else
+                CoopSwitches := CoopSwitches + 1;
+            end if;
+        end if;
+    else
+        // AP is running a task
+        Tasks[cur].savedRsp := currentRsp;
+        if isTimer then
+            Tasks[cur].ticksRun := Tasks[cur].ticksRun + 1;
+        end if;
+
+        if Tasks[cur].state = TASK_EXITING then
+            // Return to AP idle loop so ApIdleSeq increments before BSP frees stack
+            CpuCurrentTask[cpuIdx] := -1;
+            nextRsp := CpuIdleRsp[cpuIdx];
+            VmmSwitchAddressSpace(VmmGetPml4Phys());
+        else if (not isTimer) and (Tasks[cur].state = TASK_RUNNING) then
+            found := -1;
+            for step := 1 to MAX_TASKS - 1 do
+                if (step <> cur) and (Tasks[step].state = TASK_READY) and Tasks[step].allowSmp then
+                    found := step;
+                    break;
+                end if;
+            end for;
+            if found >= 0 then
+                Tasks[cur].state := TASK_READY;
+                Tasks[found].state := TASK_RUNNING;
+                Tasks[found].lastCpu := cpuIdx;
+                CpuCurrentTask[cpuIdx] := found;
+                nextRsp := Tasks[found].savedRsp;
+                if Tasks[found].kernelStackTop <> 0 then
+                    GdtSetKernelStackForCpu(cpuIdx, Tasks[found].kernelStackTop);
+                end if;
+                if Tasks[found].cr3 <> 0 then
+                    VmmSwitchAddressSpace(Tasks[found].cr3);
+                else
+                    VmmSwitchAddressSpace(VmmGetPml4Phys());
+                end if;
+                if FpuReady and (cur <> found) then
+                    FpuSave(TaskFpuBase + ((cur as USize) shl 9));
+                    FpuRestore(TaskFpuBase + ((found as USize) shl 9));
+                    FpuSwitches := FpuSwitches + 1;
+                end if;
+                ApicRecordSchedRun(cpuIdx);
+                CoopSwitches := CoopSwitches + 1;
+            end if;
+        end if;
+    end if;
+
+    SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
+    return nextRsp;
+end SchedSelectForAp;
+
 function SchedOnTimerTick(currentRsp: USize) return USize is
 begin
     return SchedSelectNextAndSwitch(currentRsp, true);
 end SchedOnTimerTick;
 
-function SchedOnYield(currentRsp: USize) return USize is
+function SchedOnApicTimerTick(cpuIdx: UInt32; currentRsp: USize) return USize is
 begin
+    if cpuIdx = 0 then
+        return currentRsp;
+    end if;
+    return SchedSelectForAp(cpuIdx, currentRsp, true);
+end SchedOnApicTimerTick;
+
+function SchedOnIpi(cpuIdx: UInt32; currentRsp: USize) return USize is
+begin
+    if cpuIdx = 0 then
+        return currentRsp;
+    end if;
+    return SchedSelectForAp(cpuIdx, currentRsp, false);
+end SchedOnIpi;
+
+function SchedOnYield(currentRsp: USize) return USize is
+var
+    cpuIdx: UInt32;
+begin
+    cpuIdx := ApicGetCurrentCpuIdx();
+    if cpuIdx >= 1 then
+        return SchedSelectForAp(cpuIdx, currentRsp, false);
+    end if;
     return SchedSelectNextAndSwitch(currentRsp, false);
 end SchedOnYield;
 
@@ -655,8 +1029,8 @@ var
     wasUser: Bool;
     pageCnt: UInt32;
     pIdx: UInt32;
-    reapVirt: array[16] of USize := Default(array[16] of USize);
-    reapPhys: array[16] of USize := Default(array[16] of USize);
+    reapVirt: array[32] of USize := Default(array[32] of USize);
+    reapPhys: array[32] of USize := Default(array[32] of USize);
     didFind: Bool;
     k: USize;
 begin
@@ -675,6 +1049,9 @@ begin
 
         flags := SpinLockAcquireIrqSave(SchedLockPtr());
         for i := 1 to MAX_TASKS - 1 do
+            if (Tasks[i].state = TASK_EXITING) and (ApicGetIdleSeq(Tasks[i].lastCpu) > Tasks[i].exitIdleSeq) then
+                Tasks[i].state := TASK_FINISHED;
+            end if;
             if Tasks[i].state = TASK_FINISHED then
                 foundBase := Tasks[i].stackBase;
                 reapCr3 := Tasks[i].cr3;
@@ -700,6 +1077,10 @@ begin
                 Tasks[i].cr3 := 0;
                 Tasks[i].wakeTick := 0;
                 Tasks[i].blockChannel := 0;
+                Tasks[i].argsLen := 0;
+                Tasks[i].allowSmp := false;
+                Tasks[i].lastCpu := 0;
+                Tasks[i].exitIdleSeq := 0;
                 SchedClearTaskUserPages(i);
                 didFind := true;
                 break;
@@ -734,9 +1115,307 @@ begin
     return reapCount;
 end SchedReapFinished;
 
-function SchedGetCurrentId return Int32 is
+function SchedReapTask(taskId: Int32) return Bool is
+var
+    flags: USize;
+    foundBase: USize;
+    reapCr3: USize;
+    wasUser: Bool;
+    pageCnt: UInt32;
+    pIdx: UInt32;
+    reapVirt: array[32] of USize := Default(array[32] of USize);
+    reapPhys: array[32] of USize := Default(array[32] of USize);
+    didFind: Bool;
+    k: USize;
 begin
-    return CurrentTask;
+    if (not SchedInitialized) or (taskId <= 0) or (taskId >= MAX_TASKS) then
+        return false;
+    end if;
+
+    didFind := false;
+    foundBase := 0;
+    reapCr3 := 0;
+    wasUser := false;
+    pageCnt := 0;
+
+    flags := SpinLockAcquireIrqSave(SchedLockPtr());
+    if (Tasks[taskId].state = TASK_EXITING) and (ApicGetIdleSeq(Tasks[taskId].lastCpu) > Tasks[taskId].exitIdleSeq) then
+        Tasks[taskId].state := TASK_FINISHED;
+    end if;
+    if Tasks[taskId].state = TASK_FINISHED then
+        foundBase := Tasks[taskId].stackBase;
+        reapCr3 := Tasks[taskId].cr3;
+        wasUser := Tasks[taskId].isUser;
+        pageCnt := Tasks[taskId].userPageCount;
+        if pageCnt > USER_MAX_MAPPED_PAGES then
+            pageCnt := USER_MAX_MAPPED_PAGES;
+        end if;
+        pIdx := 0;
+        while pIdx < pageCnt do
+            reapVirt[pIdx] := Tasks[taskId].userVirtPages[pIdx];
+            reapPhys[pIdx] := Tasks[taskId].userPhysPages[pIdx];
+            pIdx := pIdx + 1;
+        end while;
+
+        Tasks[taskId].state := TASK_UNUSED;
+        Tasks[taskId].savedRsp := 0;
+        Tasks[taskId].stackBase := 0;
+        Tasks[taskId].stackSize := 0;
+        Tasks[taskId].entry := nil;
+        Tasks[taskId].arg := 0;
+        Tasks[taskId].kernelStackTop := 0;
+        Tasks[taskId].cr3 := 0;
+        Tasks[taskId].wakeTick := 0;
+        Tasks[taskId].blockChannel := 0;
+        Tasks[taskId].argsLen := 0;
+        Tasks[taskId].allowSmp := false;
+        Tasks[taskId].lastCpu := 0;
+        Tasks[taskId].exitIdleSeq := 0;
+        Tasks[taskId].heapBreak := USER_HEAP_BASE;
+        Tasks[taskId].heapMappedEnd := USER_HEAP_BASE;
+        SchedInitTaskFds(taskId);
+        SchedClearTaskUserPages(taskId);
+        didFind := true;
+    end if;
+    SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
+
+    if not didFind then
+        return false;
+    end if;
+
+    if wasUser then
+        pIdx := 0;
+        while pIdx < pageCnt do
+            if reapPhys[pIdx] <> 0 then
+                PmmFreeFrame(reapPhys[pIdx]);
+            end if;
+            pIdx := pIdx + 1;
+        end while;
+        if (reapCr3 <> 0) and (reapCr3 <> VmmGetPml4Phys()) then
+            VmmDestroyAddressSpace(reapCr3);
+        end if;
+    end if;
+    if foundBase <> 0 then
+        k := 0;
+        while k < TASK_STACK_PAGES do
+            PmmFreeFrame(foundBase + (k shl 12));
+            k := k + 1;
+        end while;
+    end if;
+    return true;
+end SchedReapTask;
+
+function SchedFdAllocFile(vfsNodeIdx: Int32; flags: UInt8) return Int32 is
+var
+    irqFlags: USize;
+    cur: Int32;
+    f: Int32;
+    slot: Int32;
+begin
+    if (not SchedInitialized) or (vfsNodeIdx < 0) then
+        return -1;
+    end if;
+    slot := -1;
+    irqFlags := SpinLockAcquireIrqSave(SchedLockPtr());
+    cur := CpuCurrentTask[ApicGetCurrentCpuIdx()];
+    if (cur >= 0) and (cur < MAX_TASKS) then
+        for f := 3 to PROC_MAX_FDS - 1 do
+            if Tasks[cur].fdType[f] = FD_TYPE_NONE then
+                Tasks[cur].fdType[f] := FD_TYPE_FILE;
+                Tasks[cur].fdTarget[f] := vfsNodeIdx;
+                Tasks[cur].fdOffset[f] := 0;
+                Tasks[cur].fdFlags[f] := flags;
+                slot := f;
+                break;
+            end if;
+        end for;
+    end if;
+    SpinLockReleaseIrqRestore(SchedLockPtr(), irqFlags);
+    return slot;
+end SchedFdAllocFile;
+
+procedure SchedFdBindPipe(pipeFd: Int32) is
+var
+    irqFlags: USize;
+    cur: Int32;
+begin
+    if (not SchedInitialized) or (pipeFd < 3) or (pipeFd >= PROC_MAX_FDS) then
+        return;
+    end if;
+    irqFlags := SpinLockAcquireIrqSave(SchedLockPtr());
+    cur := CpuCurrentTask[ApicGetCurrentCpuIdx()];
+    if (cur >= 0) and (cur < MAX_TASKS) then
+        Tasks[cur].fdType[pipeFd] := FD_TYPE_PIPE;
+        Tasks[cur].fdTarget[pipeFd] := pipeFd;
+        Tasks[cur].fdOffset[pipeFd] := 0;
+        Tasks[cur].fdFlags[pipeFd] := 2;
+    end if;
+    SpinLockReleaseIrqRestore(SchedLockPtr(), irqFlags);
+end SchedFdBindPipe;
+
+function SchedFdGetType(fd: Int32) return UInt8 is
+var
+    irqFlags: USize;
+    cur: Int32;
+    res: UInt8;
+begin
+    if (not SchedInitialized) or (fd < 0) or (fd >= PROC_MAX_FDS) then
+        return FD_TYPE_NONE;
+    end if;
+    res := FD_TYPE_NONE;
+    irqFlags := SpinLockAcquireIrqSave(SchedLockPtr());
+    cur := CpuCurrentTask[ApicGetCurrentCpuIdx()];
+    if (cur >= 0) and (cur < MAX_TASKS) then
+        res := Tasks[cur].fdType[fd];
+    end if;
+    SpinLockReleaseIrqRestore(SchedLockPtr(), irqFlags);
+    return res;
+end SchedFdGetType;
+
+function SchedFdGetTarget(fd: Int32) return Int32 is
+var
+    irqFlags: USize;
+    cur: Int32;
+    res: Int32;
+begin
+    if (not SchedInitialized) or (fd < 0) or (fd >= PROC_MAX_FDS) then
+        return -1;
+    end if;
+    res := -1;
+    irqFlags := SpinLockAcquireIrqSave(SchedLockPtr());
+    cur := CpuCurrentTask[ApicGetCurrentCpuIdx()];
+    if (cur >= 0) and (cur < MAX_TASKS) then
+        res := Tasks[cur].fdTarget[fd];
+    end if;
+    SpinLockReleaseIrqRestore(SchedLockPtr(), irqFlags);
+    return res;
+end SchedFdGetTarget;
+
+function SchedFdGetOffset(fd: Int32) return UInt32 is
+var
+    irqFlags: USize;
+    cur: Int32;
+    res: UInt32;
+begin
+    if (not SchedInitialized) or (fd < 0) or (fd >= PROC_MAX_FDS) then
+        return 0;
+    end if;
+    res := 0;
+    irqFlags := SpinLockAcquireIrqSave(SchedLockPtr());
+    cur := CpuCurrentTask[ApicGetCurrentCpuIdx()];
+    if (cur >= 0) and (cur < MAX_TASKS) then
+        res := Tasks[cur].fdOffset[fd];
+    end if;
+    SpinLockReleaseIrqRestore(SchedLockPtr(), irqFlags);
+    return res;
+end SchedFdGetOffset;
+
+procedure SchedFdAdvanceOffset(fd: Int32; delta: UInt32) is
+var
+    irqFlags: USize;
+    cur: Int32;
+begin
+    if (not SchedInitialized) or (fd < 0) or (fd >= PROC_MAX_FDS) then
+        return;
+    end if;
+    irqFlags := SpinLockAcquireIrqSave(SchedLockPtr());
+    cur := CpuCurrentTask[ApicGetCurrentCpuIdx()];
+    if (cur >= 0) and (cur < MAX_TASKS) then
+        Tasks[cur].fdOffset[fd] := Tasks[cur].fdOffset[fd] + delta;
+    end if;
+    SpinLockReleaseIrqRestore(SchedLockPtr(), irqFlags);
+end SchedFdAdvanceOffset;
+
+procedure SchedFdClose(fd: Int32) is
+var
+    irqFlags: USize;
+    cur: Int32;
+begin
+    if (not SchedInitialized) or (fd < 3) or (fd >= PROC_MAX_FDS) then
+        return;
+    end if;
+    irqFlags := SpinLockAcquireIrqSave(SchedLockPtr());
+    cur := CpuCurrentTask[ApicGetCurrentCpuIdx()];
+    if (cur >= 0) and (cur < MAX_TASKS) then
+        Tasks[cur].fdType[fd] := FD_TYPE_NONE;
+        Tasks[cur].fdTarget[fd] := -1;
+        Tasks[cur].fdOffset[fd] := 0;
+        Tasks[cur].fdFlags[fd] := 0;
+    end if;
+    SpinLockReleaseIrqRestore(SchedLockPtr(), irqFlags);
+end SchedFdClose;
+
+function SchedSbrkCurrent(inc: USize) return USize is
+var
+    irqFlags: USize;
+    cur: Int32;
+    oldBrk: USize;
+    newBrk: USize;
+    mapEnd: USize;
+    procCr3: USize;
+    pageCnt: UInt32;
+    framePhys: USize;
+begin
+    if not SchedInitialized then
+        return 0;
+    end if;
+    cur := CpuCurrentTask[ApicGetCurrentCpuIdx()];
+    if (cur <= 0) or (cur >= MAX_TASKS) then
+        return 0;
+    end if;
+
+    irqFlags := SpinLockAcquireIrqSave(SchedLockPtr());
+    oldBrk := Tasks[cur].heapBreak;
+    mapEnd := Tasks[cur].heapMappedEnd;
+    procCr3 := Tasks[cur].cr3;
+    pageCnt := Tasks[cur].userPageCount;
+    SpinLockReleaseIrqRestore(SchedLockPtr(), irqFlags);
+
+    if inc = 0 then
+        return oldBrk;
+    end if;
+    if (inc > 65536) or ((oldBrk + inc) > USER_HEAP_MAX) then
+        return 0;
+    end if;
+    newBrk := oldBrk + inc;
+
+    while mapEnd < newBrk do
+        if pageCnt >= USER_MAX_MAPPED_PAGES then
+            return 0;
+        end if;
+        framePhys := PmmAllocFrame();
+        if framePhys = 0 then
+            return 0;
+        end if;
+        if not VmmMapPageIn(procCr3, mapEnd, framePhys, VMM_PRESENT or VMM_WRITABLE or VMM_USER) then
+            PmmFreeFrame(framePhys);
+            return 0;
+        end if;
+        irqFlags := SpinLockAcquireIrqSave(SchedLockPtr());
+        Tasks[cur].userVirtPages[pageCnt] := mapEnd;
+        Tasks[cur].userPhysPages[pageCnt] := framePhys;
+        pageCnt := pageCnt + 1;
+        Tasks[cur].userPageCount := pageCnt;
+        mapEnd := mapEnd + PAGE_SIZE;
+        Tasks[cur].heapMappedEnd := mapEnd;
+        SpinLockReleaseIrqRestore(SchedLockPtr(), irqFlags);
+    end while;
+
+    irqFlags := SpinLockAcquireIrqSave(SchedLockPtr());
+    Tasks[cur].heapBreak := newBrk;
+    SpinLockReleaseIrqRestore(SchedLockPtr(), irqFlags);
+    return oldBrk;
+end SchedSbrkCurrent;
+
+function SchedGetCurrentId return Int32 is
+var
+    cpuIdx: UInt32;
+begin
+    cpuIdx := ApicGetCurrentCpuIdx();
+    if cpuIdx >= APIC_MAX_CPUS then
+        return 0;
+    end if;
+    return CpuCurrentTask[cpuIdx];
 end SchedGetCurrentId;
 
 function SchedGetTaskState(taskId: Int32) return UInt32 is
@@ -748,10 +1427,27 @@ begin
         return TASK_UNUSED;
     end if;
     flags := SpinLockAcquireIrqSave(SchedLockPtr());
+    if (Tasks[taskId].state = TASK_EXITING) and (ApicGetIdleSeq(Tasks[taskId].lastCpu) > Tasks[taskId].exitIdleSeq) then
+        Tasks[taskId].state := TASK_FINISHED;
+    end if;
     st := Tasks[taskId].state;
     SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
     return st;
 end SchedGetTaskState;
+
+function SchedGetTaskLastCpu(taskId: Int32) return UInt32 is
+var
+    flags: USize;
+    c: UInt32;
+begin
+    if (not SchedInitialized) or (taskId < 0) or (taskId >= MAX_TASKS) then
+        return 0;
+    end if;
+    flags := SpinLockAcquireIrqSave(SchedLockPtr());
+    c := Tasks[taskId].lastCpu;
+    SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
+    return c;
+end SchedGetTaskLastCpu;
 
 function SchedGetTaskExitCode(taskId: Int32) return Int32 is
 var
@@ -790,6 +1486,16 @@ function SchedGetPreemptSwitches return UInt64 is
 begin
     return PreemptSwitches;
 end SchedGetPreemptSwitches;
+
+function SchedGetFpuSwitches return UInt64 is
+begin
+    return FpuSwitches;
+end SchedGetFpuSwitches;
+
+function SchedIsFpuReady return Bool is
+begin
+    return FpuReady;
+end SchedIsFpuReady;
 
 function SchedGetSleepCount return UInt64 is
 begin

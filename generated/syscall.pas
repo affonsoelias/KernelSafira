@@ -7,7 +7,7 @@ unit syscall;
 interface
 
 uses
-  serial, console, pit, keyboard, vmm, sched, pipe;
+  serial, console, pit, pmm, apic, keyboard, fb, vmm, vfs, elf64, sched, pipe;
 
 const
   SYS_WRITE = 1;
@@ -21,9 +21,34 @@ const
   SYS_READ_FD = 9;
   SYS_WRITE_FD = 10;
   SYS_CLOSE_FD = 11;
+  SYS_GET_ARGS = 12;
+  SYS_FILE_READ = 13;
+  SYS_FILE_WRITE = 14;
+  SYS_CONSOLE_CTRL = 15;
+  SYS_FB_INFO = 16;
+  SYS_FB_BLIT = 17;
+  SYS_OPEN = 18;
+  SYS_STAT = 19;
+  SYS_WAITPID = 20;
+  SYS_SPAWN = 21;
+  SYS_SBRK = 22;
+  SYS_SYSINFO = 23;
 
 type
+  TDelSafeCFn_P4_400F366A = vfs.TDelSafeCFn_P4_400F366A;
+
   TDelSafeCFn_P1_2776E65A = sched.TDelSafeCFn_P1_2776E65A;
+
+  TDelSafeCFn_P4_DED78E1C = vfs.TDelSafeCFn_P4_DED78E1C;
+
+  TDelSafeCFn_P1_D28C2F06 = vfs.TDelSafeCFn_P1_D28C2F06;
+
+  TDelSafeCFn_P2_5867960C = vfs.TDelSafeCFn_P2_5867960C;
+
+  TDelSafeCFn_P3_94CB94FC = vfs.TDelSafeCFn_P3_94CB94FC;
+
+  PDelSafeSpanElem_UInt8 = vfs.PDelSafeSpanElem_UInt8;
+  TDelSafeSpan_UInt8 = vfs.TDelSafeSpan_UInt8;
 
   PDelSafeSpanElem_USize = sched.PDelSafeSpanElem_USize;
   TDelSafeSpan_USize = sched.TDelSafeSpan_USize;
@@ -31,6 +56,8 @@ type
 
 
 procedure SyscallInit();
+procedure SyscallSetCaptureTarget(const bufAddr: PtrUInt; const lenPtrAddr: PtrUInt; const capacity: Int32);
+procedure SyscallClearCaptureTarget();
 function SyscallDispatch(const frameAddr: PtrUInt): PtrUInt;
 function SyscallSpawnUserDemo(): Int32;
 function SyscallGetTotalCount(): UInt64;
@@ -43,6 +70,8 @@ function SyscallGetSleepCount(): UInt64;
 function SyscallGetPipeCount(): UInt64;
 function SyscallGetReadFdCount(): UInt64;
 function SyscallGetWriteFdCount(): UInt64;
+function SyscallGetFbCount(): UInt64;
+function SyscallGetPosixCount(): UInt64;
 function SyscallGetLastExitCode(): Int32;
 
 implementation
@@ -58,7 +87,13 @@ var
   SyscallPipeCount: UInt64;
   SyscallReadFdCount: UInt64;
   SyscallWriteFdCount: UInt64;
+  SyscallFbCount: UInt64;
+  SyscallPosixCount: UInt64;
   LastUserExitCode: Int32;
+  SyscallFileBuf: array[0..4095] of UInt8;
+  SyscallCapBufAddr: PtrUInt;
+  SyscallCapLenAddr: PtrUInt;
+  SyscallCapCapacity: Int32;
 
 procedure DelSafePanic(const msg: PChar; const file_name: PChar; const line: Int32); cdecl; external name 'DelSafePanic';
 
@@ -66,6 +101,40 @@ function UserDemoAddr(): PtrUInt; cdecl; external name 'user_demo_addr';
 function UserDemoSize(): PtrUInt; cdecl; external name 'user_demo_size';
 function SyscallHandleWrite(const bufAddr: PtrUInt; const len: PtrUInt): UInt64; forward;
 function SyscallHandleRead(const bufAddr: PtrUInt; const maxLen: PtrUInt): UInt64; forward;
+function SyscallHandleFileRead(const nameAddr: PtrUInt; const nameLen: PtrUInt; const dstAddr: PtrUInt; const maxLen: PtrUInt): UInt64; forward;
+function SyscallHandleFileWrite(const nameAddr: PtrUInt; const nameLen: PtrUInt; const srcAddr: PtrUInt; const len: PtrUInt): UInt64; forward;
+function SyscallHandleConsoleCtrl(const op: UInt64; const a1: UInt64; const a2: UInt64): UInt64; forward;
+function SyscallHandleFbInfo(const infoAddr: PtrUInt): UInt64; forward;
+function SyscallHandleFbBlit(const xyPacked: UInt64; const whPacked: UInt64; const pixelsAddr: PtrUInt; const flags: UInt64): UInt64; forward;
+function SyscallCopyUserBytes(const srcAddr: PtrUInt; const dstAddr: PtrUInt; const len: PtrUInt): Boolean; forward;
+function SyscallHandleOpen(const pathAddr: PtrUInt; const pathLen: PtrUInt; const flags: UInt64): UInt64; forward;
+function SyscallHandleStat(const pathAddr: PtrUInt; const pathLen: PtrUInt; const statAddr: PtrUInt): UInt64; forward;
+function SyscallHandleSpawn(const elfAddr: PtrUInt; const elfLen: PtrUInt; const argsAddr: PtrUInt; const argsLen: PtrUInt): UInt64; forward;
+function SyscallHandleSysInfo(const bufAddr: PtrUInt): UInt64; forward;
+
+function DelSafeMakeSpan_UInt8(const p: PDelSafeSpanElem_UInt8; const n: PtrUInt): TDelSafeSpan_UInt8;
+begin
+  Result.ptr := p;
+  Result.len := n;
+end;
+
+function DelSafeSpanAt_UInt8(const s: TDelSafeSpan_UInt8; const idx: PtrUInt; const f: PChar; const ln: Int32): PDelSafeSpanElem_UInt8;
+begin
+  if idx >= s.len then
+    DelSafePanic(PChar('Span index out of bounds'#0), f, ln);
+  Result := PDelSafeSpanElem_UInt8(PtrUInt(s.ptr) + idx * SizeOf(UInt8));
+end;
+
+function DelSafeSubSpan_UInt8(const s: TDelSafeSpan_UInt8; const startIdx: Int64; const subLen: Int64; const f: PChar; const ln: Int32): TDelSafeSpan_UInt8;
+begin
+  if (startIdx < 0) or (subLen < 0) or (PtrUInt(startIdx) > s.len) or (PtrUInt(subLen) > (s.len - PtrUInt(startIdx))) then
+    DelSafePanic(PChar('SubSpan out of bounds'#0), f, ln);
+  if subLen > 0 then
+    Result.ptr := PDelSafeSpanElem_UInt8(PtrUInt(s.ptr) + PtrUInt(startIdx) * SizeOf(UInt8))
+  else
+    Result.ptr := nil;
+  Result.len := PtrUInt(subLen);
+end;
 
 function DelSafeMakeSpan_USize(const p: PDelSafeSpanElem_USize; const n: PtrUInt): TDelSafeSpan_USize;
 begin
@@ -103,7 +172,26 @@ begin
   SyscallPipeCount := 0;
   SyscallReadFdCount := 0;
   SyscallWriteFdCount := 0;
+  SyscallFbCount := 0;
+  SyscallPosixCount := 0;
   LastUserExitCode := 0;
+  SyscallCapBufAddr := 0;
+  SyscallCapLenAddr := 0;
+  SyscallCapCapacity := 0;
+end;
+
+procedure SyscallSetCaptureTarget(const bufAddr: PtrUInt; const lenPtrAddr: PtrUInt; const capacity: Int32);
+begin
+  SyscallCapBufAddr := bufAddr;
+  SyscallCapLenAddr := lenPtrAddr;
+  SyscallCapCapacity := capacity;
+end;
+
+procedure SyscallClearCaptureTarget();
+begin
+  SyscallCapBufAddr := 0;
+  SyscallCapLenAddr := 0;
+  SyscallCapCapacity := 0;
 end;
 
 function SyscallDispatch(const frameAddr: PtrUInt): PtrUInt;
@@ -113,6 +201,7 @@ var
   arg0: UInt64;
   arg1: UInt64;
   arg2: UInt64;
+  arg3: UInt64;
   retVal: UInt64;
   ticks: UInt64;
   fd: Int32;
@@ -132,6 +221,7 @@ begin
     arg0 := frame^.rdi;
     arg1 := frame^.rsi;
     arg2 := frame^.rdx;
+    arg3 := frame^.rcx;
   end;
   if (sysNum = SYS_WRITE) then
   begin
@@ -216,6 +306,10 @@ begin
                 begin
                   SyscallPipeCount := (SyscallPipeCount + 1);
                   fd := PipeOpen(Int32(arg0));
+                  if (fd >= 0) then
+                  begin
+                    SchedFdBindPipe(fd);
+                  end;
                   // unsafe block
                   begin
                     if (fd >= 0) then
@@ -233,6 +327,47 @@ begin
                 begin
                   if (sysNum = SYS_READ_FD) then
                   begin
+                    fd := Int32(arg0);
+                    if (fd = 0) then
+                    begin
+                      retVal := SyscallHandleRead(PtrUInt(arg1), PtrUInt(arg2));
+                      // unsafe block
+                      begin
+                        frame^.rax := retVal;
+                      end;
+                      Exit(frameAddr);
+                    end
+                    else
+                    begin
+                      if (SchedFdGetType(fd) = FD_TYPE_FILE) then
+                      begin
+                        if (((arg2 = UInt64(0)) or (arg2 > UInt64(4096))) or (not VmmIsUserRange(PtrUInt(arg1), PtrUInt(arg2)))) then
+                        begin
+                          // unsafe block
+                          begin
+                            frame^.rax := $FFFFFFFFFFFFFFFF;
+                          end;
+                          Exit(frameAddr);
+                        end;
+                        // unsafe block
+                        begin
+                          nBytes := VfsRead(SchedFdGetTarget(fd), PtrUInt(SchedFdGetOffset(fd)), PUInt8(PtrUInt(PtrUInt((@SyscallFileBuf[0])))), PtrUInt(arg2));
+                          retVal := 0;
+                          while (PtrUInt(retVal) < nBytes) do
+                          begin
+                            PUInt8(PtrUInt((PtrUInt(arg1) + PtrUInt(retVal))))^ := SyscallFileBuf[PtrUInt(retVal)];
+                            retVal := (retVal + 1);
+                          end;
+                        end;
+                        SchedFdAdvanceOffset(fd, UInt32(nBytes));
+                        SyscallReadFdCount := (SyscallReadFdCount + 1);
+                        // unsafe block
+                        begin
+                          frame^.rax := UInt64(nBytes);
+                        end;
+                        Exit(frameAddr);
+                      end;
+                    end;
                     if (((arg2 = UInt64(0)) or (arg2 > UInt64(256))) or (not VmmIsUserRange(PtrUInt(arg1), PtrUInt(arg2)))) then
                     begin
                       // unsafe block
@@ -242,7 +377,7 @@ begin
                       Exit(frameAddr);
                     end;
                     nBytes := 0;
-                    pStatus := PipeTryRead(Int32(arg0), PtrUInt(arg1), PtrUInt(arg2), (@nBytes));
+                    pStatus := PipeTryRead(fd, PtrUInt(arg1), PtrUInt(arg2), (@nBytes));
                     if (pStatus = PIPE_STATUS_OK) then
                     begin
                       SyscallReadFdCount := (SyscallReadFdCount + 1);
@@ -271,7 +406,7 @@ begin
                           begin
                             frame^.rip := (frame^.rip - 2);
                           end;
-                          SchedBlockCurrent(UInt32((PIPE_READ_CH_BASE + UInt32(arg0))));
+                          SchedBlockCurrent(UInt32((PIPE_READ_CH_BASE + UInt32(fd))));
                           Exit(SchedOnYield(frameAddr));
                         end;
                       end;
@@ -286,6 +421,46 @@ begin
                   begin
                     if (sysNum = SYS_WRITE_FD) then
                     begin
+                      fd := Int32(arg0);
+                      if ((fd = 1) or (fd = 2)) then
+                      begin
+                        retVal := SyscallHandleWrite(PtrUInt(arg1), PtrUInt(arg2));
+                        // unsafe block
+                        begin
+                          frame^.rax := retVal;
+                        end;
+                        Exit(frameAddr);
+                      end
+                      else
+                      begin
+                        if (SchedFdGetType(fd) = FD_TYPE_FILE) then
+                        begin
+                          if (((arg2 = UInt64(0)) or (arg2 > UInt64(4096))) or (not VmmIsUserRange(PtrUInt(arg1), PtrUInt(arg2)))) then
+                          begin
+                            // unsafe block
+                            begin
+                              frame^.rax := $FFFFFFFFFFFFFFFF;
+                            end;
+                            Exit(frameAddr);
+                          end;
+                          // unsafe block
+                          begin
+                            if (not SyscallCopyUserBytes(PtrUInt(arg1), PtrUInt((@SyscallFileBuf[0])), PtrUInt(arg2))) then
+                            begin
+                              frame^.rax := $FFFFFFFFFFFFFFFF;
+                              Exit(frameAddr);
+                            end;
+                            nBytes := VfsWrite(SchedFdGetTarget(fd), PtrUInt(SchedFdGetOffset(fd)), PUInt8(PtrUInt(PtrUInt((@SyscallFileBuf[0])))), PtrUInt(arg2));
+                          end;
+                          SchedFdAdvanceOffset(fd, UInt32(nBytes));
+                          SyscallWriteFdCount := (SyscallWriteFdCount + 1);
+                          // unsafe block
+                          begin
+                            frame^.rax := UInt64(nBytes);
+                          end;
+                          Exit(frameAddr);
+                        end;
+                      end;
                       if (((arg2 = UInt64(0)) or (arg2 > UInt64(256))) or (not VmmIsUserRange(PtrUInt(arg1), PtrUInt(arg2)))) then
                       begin
                         // unsafe block
@@ -295,7 +470,7 @@ begin
                         Exit(frameAddr);
                       end;
                       nBytes := 0;
-                      pStatus := PipeTryWrite(Int32(arg0), PtrUInt(arg1), PtrUInt(arg2), (@nBytes));
+                      pStatus := PipeTryWrite(fd, PtrUInt(arg1), PtrUInt(arg2), (@nBytes));
                       if (pStatus = PIPE_STATUS_OK) then
                       begin
                         SyscallWriteFdCount := (SyscallWriteFdCount + 1);
@@ -313,7 +488,7 @@ begin
                           begin
                             frame^.rip := (frame^.rip - 2);
                           end;
-                          SchedBlockCurrent(UInt32((PIPE_WRITE_CH_BASE + UInt32(arg0))));
+                          SchedBlockCurrent(UInt32((PIPE_WRITE_CH_BASE + UInt32(fd))));
                           Exit(SchedOnYield(frameAddr));
                         end;
                       end;
@@ -327,9 +502,20 @@ begin
                     begin
                       if (sysNum = SYS_CLOSE_FD) then
                       begin
+                        fd := Int32(arg0);
+                        if (SchedFdGetType(fd) = FD_TYPE_FILE) then
+                        begin
+                          SchedFdClose(fd);
+                          // unsafe block
+                          begin
+                            frame^.rax := 0;
+                          end;
+                          Exit(frameAddr);
+                        end;
+                        SchedFdClose(fd);
                         // unsafe block
                         begin
-                          if PipeClose(Int32(arg0)) then
+                          if PipeClose(fd) then
                           begin
                             frame^.rax := 0;
                           end
@@ -339,6 +525,192 @@ begin
                           end;
                         end;
                         Exit(frameAddr);
+                      end
+                      else
+                      begin
+                        if (sysNum = SYS_GET_ARGS) then
+                        begin
+                          if (((arg1 = UInt64(0)) or (arg1 > UInt64(128))) or (not VmmIsUserRange(PtrUInt(arg0), PtrUInt(arg1)))) then
+                          begin
+                            // unsafe block
+                            begin
+                              frame^.rax := $FFFFFFFFFFFFFFFF;
+                            end;
+                            Exit(frameAddr);
+                          end;
+                          retVal := UInt64(SchedGetCurrentArgs(PtrUInt(arg0), PtrUInt(arg1)));
+                          // unsafe block
+                          begin
+                            frame^.rax := retVal;
+                          end;
+                          Exit(frameAddr);
+                        end
+                        else
+                        begin
+                          if (sysNum = SYS_FILE_READ) then
+                          begin
+                            retVal := SyscallHandleFileRead(PtrUInt(arg0), PtrUInt(arg1), PtrUInt(arg2), PtrUInt(arg3));
+                            // unsafe block
+                            begin
+                              frame^.rax := retVal;
+                            end;
+                            Exit(frameAddr);
+                          end
+                          else
+                          begin
+                            if (sysNum = SYS_FILE_WRITE) then
+                            begin
+                              retVal := SyscallHandleFileWrite(PtrUInt(arg0), PtrUInt(arg1), PtrUInt(arg2), PtrUInt(arg3));
+                              // unsafe block
+                              begin
+                                frame^.rax := retVal;
+                              end;
+                              Exit(frameAddr);
+                            end
+                            else
+                            begin
+                              if (sysNum = SYS_CONSOLE_CTRL) then
+                              begin
+                                retVal := SyscallHandleConsoleCtrl(arg0, arg1, arg2);
+                                // unsafe block
+                                begin
+                                  frame^.rax := retVal;
+                                end;
+                                Exit(frameAddr);
+                              end
+                              else
+                              begin
+                                if (sysNum = SYS_FB_INFO) then
+                                begin
+                                  retVal := SyscallHandleFbInfo(PtrUInt(arg0));
+                                  // unsafe block
+                                  begin
+                                    frame^.rax := retVal;
+                                  end;
+                                  Exit(frameAddr);
+                                end
+                                else
+                                begin
+                                  if (sysNum = SYS_FB_BLIT) then
+                                  begin
+                                    retVal := SyscallHandleFbBlit(arg0, arg1, PtrUInt(arg2), arg3);
+                                    // unsafe block
+                                    begin
+                                      frame^.rax := retVal;
+                                    end;
+                                    Exit(frameAddr);
+                                  end
+                                  else
+                                  begin
+                                    if (sysNum = SYS_OPEN) then
+                                    begin
+                                      retVal := SyscallHandleOpen(PtrUInt(arg0), PtrUInt(arg1), arg2);
+                                      // unsafe block
+                                      begin
+                                        frame^.rax := retVal;
+                                      end;
+                                      Exit(frameAddr);
+                                    end
+                                    else
+                                    begin
+                                      if (sysNum = SYS_STAT) then
+                                      begin
+                                        retVal := SyscallHandleStat(PtrUInt(arg0), PtrUInt(arg1), PtrUInt(arg2));
+                                        // unsafe block
+                                        begin
+                                          frame^.rax := retVal;
+                                        end;
+                                        Exit(frameAddr);
+                                      end
+                                      else
+                                      begin
+                                        if (sysNum = SYS_WAITPID) then
+                                        begin
+                                          fd := Int32(arg0);
+                                          if (((fd <= 0) or (fd >= MAX_TASKS)) or (SchedGetTaskState(fd) = TASK_UNUSED)) then
+                                          begin
+                                            // unsafe block
+                                            begin
+                                              frame^.rax := $FFFFFFFFFFFFFFFF;
+                                            end;
+                                            Exit(frameAddr);
+                                          end;
+                                          if (SchedGetTaskState(fd) = TASK_FINISHED) then
+                                          begin
+                                            if ((arg1 <> UInt64(0)) and VmmIsUserRange(PtrUInt(arg1), 4)) then
+                                            begin
+                                              // unsafe block
+                                              begin
+                                                PInt32(PtrUInt(PtrUInt(arg1)))^ := SchedGetTaskExitCode(fd);
+                                              end;
+                                            end;
+                                            SchedReapTask(fd);
+                                            SyscallPosixCount := (SyscallPosixCount + 1);
+                                            // unsafe block
+                                            begin
+                                              frame^.rax := UInt64(fd);
+                                            end;
+                                            Exit(frameAddr);
+                                          end;
+                                          // unsafe block
+                                          begin
+                                            frame^.rip := (frame^.rip - 2);
+                                          end;
+                                          SchedSleepCurrent(1);
+                                          Exit(SchedOnYield(frameAddr));
+                                        end
+                                        else
+                                        begin
+                                          if (sysNum = SYS_SPAWN) then
+                                          begin
+                                            retVal := SyscallHandleSpawn(PtrUInt(arg0), PtrUInt(arg1), PtrUInt(arg2), PtrUInt(arg3));
+                                            // unsafe block
+                                            begin
+                                              frame^.rax := retVal;
+                                            end;
+                                            Exit(frameAddr);
+                                          end
+                                          else
+                                          begin
+                                            if (sysNum = SYS_SBRK) then
+                                            begin
+                                              retVal := UInt64(SchedSbrkCurrent(PtrUInt(arg0)));
+                                              if (retVal = UInt64(0)) then
+                                              begin
+                                                retVal := $FFFFFFFFFFFFFFFF;
+                                              end
+                                              else
+                                              begin
+                                                SyscallPosixCount := (SyscallPosixCount + 1);
+                                              end;
+                                              // unsafe block
+                                              begin
+                                                frame^.rax := retVal;
+                                              end;
+                                              Exit(frameAddr);
+                                            end
+                                            else
+                                            begin
+                                              if (sysNum = SYS_SYSINFO) then
+                                              begin
+                                                retVal := SyscallHandleSysInfo(PtrUInt(arg0));
+                                                // unsafe block
+                                                begin
+                                                  frame^.rax := retVal;
+                                                end;
+                                                Exit(frameAddr);
+                                              end;
+                                            end;
+                                          end;
+                                        end;
+                                      end;
+                                    end;
+                                  end;
+                                end;
+                              end;
+                            end;
+                          end;
+                        end;
                       end;
                     end;
                   end;
@@ -412,6 +784,16 @@ begin
   Exit(SyscallWriteFdCount);
 end;
 
+function SyscallGetFbCount(): UInt64;
+begin
+  Exit(SyscallFbCount);
+end;
+
+function SyscallGetPosixCount(): UInt64;
+begin
+  Exit(SyscallPosixCount);
+end;
+
 function SyscallGetLastExitCode(): Int32;
 begin
   Exit(LastUserExitCode);
@@ -421,9 +803,14 @@ function SyscallHandleWrite(const bufAddr: PtrUInt; const len: PtrUInt): UInt64;
 var
   i: PtrUInt;
   p: PUInt8;
+  dst: PUInt8;
+  lenPtr: PInt32;
+  curLen: Int32;
   b: UInt8;
 begin
   p := nil;
+  dst := nil;
+  lenPtr := nil;
   if ((len = 0) or (len > 256)) then
   begin
     Exit($FFFFFFFFFFFFFFFF);
@@ -432,27 +819,54 @@ begin
   begin
     Exit($FFFFFFFFFFFFFFFF);
   end;
-  // unsafe block
+  if (((SyscallCapBufAddr <> 0) and (SyscallCapLenAddr <> 0)) and (SyscallCapCapacity > 0)) then
   begin
-    i := 0;
-    while (i < len) do
+    // unsafe block
     begin
-      p := PUInt8(PtrUInt((bufAddr + i)));
-      b := p^;
-      if (b = 10) then
+      lenPtr := PInt32(PtrUInt(SyscallCapLenAddr));
+      i := 0;
+      while (i < len) do
       begin
-        ConsoleWriteChar(#10);
-        SerialWriteStr(PChar(#13#10#0));
-      end
-      else
-      begin
+        p := PUInt8(PtrUInt((bufAddr + i)));
+        b := p^;
         if (b <> 13) then
         begin
-          ConsoleWriteChar(Char(Byte(b)));
-          SerialWriteChar(Char(Byte(b)));
+          curLen := lenPtr^;
+          if (curLen < SyscallCapCapacity) then
+          begin
+            dst := PUInt8(PtrUInt((SyscallCapBufAddr + PtrUInt(curLen))));
+            dst^ := b;
+            lenPtr^ := (curLen + 1);
+          end;
         end;
+        i := (i + 1);
       end;
-      i := (i + 1);
+    end;
+  end
+  else
+  begin
+    // unsafe block
+    begin
+      i := 0;
+      while (i < len) do
+      begin
+        p := PUInt8(PtrUInt((bufAddr + i)));
+        b := p^;
+        if (b = 10) then
+        begin
+          ConsoleWriteChar(#10);
+          SerialWriteStr(PChar(#13#10#0));
+        end
+        else
+        begin
+          if (b <> 13) then
+          begin
+            ConsoleWriteChar(Char(Byte(b)));
+            SerialWriteChar(Char(Byte(b)));
+          end;
+        end;
+        i := (i + 1);
+      end;
     end;
   end;
   SyscallWriteCount := (SyscallWriteCount + 1);
@@ -497,6 +911,425 @@ begin
   end;
   SyscallReadCount := (SyscallReadCount + 1);
   Exit(UInt64(count));
+end;
+
+function SyscallHandleFileRead(const nameAddr: PtrUInt; const nameLen: PtrUInt; const dstAddr: PtrUInt; const maxLen: PtrUInt): UInt64;
+var
+  nameBuf: array[0..63] of UInt8;
+  i: PtrUInt;
+  p: PUInt8;
+  nodeIdx: Int32;
+  got: PtrUInt;
+begin
+  FillChar(nameBuf, SizeOf(nameBuf), 0);
+  p := nil;
+  if ((((nameLen = 0) or (nameLen > 63)) or (maxLen = 0)) or (maxLen > 4096)) then
+  begin
+    Exit($FFFFFFFFFFFFFFFF);
+  end;
+  if ((not VmmIsUserRange(nameAddr, nameLen)) or (not VmmIsUserRange(dstAddr, maxLen))) then
+  begin
+    Exit($FFFFFFFFFFFFFFFF);
+  end;
+  // unsafe block
+  begin
+    i := 0;
+    while (i < nameLen) do
+    begin
+      p := PUInt8(PtrUInt((nameAddr + i)));
+      nameBuf[i] := p^;
+      i := (i + 1);
+    end;
+  end;
+  nodeIdx := VfsFindBySpan(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((nameBuf)[0]), PtrUInt(Length(nameBuf))), Int64(0), Int64(Int32(nameLen)), PChar('syscall'#0), 235));
+  if (nodeIdx < 0) then
+  begin
+    Exit($FFFFFFFFFFFFFFFF);
+  end;
+  // unsafe block
+  begin
+    got := VfsRead(nodeIdx, 0, PUInt8(PtrUInt(PtrUInt((@SyscallFileBuf[0])))), maxLen);
+    i := 0;
+    while (i < got) do
+    begin
+      p := PUInt8(PtrUInt((dstAddr + i)));
+      p^ := SyscallFileBuf[i];
+      i := (i + 1);
+    end;
+  end;
+  Exit(UInt64(got));
+end;
+
+function SyscallHandleFileWrite(const nameAddr: PtrUInt; const nameLen: PtrUInt; const srcAddr: PtrUInt; const len: PtrUInt): UInt64;
+var
+  nameBuf: array[0..63] of UInt8;
+  i: PtrUInt;
+  p: PUInt8;
+  nodeIdx: Int32;
+begin
+  FillChar(nameBuf, SizeOf(nameBuf), 0);
+  p := nil;
+  if (((nameLen = 0) or (nameLen > 63)) or (len > 4096)) then
+  begin
+    Exit($FFFFFFFFFFFFFFFF);
+  end;
+  if (not VmmIsUserRange(nameAddr, nameLen)) then
+  begin
+    Exit($FFFFFFFFFFFFFFFF);
+  end;
+  if ((len > 0) and (not VmmIsUserRange(srcAddr, len))) then
+  begin
+    Exit($FFFFFFFFFFFFFFFF);
+  end;
+  // unsafe block
+  begin
+    i := 0;
+    while (i < nameLen) do
+    begin
+      p := PUInt8(PtrUInt((nameAddr + i)));
+      nameBuf[i] := p^;
+      i := (i + 1);
+    end;
+    i := 0;
+    while (i < len) do
+    begin
+      p := PUInt8(PtrUInt((srcAddr + i)));
+      SyscallFileBuf[i] := p^;
+      i := (i + 1);
+    end;
+    nodeIdx := VfsCreateAndWrite(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((nameBuf)[0]), PtrUInt(Length(nameBuf))), Int64(0), Int64(Int32(nameLen)), PChar('syscall'#0), 283), PUInt8(PtrUInt(PtrUInt((@SyscallFileBuf[0])))), len);
+  end;
+  if (nodeIdx < 0) then
+  begin
+    Exit($FFFFFFFFFFFFFFFF);
+  end;
+  Exit(UInt64(len));
+end;
+
+function SyscallHandleConsoleCtrl(const op: UInt64; const a1: UInt64; const a2: UInt64): UInt64;
+var
+  i: PtrUInt;
+  p: PUInt8;
+begin
+  p := nil;
+  if (op = UInt64(0)) then
+  begin
+    ConsoleClear();
+    Exit(0);
+  end
+  else
+  begin
+    if (op = UInt64(1)) then
+    begin
+      ConsoleMoveCursor(Int32(a1), Int32(a2));
+      Exit(0);
+    end
+    else
+    begin
+      if (op = UInt64(2)) then
+      begin
+        ConsoleSetColor(UInt8((a1 and $0F)), UInt8((a2 and $07)));
+        Exit(0);
+      end
+      else
+      begin
+        if (op = UInt64(3)) then
+        begin
+          Exit(((UInt64(ConsoleGetRows()) shl 16) or UInt64(ConsoleGetCols())));
+        end
+        else
+        begin
+          if (op = UInt64(4)) then
+          begin
+            ConsoleWriteChar(Char(Byte((a1 and $FF))));
+            Exit(0);
+          end
+          else
+          begin
+            if (op = UInt64(5)) then
+            begin
+              if (((a2 = UInt64(0)) or (a2 > UInt64(256))) or (not VmmIsUserRange(PtrUInt(a1), PtrUInt(a2)))) then
+              begin
+                Exit($FFFFFFFFFFFFFFFF);
+              end;
+              // unsafe block
+              begin
+                i := 0;
+                while (i < PtrUInt(a2)) do
+                begin
+                  p := PUInt8(PtrUInt((PtrUInt(a1) + i)));
+                  ConsoleWriteChar(Char(Byte(p^)));
+                  i := (i + 1);
+                end;
+              end;
+              Exit(a2);
+            end;
+          end;
+        end;
+      end;
+    end;
+  end;
+  Exit($FFFFFFFFFFFFFFFF);
+end;
+
+function SyscallHandleFbInfo(const infoAddr: PtrUInt): UInt64;
+var
+  p: PUInt32;
+  fbFlags: UInt32;
+begin
+  p := nil;
+  if (not VmmIsUserRange(infoAddr, 24)) then
+  begin
+    Exit($FFFFFFFFFFFFFFFF);
+  end;
+  fbFlags := 0;
+  if FbIsActive() then
+  begin
+    fbFlags := (fbFlags or 1);
+  end;
+  if (FbGetBackAddr() <> 0) then
+  begin
+    fbFlags := (fbFlags or 2);
+  end;
+  // unsafe block
+  begin
+    p := PUInt32(PtrUInt((infoAddr + 0)));
+    p^ := FbGetWidth();
+    p := PUInt32(PtrUInt((infoAddr + 4)));
+    p^ := FbGetHeight();
+    p := PUInt32(PtrUInt((infoAddr + 8)));
+    p^ := FbGetBpp();
+    p := PUInt32(PtrUInt((infoAddr + 12)));
+    p^ := FbGetPitch();
+    p := PUInt32(PtrUInt((infoAddr + 16)));
+    p^ := fbFlags;
+    p := PUInt32(PtrUInt((infoAddr + 20)));
+    p^ := 0;
+  end;
+  SyscallFbCount := (SyscallFbCount + 1);
+  Exit(0);
+end;
+
+function SyscallHandleFbBlit(const xyPacked: UInt64; const whPacked: UInt64; const pixelsAddr: PtrUInt; const flags: UInt64): UInt64;
+var
+  x: Int32;
+  y: Int32;
+  w: Int32;
+  h: Int32;
+  byteLen: PtrUInt;
+begin
+  if (not FbIsActive()) then
+  begin
+    Exit($FFFFFFFFFFFFFFFF);
+  end;
+  x := Int32((xyPacked shr 32));
+  y := Int32((xyPacked and $FFFFFFFF));
+  w := Int32((whPacked shr 32));
+  h := Int32((whPacked and $FFFFFFFF));
+  if ((((w < 1) or (w > 256)) or (h < 1)) or (h > 256)) then
+  begin
+    Exit($FFFFFFFFFFFFFFFF);
+  end;
+  if ((((x < 0) or (y < 0)) or ((x + w) > FB_WIDTH)) or ((y + h) > FB_HEIGHT)) then
+  begin
+    Exit($FFFFFFFFFFFFFFFF);
+  end;
+  byteLen := (PtrUInt((w * h)) shl 2);
+  if (not VmmIsUserRange(pixelsAddr, byteLen)) then
+  begin
+    Exit($FFFFFFFFFFFFFFFF);
+  end;
+  FbBlitRect(x, y, w, h, pixelsAddr);
+  if (((flags and 1) <> UInt64(0)) and FbIsDoubleBuffered()) then
+  begin
+    FbPresent();
+  end;
+  SyscallFbCount := (SyscallFbCount + 1);
+  Exit(UInt64((w * h)));
+end;
+
+function SyscallCopyUserBytes(const srcAddr: PtrUInt; const dstAddr: PtrUInt; const len: PtrUInt): Boolean;
+var
+  i: PtrUInt;
+  sp: PUInt8;
+  dp: PUInt8;
+begin
+  sp := nil;
+  dp := nil;
+  if ((len = 0) or (not VmmIsUserRange(srcAddr, len))) then
+  begin
+    Exit(false);
+  end;
+  // unsafe block
+  begin
+    i := 0;
+    while (i < len) do
+    begin
+      sp := PUInt8(PtrUInt((srcAddr + i)));
+      dp := PUInt8(PtrUInt((dstAddr + i)));
+      dp^ := sp^;
+      i := (i + 1);
+    end;
+  end;
+  Exit(true);
+end;
+
+function SyscallHandleOpen(const pathAddr: PtrUInt; const pathLen: PtrUInt; const flags: UInt64): UInt64;
+var
+  pathBuf: array[0..63] of UInt8;
+  pathSpan: TDelSafeSpan_UInt8;
+  nodeIdx: Int32;
+  fd: Int32;
+  emptyByte: UInt8;
+begin
+  FillChar(pathBuf, SizeOf(pathBuf), 0);
+  pathSpan := Default(TDelSafeSpan_UInt8);
+  if ((pathLen = 0) or (pathLen > 47)) then
+  begin
+    Exit($FFFFFFFFFFFFFFFF);
+  end;
+  // unsafe block
+  begin
+    if (not SyscallCopyUserBytes(pathAddr, PtrUInt((@pathBuf[0])), pathLen)) then
+    begin
+      Exit($FFFFFFFFFFFFFFFF);
+    end;
+  end;
+  pathSpan := DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pathBuf)[0]), PtrUInt(Length(pathBuf))), Int64(0), Int64(Int32(pathLen)), PChar('syscall'#0), 442);
+  nodeIdx := VfsFindBySpan(pathSpan);
+  if ((nodeIdx < 0) and ((flags and 4) <> UInt64(0))) then
+  begin
+    emptyByte := 0;
+    // unsafe block
+    begin
+      nodeIdx := VfsCreateAndWrite(pathSpan, PUInt8(PtrUInt(PtrUInt((@emptyByte)))), 0);
+    end;
+  end;
+  if ((nodeIdx < 0) or VfsIsDir(nodeIdx)) then
+  begin
+    Exit($FFFFFFFFFFFFFFFF);
+  end;
+  fd := SchedFdAllocFile(nodeIdx, UInt8((flags and $FF)));
+  if (fd < 0) then
+  begin
+    Exit($FFFFFFFFFFFFFFFF);
+  end;
+  SyscallPosixCount := (SyscallPosixCount + 1);
+  Exit(UInt64(fd));
+end;
+
+function SyscallHandleStat(const pathAddr: PtrUInt; const pathLen: PtrUInt; const statAddr: PtrUInt): UInt64;
+var
+  pathBuf: array[0..63] of UInt8;
+  nodeIdx: Int32;
+  p32: PUInt32;
+  p64: PUInt64;
+  wrFlag: UInt32;
+begin
+  FillChar(pathBuf, SizeOf(pathBuf), 0);
+  p32 := nil;
+  p64 := nil;
+  if (((pathLen = 0) or (pathLen > 47)) or (not VmmIsUserRange(statAddr, 16))) then
+  begin
+    Exit($FFFFFFFFFFFFFFFF);
+  end;
+  // unsafe block
+  begin
+    if (not SyscallCopyUserBytes(pathAddr, PtrUInt((@pathBuf[0])), pathLen)) then
+    begin
+      Exit($FFFFFFFFFFFFFFFF);
+    end;
+  end;
+  nodeIdx := VfsFindBySpan(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pathBuf)[0]), PtrUInt(Length(pathBuf))), Int64(0), Int64(Int32(pathLen)), PChar('syscall'#0), 477));
+  if (nodeIdx < 0) then
+  begin
+    Exit($FFFFFFFFFFFFFFFF);
+  end;
+  if VfsIsWritable(nodeIdx) then
+  begin
+    wrFlag := 1;
+  end
+  else
+  begin
+    wrFlag := 0;
+  end;
+  // unsafe block
+  begin
+    p32 := PUInt32(PtrUInt((statAddr + 0)));
+    p32^ := UInt32(VfsGetNodeType(nodeIdx));
+    p32 := PUInt32(PtrUInt((statAddr + 4)));
+    p32^ := wrFlag;
+    p64 := PUInt64(PtrUInt((statAddr + 8)));
+    p64^ := UInt64(VfsGetNodeSize(nodeIdx));
+  end;
+  SyscallPosixCount := (SyscallPosixCount + 1);
+  Exit(0);
+end;
+
+function SyscallHandleSpawn(const elfAddr: PtrUInt; const elfLen: PtrUInt; const argsAddr: PtrUInt; const argsLen: PtrUInt): UInt64;
+var
+  elfBuf: array[0..63] of UInt8;
+  argsBuf: array[0..127] of UInt8;
+  tid: Int32;
+begin
+  FillChar(elfBuf, SizeOf(elfBuf), 0);
+  FillChar(argsBuf, SizeOf(argsBuf), 0);
+  if (((elfLen = 0) or (elfLen > 47)) or (argsLen > 128)) then
+  begin
+    Exit($FFFFFFFFFFFFFFFF);
+  end;
+  // unsafe block
+  begin
+    if (not SyscallCopyUserBytes(elfAddr, PtrUInt((@elfBuf[0])), elfLen)) then
+    begin
+      Exit($FFFFFFFFFFFFFFFF);
+    end;
+    if (argsLen > 0) then
+    begin
+      if (not SyscallCopyUserBytes(argsAddr, PtrUInt((@argsBuf[0])), argsLen)) then
+      begin
+        Exit($FFFFFFFFFFFFFFFF);
+      end;
+    end;
+  end;
+  tid := Elf64SpawnFromVfsWithArgs(elf64.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((elfBuf)[0]), PtrUInt(Length(elfBuf))), Int64(0), Int64(Int32(elfLen)), PChar('syscall'#0), 518)), elf64.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((argsBuf)[0]), PtrUInt(Length(argsBuf))), Int64(0), Int64(Int32(argsLen)), PChar('syscall'#0), 519)));
+  if (tid <= 0) then
+  begin
+    Exit($FFFFFFFFFFFFFFFF);
+  end;
+  SyscallPosixCount := (SyscallPosixCount + 1);
+  Exit(UInt64(tid));
+end;
+
+function SyscallHandleSysInfo(const bufAddr: PtrUInt): UInt64;
+var
+  p64: PUInt64;
+begin
+  p64 := nil;
+  if (not VmmIsUserRange(bufAddr, 64)) then
+  begin
+    Exit($FFFFFFFFFFFFFFFF);
+  end;
+  // unsafe block
+  begin
+    p64 := PUInt64(PtrUInt((bufAddr + 0)));
+    p64^ := PitGetTicks();
+    p64 := PUInt64(PtrUInt((bufAddr + 8)));
+    p64^ := UInt64(PmmGetFreeFrames());
+    p64 := PUInt64(PtrUInt((bufAddr + 16)));
+    p64^ := UInt64(PmmGetTotalFrames());
+    p64 := PUInt64(PtrUInt((bufAddr + 24)));
+    p64^ := UInt64(ApicGetOnlineCpuCount());
+    p64 := PUInt64(PtrUInt((bufAddr + 32)));
+    p64^ := UInt64(SchedGetActiveTaskCount());
+    p64 := PUInt64(PtrUInt((bufAddr + 40)));
+    p64^ := SchedGetCoopSwitches();
+    p64 := PUInt64(PtrUInt((bufAddr + 48)));
+    p64^ := SchedGetPreemptSwitches();
+    p64 := PUInt64(PtrUInt((bufAddr + 56)));
+    p64^ := SchedGetFpuSwitches();
+  end;
+  Exit(0);
 end;
 
 end.

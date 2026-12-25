@@ -16,6 +16,8 @@ static const char* const KEYMAP_LOWER = "..1234567890-=..qwertyuiop[]..asdfghjkl
 static const char* const KEYMAP_UPPER = "..!@#$%^&*()_+..QWERTYUIOP{}..ASDFGHJKL:\"~.|ZXCVBNM<>?.*. ";
 
 static bool ShiftPressed;
+static bool CtrlPressed;
+static bool ExtendedPrefix;
 static uint64_t KeyEventCount;
 static char KbdBuffer[128];
 static uint32_t KbdHead;
@@ -27,6 +29,8 @@ static TSpinLock* KbdLockPtr(void);
 void KeyboardInit(void) {
     int32_t i;
     ShiftPressed = false;
+    CtrlPressed = false;
+    ExtendedPrefix = false;
     KeyEventCount = 0;
     KbdHead = 0;
     KbdTail = 0;
@@ -39,7 +43,75 @@ void KeyboardInit(void) {
 void KeyboardOnIrq(void) {
     uint8_t scancode;
     char ch;
+    uint8_t lowCh;
+    if (((InPortB(0x0064) & 0x20) != 0)) {
+        return;
+    }
     scancode = InPortB(KBD_DATA_PORT);
+    if ((scancode == 0xE0)) {
+        ExtendedPrefix = true;
+        return;
+    }
+    if (ExtendedPrefix) {
+        ExtendedPrefix = false;
+        if ((scancode == 0x1D)) {
+            CtrlPressed = true;
+            return;
+        } else {
+            if ((scancode == 0x9D)) {
+                CtrlPressed = false;
+                return;
+            }
+        }
+        if (((scancode & 0x80) != 0)) {
+            return;
+        }
+        KeyEventCount = (KeyEventCount + 1);
+        if ((scancode == 0x48)) {
+            if (ShiftPressed) {
+                KeyboardPushChar(((char)(KEY_SHIFT_UP)));
+            } else {
+                KeyboardPushChar(((char)(KEY_UP)));
+            }
+        } else {
+            if ((scancode == 0x50)) {
+                if (ShiftPressed) {
+                    KeyboardPushChar(((char)(KEY_SHIFT_DN)));
+                } else {
+                    KeyboardPushChar(((char)(KEY_DOWN)));
+                }
+            } else {
+                if ((scancode == 0x49)) {
+                    KeyboardPushChar(((char)(KEY_PGUP)));
+                } else {
+                    if ((scancode == 0x51)) {
+                        KeyboardPushChar(((char)(KEY_PGDN)));
+                    } else {
+                        if ((scancode == 0x4B)) {
+                            KeyboardPushChar(((char)(KEY_LEFT)));
+                        } else {
+                            if ((scancode == 0x4D)) {
+                                KeyboardPushChar(((char)(KEY_RIGHT)));
+                            } else {
+                                if ((scancode == 0x47)) {
+                                    KeyboardPushChar(((char)(KEY_HOME)));
+                                } else {
+                                    if ((scancode == 0x4F)) {
+                                        KeyboardPushChar(((char)(KEY_END)));
+                                    } else {
+                                        if ((scancode == 0x53)) {
+                                            KeyboardPushChar(((char)(127)));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return;
+    }
     if (((scancode == 0x2A) || (scancode == 0x36))) {
         ShiftPressed = true;
         return;
@@ -47,32 +119,54 @@ void KeyboardOnIrq(void) {
         if (((scancode == 0xAA) || (scancode == 0xB6))) {
             ShiftPressed = false;
             return;
+        } else {
+            if ((scancode == 0x1D)) {
+                CtrlPressed = true;
+                return;
+            } else {
+                if ((scancode == 0x9D)) {
+                    CtrlPressed = false;
+                    return;
+                }
+            }
         }
     }
     if (((scancode & 0x80) != 0)) {
         return;
     }
     KeyEventCount = (KeyEventCount + 1);
-    if ((scancode == 0x1C)) {
-        KeyboardPushChar('\n');
+    if ((scancode == 0x01)) {
+        KeyboardPushChar(((char)(27)));
         return;
     } else {
-        if ((scancode == 0x0E)) {
-            KeyboardPushChar('\x08');
+        if ((scancode == 0x1C)) {
+            KeyboardPushChar('\n');
             return;
         } else {
-            if ((scancode == 0x0F)) {
-                KeyboardPushChar('\t');
+            if ((scancode == 0x0E)) {
+                KeyboardPushChar('\x08');
                 return;
             } else {
-                if ((scancode == 0x39)) {
-                    KeyboardPushChar(' ');
+                if ((scancode == 0x0F)) {
+                    KeyboardPushChar('\t');
                     return;
+                } else {
+                    if ((scancode == 0x39)) {
+                        KeyboardPushChar(' ');
+                        return;
+                    }
                 }
             }
         }
     }
     if ((((((scancode >= 0x02) && (scancode <= 0x0D)) || ((scancode >= 0x10) && (scancode <= 0x1B))) || ((scancode >= 0x1E) && (scancode <= 0x29))) || ((scancode >= 0x2B) && (scancode <= 0x35)))) {
+        if (CtrlPressed) {
+            lowCh = ((uint8_t)(KEYMAP_LOWER[scancode]));
+            if (((lowCh >= 97) && (lowCh <= 122))) {
+                KeyboardPushChar(((char)((lowCh - 96))));
+                return;
+            }
+        }
         if (ShiftPressed) {
             ch = KEYMAP_UPPER[scancode];
         } else {

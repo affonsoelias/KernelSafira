@@ -48,6 +48,10 @@ type
 
   TDelSafeCFn_P1_D28C2F06 = vfs.TDelSafeCFn_P1_D28C2F06;
 
+  TDelSafeCFn_P2_5867960C = vfs.TDelSafeCFn_P2_5867960C;
+
+  TDelSafeCFn_P3_94CB94FC = vfs.TDelSafeCFn_P3_94CB94FC;
+
   PDelSafeSpanElem_UInt8 = vfs.PDelSafeSpanElem_UInt8;
   TDelSafeSpan_UInt8 = vfs.TDelSafeSpan_UInt8;
 

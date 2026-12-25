@@ -7,7 +7,7 @@ unit idt;
 interface
 
 uses
-  ports, pic, pit, keyboard, serial, console, vmm, sched, syscall;
+  ports, pic, pit, keyboard, mouse, serial, console, vmm, apic, sched, syscall;
 
 type
   PIdtEntry = ^TIdtEntry;
@@ -58,8 +58,21 @@ type
 
   TDelSafeCFn_P1_2776E65A = sched.TDelSafeCFn_P1_2776E65A;
 
+  TDelSafeCFn_P4_400F366A = function(const _p0: Int32; const _p1: PtrUInt; const _p2: PUInt8; const _p3: PtrUInt): PtrUInt; cdecl;
+
+  TDelSafeCFn_P4_DED78E1C = function(const _p0: PUInt8; const _p1: Int32; const _p2: PUInt8; const _p3: PtrUInt): Int32; cdecl;
+
+  TDelSafeCFn_P1_D28C2F06 = function(const _p0: Int32): Boolean; cdecl;
+
+  TDelSafeCFn_P2_5867960C = function(const _p0: PUInt8; const _p1: Int32): Int32; cdecl;
+
+  TDelSafeCFn_P3_94CB94FC = function(const _p0: Int32; const _p1: PUInt8; const _p2: Int32): Boolean; cdecl;
+
   PDelSafeSpanElem_USize = sched.PDelSafeSpanElem_USize;
   TDelSafeSpan_USize = sched.TDelSafeSpan_USize;
+
+  PDelSafeSpanElem_UInt8 = sched.PDelSafeSpanElem_UInt8;
+  TDelSafeSpan_UInt8 = sched.TDelSafeSpan_UInt8;
 
 
 function IdtEntry(const A_offsetLow: UInt16; const A_selector: UInt16; const A_ist: UInt8; const A_typeAttr: UInt8; const A_offsetMid: UInt16; const A_offsetHigh: UInt32; const A_zero: UInt32): TIdtEntry;
@@ -82,6 +95,9 @@ procedure DelSafePanic(const msg: PChar; const file_name: PChar; const line: Int
 procedure IdtLoad(ptrAddr: PtrUInt); cdecl; external name 'idt_load';
 function IsrGetStub(vec: UInt32): PtrUInt; cdecl; external name 'isr_get_stub';
 function IsrGetSyscallStub(): PtrUInt; cdecl; external name 'isr_get_syscall_stub';
+function IsrGetApicTimerStub(): PtrUInt; cdecl; external name 'isr_get_apic_timer_stub';
+function IsrGetIpiStub(): PtrUInt; cdecl; external name 'isr_get_ipi_stub';
+function IsrGetSpuriousStub(): PtrUInt; cdecl; external name 'isr_get_spurious_stub';
 procedure IdtSetGate(const vec: UInt8; const handler: PtrUInt; const selector: UInt16; const flags: UInt8); forward;
 
 function IdtEntry(const A_offsetLow: UInt16; const A_selector: UInt16; const A_ist: UInt8; const A_typeAttr: UInt8; const A_offsetMid: UInt16; const A_offsetHigh: UInt32; const A_zero: UInt32): TIdtEntry;
@@ -151,6 +167,30 @@ begin
   Result.len := PtrUInt(subLen);
 end;
 
+function DelSafeMakeSpan_UInt8(const p: PDelSafeSpanElem_UInt8; const n: PtrUInt): TDelSafeSpan_UInt8;
+begin
+  Result.ptr := p;
+  Result.len := n;
+end;
+
+function DelSafeSpanAt_UInt8(const s: TDelSafeSpan_UInt8; const idx: PtrUInt; const f: PChar; const ln: Int32): PDelSafeSpanElem_UInt8;
+begin
+  if idx >= s.len then
+    DelSafePanic(PChar('Span index out of bounds'#0), f, ln);
+  Result := PDelSafeSpanElem_UInt8(PtrUInt(s.ptr) + idx * SizeOf(UInt8));
+end;
+
+function DelSafeSubSpan_UInt8(const s: TDelSafeSpan_UInt8; const startIdx: Int64; const subLen: Int64; const f: PChar; const ln: Int32): TDelSafeSpan_UInt8;
+begin
+  if (startIdx < 0) or (subLen < 0) or (PtrUInt(startIdx) > s.len) or (PtrUInt(subLen) > (s.len - PtrUInt(startIdx))) then
+    DelSafePanic(PChar('SubSpan out of bounds'#0), f, ln);
+  if subLen > 0 then
+    Result.ptr := PDelSafeSpanElem_UInt8(PtrUInt(s.ptr) + PtrUInt(startIdx) * SizeOf(UInt8))
+  else
+    Result.ptr := nil;
+  Result.len := PtrUInt(subLen);
+end;
+
 procedure IdtInit();
 var
   i: Int32;
@@ -165,10 +205,14 @@ begin
     stubAddr := IsrGetStub(UInt32(i));
     IdtSetGate(UInt8(i), stubAddr, $0008, $8E);
   end;
+  IdtSetGate(64, IsrGetApicTimerStub(), $0008, $8E);
+  IdtSetGate(65, IsrGetIpiStub(), $0008, $8E);
+  IdtSetGate(255, IsrGetSpuriousStub(), $0008, $8E);
   IdtSetGate(128, IsrGetSyscallStub(), $0008, $EE);
   IdtPtr.limit := 4095;
   IdtPtr.base := UInt64(PtrUInt((@IdtEntries[0])));
   IdtLoad(PtrUInt((@IdtPtr)));
+  ApicSetIdtPtr(PtrUInt((@IdtPtr)));
 end;
 
 function IsrDispatch(const frame: PTInterruptFrame): PtrUInt; cdecl; public name 'IsrDispatch';
@@ -178,6 +222,7 @@ var
   ripAddr: UInt64;
   faultAddr: PtrUInt;
   nextRsp: PtrUInt;
+  cpuIdx: UInt32;
 begin
   // unsafe block
   begin
@@ -253,7 +298,14 @@ begin
       if (vec = UInt64(32)) then
       begin
         PitOnTick();
-        PicSendEoi(0);
+        if ApicIsIoApicActive() then
+        begin
+          ApicSendEoi();
+        end
+        else
+        begin
+          PicSendEoi(0);
+        end;
         nextRsp := SchedOnTimerTick(nextRsp);
       end
       else
@@ -261,25 +313,73 @@ begin
         if (vec = UInt64(33)) then
         begin
           KeyboardOnIrq();
-          PicSendEoi(1);
-        end
-        else
-        begin
-          if (vec < UInt64(48)) then
+          if ApicIsIoApicActive() then
           begin
-            PicSendEoi(UInt8((vec - 32)));
+            ApicSendEoi();
           end
           else
           begin
-            if (vec = UInt64(48)) then
+            PicSendEoi(1);
+          end;
+        end
+        else
+        begin
+          if (vec = UInt64(44)) then
+          begin
+            MouseOnIrq();
+            if ApicIsIoApicActive() then
             begin
-              nextRsp := SchedOnYield(nextRsp);
+              ApicSendEoi();
             end
             else
             begin
-              if (vec = UInt64(128)) then
+              PicSendEoi(12);
+            end;
+          end
+          else
+          begin
+            if (vec < UInt64(48)) then
+            begin
+              PicSendEoi(UInt8((vec - 32)));
+            end
+            else
+            begin
+              if (vec = UInt64(48)) then
               begin
-                nextRsp := SyscallDispatch(nextRsp);
+                nextRsp := SchedOnYield(nextRsp);
+              end
+              else
+              begin
+                if (vec = UInt64(64)) then
+                begin
+                  cpuIdx := ApicGetCurrentCpuIdx();
+                  ApicOnTimerTick(cpuIdx);
+                  ApicSendEoi();
+                  nextRsp := SchedOnApicTimerTick(cpuIdx, nextRsp);
+                end
+                else
+                begin
+                  if (vec = UInt64(65)) then
+                  begin
+                    cpuIdx := ApicGetCurrentCpuIdx();
+                    ApicOnIpi(cpuIdx);
+                    ApicSendEoi();
+                    nextRsp := SchedOnIpi(cpuIdx, nextRsp);
+                  end
+                  else
+                  begin
+                    if (vec = UInt64(128)) then
+                    begin
+                      nextRsp := SyscallDispatch(nextRsp);
+                    end
+                    else
+                    begin
+                      if (vec = UInt64(255)) then
+                      begin
+                      end;
+                    end;
+                  end;
+                end;
               end;
             end;
           end;

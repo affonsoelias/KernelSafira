@@ -6,6 +6,103 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [3.0.0] — Phase 27 (Control Panel, Live Themes, Dynamic `800x600x32` BGA & v3.0 Desktop Release)
+
+### Added
+- **Dynamic `640x480x32` / `800x600x32` BGA Mode (`src/drivers/fb.dels`, `src/drivers/mouse.dels`):** pre-mapped/pre-allocated `469` contiguous 4 KB pages (`FB_MAX_PAGES`), added `FbSetMode(w, h)` and `MouseSetBounds(w, h)` so live resolution switching requires zero PMM churn and restores `640x480x32` cleanly on GUI exit.
+- **Tabbed Control Panel & Live Themes (`src/gui/settings.dels`, `src/gui/wm.dels`, `scripts/build.ps1`):** 5-tab Control Panel (`Appear`, `System`, `Storage`, `Network`, `Power`) with live `Sapphire`, `Emerald`, and `Obsidian` themes, desktop grid toggle, `640x480x32`/`800x600x32` switcher, clickable `Run SMP Stress`, `Ping Gateway`, `Reboot System`, `Shutdown (ACPI)`, and `Exit to Shell`. Increased `WM_MAX_WINDOWS` to `8` and added the `Prefs` desktop icon and Start Menu entry (preserving Phases 23–26 coordinates).
+- **Self-tests, Manifest & Docs (`src/kernel.dels`, `delsafe.json`, `README.md`, `ROADMAP.md`, `doc/*`):** `RunPhase27SelfTests` verifying desktop icon launch, live themes, grid toggle, `640x480` → `800x600` → `640x480` switch, all 5 tabs, and Power `Shutdown (ACPI)` pending action; bumped `delsafe.json` to `3.0.0` and synchronized documentation.
+
+## [2.5.0] — Phase 26 (DelSafe Graphical IDE)
+
+### Added
+- **Self-Hosted DelSafe Graphical IDE (`src/gui/ide.dels`, `src/gui/wm.dels`, `scripts/build.ps1`):** `64×64` line editor with gutter line numbers, mouse-clickable cursor positioning, Mini-DelSafe syntax highlighting (keywords, builtins, comments, strings, numbers), toolbar (`New`, `Open`, `Save`, `Compile`, `Run`, `Build&Run`), `Ctrl+S` save, and an integrated bottom output pane for `delscc.elf` diagnostics and Ring 3 stdout.
+- **IDE Integration (`src/gui/files.dels`, `src/gui/wm.dels`):** non-`.elf` files clicked with `Open` in File Manager now open directly in the DelSafe IDE (`FILES_ACT_OPEN_IDE`). Increased `WM_MAX_WINDOWS` to `7`, added `IDE` desktop icon and Start Menu entry (preserving Phase 23/25 coordinates).
+- **Self-tests & Banners (`src/kernel.dels`, `src/drivers/fb.dels`, `src/shell/shell.dels`):** `RunPhase26SelfTests` testing desktop icon launch, `Open` (`demo.dels`), mouse cursor placement, `New` template, `Save` (`ide_app.dels`), `Build&Run` (`delscc.elf` -> `ide_app.elf` -> `[IDE] OK x=42`, `exit=42`) with zero PMM/Heap leaks and clean disk teardown; updated banners to `v2.5`.
+
+## [2.4.0] — Phase 25 (GUI File Manager & Recycle Bin `/trash`)
+
+### Added
+- **VFS Recycle Bin (`src/fs/vfs.dels`):** `VfsMoveToTrash`, `VfsRestoreFromTrash`, `VfsEmptyTrash`, and `VfsGetTrashCount` backed by persistent `SafiraFS v2` (`'/'` encoded as `'~'` under `trash/` so nested paths survive soft-delete and restore; read-only `TarFS` files and non-empty directories are protected).
+- **GUI File Manager & Trash (`src/gui/files.dels`, `src/gui/wm.dels`, `scripts/build.ps1`):** browse subdirectories, create folders (`+Dir`) and files (`+File`) with inline creation input, open text files or execute `.elf` binaries in the GUI Terminal (`Open`), move writable items to `/trash` (`Del`), and restore or permanently empty deleted items in the `Trash` window. Added `Files`/`Trash` desktop shortcut icons and Start Menu entries while keeping Phase 23 menu/icon coordinates intact.
+- **Self-tests & Banners (`src/kernel.dels`, `src/drivers/fb.dels`, `src/shell/shell.dels`):** `RunPhase25SelfTests` covering TarFS read-only rejection, launching File Manager via desktop icon, `+Dir`/`+File` creation, navigating into `p25dir`, soft-delete to `/trash`, opening Trash, `Restore`, and `Empty Trash` with clean disk teardown; updated banners to `v2.4`.
+
+## [2.3.0] — Phase 24 (Real Interactive GUI Terminal Window)
+
+### Added
+- **Syscall Stdout Capture (`src/sched/syscall.dels`):** `SyscallSetCaptureTarget` / `SyscallClearCaptureTarget` redirecting Ring 3 `SYS_WRITE` / `SYS_WRITE_FD` (fd 1/2) output into a kernel buffer when running inside the GUI Terminal so ELF64 programs (`fib.elf`, `top.elf`, etc.) display cleanly inside the window without corrupting the desktop or serial stream.
+- **Interactive GUI Terminal (`src/gui/wm.dels`, `src/shell/shell.dels`):** C-ABI shell executor hook (`WmShellHooks`, `WmSetShellExecutor`, `ShellExecCaptured`, `ShellRegisterGuiHooks`) executing all 33 shell commands, pipelines (`|`), and redirection (`>`). Includes a 64-line × 76-col ring buffer, prompt/input bar, clickable vertical scrollbar (`^`/`v` + proportional thumb), `PageUp`/`PageDown`/`Shift+Up`/`Shift+Down` scroll, and 16-entry `Up`/`Down` history.
+- **Self-tests & Banners (`src/kernel.dels`, `src/drivers/fb.dels`):** `RunPhase24SelfTests` verifying `pwd`, `cat version.txt | wc`, `exec fib.elf` stdout capture with zero PMM/Heap leaks, history recall, clickable scrollbar buttons, `PageUp`/`PageDown`, and `clear`; updated banners to `v2.3`.
+
+## [2.2.0] — Phase 23 (Window Manager v2 — Min/Max/Close, Start Menu, Power Controls & Desktop Icons)
+
+### Added
+- **Window Manager v2 (`src/gui/wm.dels`):** expanded `WM_MAX_WINDOWS` to `6`, added `minimized`/`maximized`/`savedX,Y,W,H`/`appKind` fields, interactive `_` (Minimize), `[]` (Maximize/Restore), and `X` (Close) titlebar buttons, and compact taskbar tabs with restore-on-click (`_` marker).
+- **Start Menu & Power Controls (`src/gui/wm.dels`):** clickable bottom-left `Safira` Start button opening a popup launcher (`Safira Terminal`, `System Monitor`, `About Safira`, `Exit to Shell`, `Reboot System`, `Shutdown (ACPI)`) backed by testable `WmPendingAction` state wired to `0x64`/`0xFE` reboot and `AcpiShutdown()` in `WmRunInteractive`.
+- **Desktop Shortcut Icons (`src/gui/wm.dels`):** clickable `Term`, `Monitor`, and `About` icon badges in the left desktop column launching or restoring built-in apps via `WmOpenApp`.
+- **Self-tests & Banners (`src/kernel.dels`, `src/drivers/fb.dels`, `src/shell/shell.dels`):** `RunPhase23SelfTests` verifying maximize/restore geometry, minimize/taskbar restore, close, Start Menu Shutdown/Reboot pending actions, and desktop icon launch; updated banners to `v2.2` and `gui` help line.
+
+## [2.1.0] — Phase 22 (Console Scrollback Buffer & Shell Command History)
+
+### Added
+- **Scroll & History Keys (`src/drivers/keyboard.dels`):** exported `KEY_UP`..`KEY_SHIFT_DN` constants and added `PageUp` (`0xE0 0x49`), `PageDown` (`0xE0 0x51`), `Shift+Up`, and `Shift+Down`.
+- **200-Line Text-Cell Scrollback (`src/drivers/fb.dels`, `src/drivers/console.dels`):** flat `200 × 80` ring buffer (`FbSbChar`/`Fg`/`Bg`), yellow `[SCROLL -NL]` header badge, flicker-free double-buffered `FbRenderViewport`, auto-snap on new output, and `ConsoleScrollView`/`GetScrollOffset`/`GetHistoryLines`.
+- **16-Entry Shell History (`src/shell/shell.dels`):** `ShellHistoryClear`/`Push`/`Get`/`GetCount` (deduplicating consecutive commands), `Up`/`Down` navigation with line erase/echo, and `PageUp`/`PageDown`/`Shift+Up`/`Shift+Down` scroll handling in `ShellTaskMain`.
+- **Self-tests (`src/kernel.dels`):** `RunPhase22SelfTests` verifying 35+ line scrollback, scroll up/down clamping, auto-snap to bottom, and history deduplication/recall.
+
+## [2.0.0] — Phase 21 (VirtIO-Blk DMA, AHCI Probe, FPU/SSE Context & Userland Toolkit)
+
+### Added
+- **FPU/SSE Context Switching (`src/arch/isr.s`, `src/arch/apic.dels`, `src/sched/sched.dels`):** `fpu_init` (CR0/CR4 + `fninit` on BSP & APs), `fpu_save` (`fxsave`), `fpu_restore` (`fxrstor`), dynamically 16-byte aligned per-task 512 B buffers (`TaskFpuStorage`), and `SchedGetFpuSwitches`/`SchedIsFpuReady`.
+- **VirtIO-Blk DMA & AHCI Probe (`src/drivers/pci.dels`, `src/drivers/virtio.dels`):** enabled PCI I/O+Mem+BusMaster (`$07`), implemented legacy split-virtqueue `VirtIO-Blk` DMA sector R/W (`VirtioBlkReadSector`/`WriteSector`), plus `VirtIO-Net` and `AHCI/SATA` HBA (`VS`/`PI`) probing.
+- **Syscall `SYS_SYSINFO (23)` & Userland (`src/sched/syscall.dels`, `user/crt0.s`, `user/libuser.dels`, `user/fpu_demo.dels`, `user/top.dels`):** added `SYS_SYSINFO`, SSE/Float64 helpers, concurrent `fpu_demo.elf` (`3.25 + 1.50 = 4.75` + `xmm0` isolation), and `top.elf` system monitor.
+- **Shell, Scripts & Self-Tests:** `virtio` command (33 commands total), `virtio.img`/`virtio_test.img` in `scripts/build.ps1` & `scripts/run.ps1`, `v2.0` banner, `delsafe.json` bumped to `2.0.0`, and `RunPhase21SelfTests` in `src/kernel.dels`.
+
+## [1.10.0] — Phase 20 (SafiraFS v2, POSIX FDs, Process Lifecycle & Shell Pipelines)
+
+### Added
+- **Hierarchical VFS & SafiraFS v2 (`src/fs/vfs.dels`, `src/fs/diskfs.dels`):** `VFS_MAX_NODES = 64`, `VFS_TYPE_DIR = 2`, non-empty directory removal protection, `VfsCreateDir`, `VfsRename`, `32` entries across LBAs `1..4`, `248 x 4 KB` block allocator (files up to `32 KB`), offset-aware multi-block writes, and an 8-slot `512 B` sector block cache (keeping magic `SAFF` and Boot #1/#2 host check compatibility).
+- **Per-Process FDs, `sbrk` & Single-Task Reap (`src/sched/sched.dels`):** `USER_MAX_MAPPED_PAGES = 32`, `USER_HEAP_BASE = 0x40020000`, `fdType/fdTarget/fdOffset/fdFlags[16]` (`0/1/2` console streams), `SchedSbrkCurrent`, and `SchedReapTask`.
+- **POSIX Syscalls & Ring 3 Demo (`src/sched/syscall.dels`, `user/crt0.s`, `user/libuser.dels`, `user/posix_demo.dels`):** `SYS_OPEN (18)`, `SYS_STAT (19)`, `SYS_WAITPID (20)`, `SYS_SPAWN (21)`, `SYS_SBRK (22)`, file/console-aware `SYS_READ_FD`/`SYS_WRITE_FD`/`SYS_CLOSE_FD`, and `posix_demo.elf` spawning `fib.elf`.
+- **Shell Hierarchy, Pipelines & Redirection (`src/shell/shell.dels`):** `pwd`, `mkdir`, `cd`, `mv`, `wc` (32 commands total), path normalization (`ShellResolvePath`), `|`, and `>` (including chained `cmd1 | cmd2 > file`).
+- **Self-tests (`src/kernel.dels`):** `RunPhase20SelfTests` covering `SafiraFS v2` subdirs, 6 KB multi-block R/W + cache hit, rename, `cat | wc > file`, and `posix_demo.elf` with zero PMM/Heap leaks.
+
+## [1.9.0] — Phase 19 (PS/2 Mouse, Double-Buffered Graphics & Window Compositor)
+
+### Added
+- **Fast 64-bit blit (`src/arch/isr.s`):** exported `fb_memcpy64` (`rep movsq`) for tear-free double-buffer presentation.
+- **PS/2 Mouse Driver (`src/drivers/mouse.dels`, `src/drivers/keyboard.dels`, `src/arch/apic.dels`, `src/arch/idt.dels`):** AUX device initialization, `IRQ 12` (IOAPIC GSI 12 -> vector `44`), 3-byte packet decoder with overflow check and sign extension, cursor clamping (`640x480`), `SpinLock`-protected state, and `0x20` AUX status guard in `KeyboardOnIrq`.
+- **Double-Buffered Framebuffer & Primitives (`src/drivers/fb.dels`):** `PmmAllocContiguous(300)` RAM back buffer (`FbBackAddr`), `FbSetDoubleBuffer`, `FbPresent`, `FbReadFrontPixel`, `FbDrawRectBorder`, `FbDrawText`, `FbDrawCursorSprite` (`10x14` arrow), and `FbBlitRect`.
+- **Safira Window Compositor (`src/gui/wm.dels`):** draggable windows (`MAX = 4`), Z-order focus (`Tab` or click), taskbar with window tabs and live `UP`/`CPU`/`RAM` telemetry, and interactive `gui` mode (`Esc` or `Ctrl+Q` to exit).
+- **Graphical Syscalls & Ring 3 Demo (`src/sched/syscall.dels`, `user/crt0.s`, `user/libuser.dels`, `user/gfx_demo.dels`):** `SYS_FB_INFO (16)`, `SYS_FB_BLIT (17)` (validated with `VmmIsUserRange`), and `gfx_demo.elf` rendering a `32x32` tile from Ring 3.
+- **Shell & self-tests:** `gui` and `mouse` commands (27 total), `back_buf=`/`double_buf=` in `fbinfo`, and `RunPhase19SelfTests` in `src/kernel.dels`.
+
+## [1.8.0] — Phase 18 (True Multi-Core SMP Scheduling, IOAPIC, GS Base & ACPI S5)
+
+### Added
+- **MSR & Per-CPU `GS` helpers (`src/arch/isr.s`, `src/arch/apic.dels`):** `cpu_wrmsr`, `cpu_rdmsr`, `cpu_read_gs_u32`, `cpu_read_gs_u64`, ISR stubs `64` (LAPIC timer), `65` (IPI), `255` (spurious), and `PerCpuBlock` mapped via `IA32_GS_BASE` on BSP and APs (written after `GdtLoadForCpu`).
+- **Per-CPU TSS & GDT (`src/arch/gdt.dels`):** expanded to `13` descriptors (`0x28`/`0x38`/`0x48`/`0x58` for up to 4 CPUs), `GdtLoadForCpu`, and `GdtSetKernelStackForCpu`.
+- **IOAPIC Routing, LAPIC Timers & IPIs (`src/arch/pic.dels`, `src/arch/acpi.dels`, `src/arch/apic.dels`, `src/arch/idt.dels`):** `PicMaskAll`, MADT Type 2 ISO parsing (`AcpiGetIrqGsi`), `ApicEnableIoApic` (IRQ 0/1 -> vectors 32/33), calibrated per-CPU periodic LAPIC timers (vector 64), and cross-core TLB shootdown / wakeup IPIs (`ApicSendIpi`, `ApicSendTlbShootdown`).
+- **ACPI S5 Power-Off (`src/arch/acpi.dels`):** FADT (`"FACP"`) `PM1a_CNT_BLK` parsing and `@noreturn procedure AcpiShutdown` (`0x0604`, FADT port, `0xB004`, `0x4004`, `HaltForever()`).
+- **SMP Scheduler (`src/sched/sched.dels`):** `CpuCurrentTask[4]`, `CpuIdleRsp[4]`, `TASK_EXITING = 6` safe cross-core exit handshake (`ApIdleSeq`), `TaskSpawnSmp`, `SchedSelectForAp`, `SchedOnApicTimerTick`, `SchedOnIpi`, and `SchedGetTaskLastCpu`.
+- **Shell & self-tests:** `shutdown` / `poweroff`, `stress` (25 commands total), `| cpu=` in `tasks`, `routed=` and per-CPU counters in `cpuinfo`, and `RunPhase18SelfTests` in `src/kernel.dels`.
+
+## [1.7.0] — Phase 17 (Real Internet Access: Routing, UDP, DNS & TCP/HTTP)
+
+### Added
+- **Gateway routing & UDP (`src/net/net.dels`):** `NetIsSameSubnet` (`10.0.2.0/24`), `NetResolveNextHopMac` (forwards off-subnet IPs via `10.0.2.2`), `NetHtonl`/`NetNtohl`, `NetPseudoChecksum16` (RFC 768/793), `NetSendIpv4`/`NetPollIpv4`, `UdpHeader`, and `NetSendUdp`/`NetPollUdp`.
+- **DNS Client (`src/net/dns.dels`):** `DnsHeader`, label encoder (`DnsEncodeName`), compression-aware parser (`DnsParseResponse`, handles CNAMEs and `0xC0` pointers), and `DnsResolve` querying `10.0.2.3:53`.
+- **Minimal TCP & HTTP/1.0 (`src/net/tcp.dels`):** `TcpHeader`, 3-way handshake (`SYN`/`SYN-ACK`/`ACK`), in-order payload receipt with ACKs, `FIN|ACK` close, and `TcpHttpGet`.
+- **Shell & self-tests:** `nslookup <host>`, `httpget <host> [path]`, `DNS=10.0.2.3` in `netinfo`, and offline-deterministic `RunPhase17SelfTests` (subnet routing, DNS CNAME/compression parsing, TCP pseudo-header checksum verification).
+
+## [1.6.0] — Phase 16 (Self-Contained Development: `edit.elf` & `delscc.elf`)
+
+### Added
+- **Stage A (`edit.elf`):** Ring 3 argument passing (`TASK_ARGS_MAX = 128`, `SYS_GET_ARGS (12)`), VFS file syscalls (`SYS_FILE_READ (13)`, `SYS_FILE_WRITE (14)`), console control syscall (`SYS_CONSOLE_CTRL (15)`), extended PS/2 keys (`Ctrl+A..Z`, `Esc`, `Del`, `Home`, `End`, arrows), `exec <elf> [args]` / `execbg <elf> [args]`, `edit <file>`, and the full-screen Ring 3 visual editor (`user/edit.dels` -> `edit.elf`).
+- **Stage B (`delscc.elf`):** Single-pass native **Mini-DelSafe -> x86_64 ELF64** compiler (`user/delscc.dels` -> `delscc.elf`) emitting x86_64 machine code + minimal 120-byte ELF64 header (`0x40000000`) directly to `SafiraFS` with zero external assembler or linker, shell shortcut `compile <src.dels> [out.elf]`, and `initrd/demo.dels`.
+- Bumped `USER_MAX_MAPPED_PAGES` from `16` to `24` (`src/sched/sched.dels`) and `ELF_MAX_FILE_SIZE` from `64 KB` to `96 KB` (`src/fs/elf64.dels`).
+- Added deterministic boot self-tests (`RunPhase16ASelfTests` and `RunPhase16BSelfTests`: compiles `jit.dels` -> `504 B` `jit.elf` and executes it in Ring 3 verifying `[JIT] sum=55 OK!` and exit code `55` with zero PMM/Heap leaks).
+
 ### Documentation
 - Added [`doc/00_BEGINNER_GUIDE_AND_CODE_TOUR.md`](doc/00_BEGINNER_GUIDE_AND_CODE_TOUR.md): beginner-friendly boot story, plain-English glossary, 5-stage reading order, complete file-by-file tour (every source, userland, asset, script, and test file), and 3 end-to-end ASCII execution walkthroughs.
 - Updated `README.md`, `ROADMAP.md`, `doc/01_OS_THEORY.md`, `doc/03_EXPERIMENTS_AND_STUDY_GUIDE.md`, `doc/04_COMPLETE_ARCHITECTURE_V1.md`, and `doc/05_SYSCALLS_AND_SHELL_REFERENCE.md` to v1.5 (all 15 phases, 19 shell commands, 11 syscalls).

@@ -1,0 +1,120 @@
+module posix_demo;
+
+interface
+
+import libuser;
+
+export extern c function user_main return Int32;
+
+implementation
+
+procedure CopyLit(dst: Span<UInt8>; s: CStr) is
+var
+    i: Int32;
+begin
+    i := 0;
+    while (s[i] <> '\0') and (i < (dst.len as Int32)) do
+        dst[i] := s[i] as UInt8;
+        i := i + 1;
+    end while;
+end CopyLit;
+
+export extern c function user_main return Int32 is
+var
+    brk0: USize;
+    brk1: USize;
+    p64: ^UInt64;
+    pathBuf: array[16] of UInt8 := Default(array[16] of UInt8);
+    txBuf: array[16] of UInt8 := Default(array[16] of UInt8);
+    rxBuf: array[16] of UInt8 := Default(array[16] of UInt8);
+    elfBuf: array[16] of UInt8 := Default(array[16] of UInt8);
+    st: UserStat := Default(UserStat);
+    fd: Int32;
+    nBytes: UInt64;
+    i: Int32;
+    childTid: Int32;
+    childExit: Int32;
+begin
+    // 1. Dynamic heap expansion via SYS_SBRK
+    brk0 := SysSbrk(0);
+    brk1 := SysSbrk(4096);
+    if (brk0 = 0) or (brk1 <> brk0) then
+        SysWriteLn("[POSIX] SYS_SBRK failed.");
+        return 1;
+    end if;
+    unsafe
+        p64 := PtrFromAddr<UInt64>(brk0);
+        p64^ := $504F534958534252;
+        if p64^ <> $504F534958534252 then
+            SysWriteLn("[POSIX] Heap R/W mismatch.");
+            return 2;
+        end if;
+    end unsafe;
+
+    // 2. POSIX-style open / write / close / stat / read on p20/posix.txt
+    CopyLit(SpanFromArray(pathBuf), "p20/posix.txt");
+    CopyLit(SpanFromArray(txBuf), "POSIX_FD_OK");
+
+    fd := SysOpen(AddrOf(@pathBuf[0]), 13, O_RDWR or O_CREAT);
+    if fd < 3 then
+        SysWriteLn("[POSIX] SYS_OPEN create failed.");
+        return 3;
+    end if;
+    nBytes := SysWriteFd(fd, AddrOf(@txBuf[0]), 11);
+    if nBytes <> 11 then
+        SysWriteLn("[POSIX] SYS_WRITE_FD failed.");
+        return 4;
+    end if;
+    SysCloseFd(fd);
+
+    if SysStat(AddrOf(@pathBuf[0]), 13, AddrOf(@st)) <> 0 then
+        SysWriteLn("[POSIX] SYS_STAT failed.");
+        return 5;
+    end if;
+    if (st.nodeType <> 1) or (st.writable <> 1) or (st.size <> 11) then
+        SysWriteLn("[POSIX] SYS_STAT metadata mismatch.");
+        return 6;
+    end if;
+
+    fd := SysOpen(AddrOf(@pathBuf[0]), 13, O_RDONLY);
+    if fd < 3 then
+        SysWriteLn("[POSIX] SYS_OPEN read failed.");
+        return 7;
+    end if;
+    nBytes := SysReadFd(fd, AddrOf(@rxBuf[0]), 11);
+    SysCloseFd(fd);
+    if nBytes <> 11 then
+        SysWriteLn("[POSIX] SYS_READ_FD failed.");
+        return 8;
+    end if;
+    i := 0;
+    while i < 11 do
+        if rxBuf[i] <> txBuf[i] then
+            SysWriteLn("[POSIX] File content mismatch.");
+            return 9;
+        end if;
+        i := i + 1;
+    end while;
+
+    // 3. Process lifecycle: spawn fib.elf and wait for exit code 55
+    CopyLit(SpanFromArray(elfBuf), "fib.elf");
+    childTid := SysSpawn(AddrOf(@elfBuf[0]), 7, 0, 0);
+    if childTid <= 0 then
+        SysWriteLn("[POSIX] SYS_SPAWN fib.elf failed.");
+        return 10;
+    end if;
+    childExit := 0;
+    if SysWaitPid(childTid, AddrOf(@childExit)) <> childTid then
+        SysWriteLn("[POSIX] SYS_WAITPID failed.");
+        return 11;
+    end if;
+    if childExit <> 55 then
+        SysWriteLn("[POSIX] Unexpected fib.elf exit code.");
+        return 12;
+    end if;
+
+    SysWriteLn("[POSIX] sbrk + open/read/write/stat + spawn/waitpid(fib=55) OK.");
+    return 0;
+end user_main;
+
+end posix_demo.

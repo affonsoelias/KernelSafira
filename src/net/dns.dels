@@ -1,0 +1,286 @@
+module dns;
+
+interface
+
+import ports;
+import pit;
+import net;
+
+type
+    DnsHeader = packed record
+        id: UInt16;
+        flags: UInt16;
+        qdCount: UInt16;
+        anCount: UInt16;
+        nsCount: UInt16;
+        arCount: UInt16;
+    end record;
+
+function DnsVerifyLayout return Bool;
+function DnsEncodeName(host: Span<UInt8>; dstAddr: USize; maxLen: Int32) return Int32;
+function DnsParseResponse(pktAddr: USize; pktLen: Int32; expectedId: UInt16; outIp: Span<UInt8>) return Bool;
+function DnsResolve(host: Span<UInt8>; outIp: Span<UInt8>) return Bool;
+
+implementation
+
+var
+    DnsTxBuf: array[512] of UInt8;
+    DnsRxBuf: array[512] of UInt8;
+    DnsNextId: UInt16;
+
+function DnsVerifyLayout return Bool is
+begin
+    return (SizeOf(DnsHeader) = 12) and (OffsetOf(DnsHeader, anCount) = 6);
+end DnsVerifyLayout;
+
+function DnsReadU8(addr: USize) return UInt8 is
+var
+    p: ^UInt8;
+    res: UInt8;
+begin
+    unsafe
+        p := PtrFromAddr<UInt8>(addr);
+        res := p^;
+    end unsafe;
+    return res;
+end DnsReadU8;
+
+function DnsReadU16Be(addr: USize) return UInt16 is
+begin
+    return (((DnsReadU8(addr) as UInt16) shl 8) or (DnsReadU8(addr + 1) as UInt16)) as UInt16;
+end DnsReadU16Be;
+
+procedure DnsWriteU8(addr: USize; val: UInt8) is
+var
+    p: ^UInt8;
+begin
+    unsafe
+        p := PtrFromAddr<UInt8>(addr);
+        p^ := val;
+    end unsafe;
+end DnsWriteU8;
+
+function DnsEncodeName(host: Span<UInt8>; dstAddr: USize; maxLen: Int32) return Int32 is
+var
+    hostLen: Int32;
+    i: Int32;
+    labelStart: Int32;
+    labelLen: Int32;
+    outPos: Int32;
+    b: UInt8;
+begin
+    hostLen := host.len as Int32;
+    if (hostLen <= 0) or (hostLen > 253) or (maxLen < 2) then
+        return -1;
+    end if;
+
+    outPos := 0;
+    labelStart := 0;
+    i := 0;
+    while i <= hostLen do
+        if i = hostLen then
+            b := 46; // '.' sentinel for final label
+        else
+            b := host[i];
+        end if;
+
+        if b = 46 then
+            labelLen := i - labelStart;
+            if (labelLen <= 0) or (labelLen > 63) then
+                return -1;
+            end if;
+            if (outPos + 1 + labelLen + 1) > maxLen then
+                return -1;
+            end if;
+            DnsWriteU8(dstAddr + (outPos as USize), labelLen as UInt8);
+            outPos := outPos + 1;
+            while labelStart < i do
+                DnsWriteU8(dstAddr + (outPos as USize), host[labelStart]);
+                outPos := outPos + 1;
+                labelStart := labelStart + 1;
+            end while;
+            labelStart := i + 1;
+        end if;
+        i := i + 1;
+    end while;
+
+    DnsWriteU8(dstAddr + (outPos as USize), 0);
+    outPos := outPos + 1;
+    return outPos;
+end DnsEncodeName;
+
+function DnsSkipName(pktAddr: USize; pktLen: Int32; startOff: Int32) return Int32 is
+var
+    off: Int32;
+    b: UInt8;
+    steps: Int32;
+begin
+    off := startOff;
+    steps := 0;
+    while (off < pktLen) and (steps < 64) do
+        b := DnsReadU8(pktAddr + (off as USize));
+        if b = 0 then
+            return off + 1;
+        end if;
+        if (b and $C0) = $C0 then
+            if (off + 2) > pktLen then
+                return -1;
+            end if;
+            return off + 2;
+        end if;
+        off := off + 1 + (b as Int32);
+        steps := steps + 1;
+    end while;
+    return -1;
+end DnsSkipName;
+
+function DnsParseResponse(pktAddr: USize; pktLen: Int32; expectedId: UInt16; outIp: Span<UInt8>) return Bool is
+var
+    id: UInt16;
+    flags: UInt16;
+    qdCount: Int32;
+    anCount: Int32;
+    off: Int32;
+    i: Int32;
+    rType: UInt16;
+    rClass: UInt16;
+    rdLen: Int32;
+begin
+    if (pktLen < 12) or ((outIp.len as Int32) < 4) then
+        return false;
+    end if;
+
+    id := DnsReadU16Be(pktAddr + 0);
+    flags := DnsReadU16Be(pktAddr + 2);
+    qdCount := DnsReadU16Be(pktAddr + 4) as Int32;
+    anCount := DnsReadU16Be(pktAddr + 6) as Int32;
+
+    if id <> expectedId then
+        return false;
+    end if;
+    // Require QR=1 (response) and RCODE=0 (no error)
+    if ((flags and $8000) = 0) or ((flags and $000F) <> 0) or (anCount <= 0) then
+        return false;
+    end if;
+
+    off := 12;
+    i := 0;
+    while i < qdCount do
+        off := DnsSkipName(pktAddr, pktLen, off);
+        if (off < 0) or ((off + 4) > pktLen) then
+            return false;
+        end if;
+        off := off + 4; // QTYPE + QCLASS
+        i := i + 1;
+    end while;
+
+    i := 0;
+    while i < anCount do
+        off := DnsSkipName(pktAddr, pktLen, off);
+        if (off < 0) or ((off + 10) > pktLen) then
+            return false;
+        end if;
+        rType := DnsReadU16Be(pktAddr + (off as USize));
+        rClass := DnsReadU16Be(pktAddr + ((off + 2) as USize));
+        rdLen := DnsReadU16Be(pktAddr + ((off + 8) as USize)) as Int32;
+        off := off + 10;
+        if (off + rdLen) > pktLen then
+            return false;
+        end if;
+        if (rType = 1) and (rClass = 1) and (rdLen = 4) then
+            outIp[0] := DnsReadU8(pktAddr + (off as USize));
+            outIp[1] := DnsReadU8(pktAddr + ((off + 1) as USize));
+            outIp[2] := DnsReadU8(pktAddr + ((off + 2) as USize));
+            outIp[3] := DnsReadU8(pktAddr + ((off + 3) as USize));
+            return true;
+        end if;
+        off := off + rdLen;
+        i := i + 1;
+    end while;
+
+    return false;
+end DnsParseResponse;
+
+function DnsResolve(host: Span<UInt8>; outIp: Span<UInt8>) return Bool is
+var
+    dnsIp: array[4] of UInt8 := Default(array[4] of UInt8);
+    srcIp: array[4] of UInt8 := Default(array[4] of UInt8);
+    hdr: ^DnsHeader;
+    qId: UInt16;
+    qNameLen: Int32;
+    qTotal: Int32;
+    srcPort: UInt16;
+    startTick: UInt64;
+    retried: Bool;
+    rxPort: UInt16;
+    rxLen: Int32;
+begin
+    if (not NetIsReady()) or ((outIp.len as Int32) < 4) then
+        return false;
+    end if;
+    // Allow literal IPv4 strings directly
+    if NetParseIpv4(host, outIp) then
+        return true;
+    end if;
+
+    NetGetDnsServer(SpanFromArray(dnsIp));
+    DnsNextId := DnsNextId + 1;
+    if DnsNextId = 0 then
+        DnsNextId := 1;
+    end if;
+    qId := $5300 + (DnsNextId and $00FF);
+    srcPort := 49152 + (DnsNextId and $0FFF);
+
+    unsafe
+        hdr := PtrFromAddr<DnsHeader>(AddrOf(@DnsTxBuf[0]));
+        hdr^.id := NetHtons(qId);
+        hdr^.flags := NetHtons($0100); // Standard query, recursion desired (RD=1)
+        hdr^.qdCount := NetHtons(1);
+        hdr^.anCount := 0;
+        hdr^.nsCount := 0;
+        hdr^.arCount := 0;
+
+        qNameLen := DnsEncodeName(host, AddrOf(@DnsTxBuf[12]), 400);
+        if qNameLen <= 0 then
+            return false;
+        end if;
+
+        // QTYPE = A (1), QCLASS = IN (1)
+        DnsTxBuf[12 + qNameLen + 0] := 0;
+        DnsTxBuf[12 + qNameLen + 1] := 1;
+        DnsTxBuf[12 + qNameLen + 2] := 0;
+        DnsTxBuf[12 + qNameLen + 3] := 1;
+        qTotal := 12 + qNameLen + 4;
+
+        if not NetSendUdp(dnsIp[0], dnsIp[1], dnsIp[2], dnsIp[3], srcPort, 53, AddrOf(@DnsTxBuf[0]), qTotal) then
+            return false;
+        end if;
+    end unsafe;
+
+    startTick := PitGetTicks();
+    retried := false;
+    while (PitGetTicks() - startTick) < 250 do
+        if (not retried) and ((PitGetTicks() - startTick) >= 100) then
+            retried := true;
+            unsafe
+                NetSendUdp(dnsIp[0], dnsIp[1], dnsIp[2], dnsIp[3], srcPort, 53, AddrOf(@DnsTxBuf[0]), qTotal);
+            end unsafe;
+        end if;
+
+        rxPort := 0;
+        rxLen := 0;
+        unsafe
+            if NetPollUdp(srcPort, SpanFromArray(srcIp), @rxPort, AddrOf(@DnsRxBuf[0]), 512, @rxLen) then
+                if DnsParseResponse(AddrOf(@DnsRxBuf[0]), rxLen, qId, outIp) then
+                    return true;
+                end if;
+            else
+                HaltCpu();
+            end if;
+        end unsafe;
+    end while;
+
+    return false;
+end DnsResolve;
+
+end dns.

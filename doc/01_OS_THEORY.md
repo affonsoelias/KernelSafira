@@ -249,4 +249,41 @@ To move beyond a single CPU core and plain text mode:
 - **SMP Multi-Core Boot (`INIT-SIPI-SIPI`):** the main core (*BSP*) copies a 16->32->64-bit trampoline ([`src/arch/ap_trampoline.s`](../src/arch/ap_trampoline.s)) to physical `0x8000` and sends `INIT` + `SIPI` messages via its Local APIC so secondary cores (*APs*) wake up, jump into `ApMain`, and synchronize safely with atomic `SpinLock`s ([`src/arch/apic.dels`](../src/arch/apic.dels)).
 - **Linear Graphical Framebuffer (`BGA`):** instead of fixed `80x25` text cells, the Bochs VBE graphics device exposes a flat `640x480` grid of 32-bit RGB pixels ([`src/drivers/fb.dels`](../src/drivers/fb.dels)). Drawing a letter simply copies foreground/background pixels from an `8x16` bitmap font ([`src/drivers/font8x16.s`](../src/drivers/font8x16.s)).
 
+---
+
+## 17. Self-Contained Tooling (Ring 3 Editors & Direct ELF64 Compilation)
+
+An OS becomes truly self-contained when you can write and compile new programs **inside** it without returning to the host PC:
+- **Visual Editor (`edit.elf`):** combines CLI argument passing (`SYS_GET_ARGS`), VFS file syscalls (`SYS_FILE_READ`/`SYS_FILE_WRITE`), full-screen cursor/color control (`SYS_CONSOLE_CTRL`), and extended PS/2 scan codes (`Ctrl+S`, `Ctrl+Q`, arrows).
+- **Direct Native Compiler (`delscc.elf`):** skips external assemblers and linkers by emitting a minimal **120-byte ELF64 header** (`1 x PT_LOAD` at `0x40000000`) immediately followed by raw x86_64 machine code directly onto `SafiraFS v2` ([`user/delscc.dels`](../user/delscc.dels)).
+
+---
+
+## 18. Gateway Routing, UDP, DNS & Minimal TCP
+
+Reaching the real Internet requires crossing beyond the local subnet (`10.0.2.0/24`):
+- **Default Gateway Routing:** if the destination IP is outside the local subnet, ARP resolves the **gateway's MAC** (`10.0.2.2`) while the IPv4 header keeps the **remote destination IP**.
+- **UDP & DNS (`10.0.2.3:53`):** DNS encodes domain labels (`\x07example\x03com\x00`) inside UDP datagrams and parses replies that may contain `CNAME` chains and `0xC0` compression pointers ([`src/net/dns.dels`](../src/net/dns.dels)).
+- **Minimal TCP:** uses a 3-way handshake (`SYN` / `SYN-ACK` / `ACK`), RFC 793 pseudo-header checksums, in-order `ACK`s, and `FIN|ACK` teardown to fetch HTTP/1.0 pages ([`src/net/tcp.dels`](../src/net/tcp.dels)).
+
+---
+
+## 19. True Multi-Core SMP Scheduling, IOAPIC, `IA32_GS_BASE` & ACPI S5
+
+- **IOAPIC & MADT ISO:** replaces legacy 8259 PIC routing by masking both PICs and programming IOAPIC redirection entries (`IRQ 0`, `1`, `12`) using MADT Type 2 Interrupt Source Overrides.
+- **Per-CPU State (`IA32_GS_BASE`):** each CPU core loads its own **TSS descriptor** (`0x28`/`0x38`/`0x48`/`0x58`) and points MSR `0xC0000101` at its private `PerCpuBlock` (*after* `lgdt`/`mov gs, ax`, which zeros `GS.base`).
+- **LAPIC Timers & IPIs:** each core runs a calibrated periodic Local APIC timer (vector `64`) and handles cross-core **IPIs** (vector `65`) for task wakeups and **TLB shootdowns** (`invlpg`).
+- **Safe Cross-Core Exit (`TASK_EXITING`):** a task exiting on an AP core must not have its kernel stack freed by the BSP until the AP switches back to its idle loop and bumps `ApIdleSeq`.
+- **ACPI S5 Power-Off:** parses `FACP` (FADT) `PM1a_CNT_BLK` to trigger clean software shutdown (`shutdown`/`poweroff`).
+
+---
+
+## 20. Double-Buffered GUIs, Hierarchical Filesystems, POSIX FDs, VirtIO DMA & FPU/SSE
+
+- **Double Buffering & Compositor:** rendering into a hidden RAM back buffer (`FbBackAddr`) and copying to VRAM with `rep movsq` (`fb_memcpy64`) prevents tearing and flicker while dragging windows with the PS/2 mouse (`IRQ 12`).
+- **Hierarchical FS (`SafiraFS v2`):** extends flat fixed-slot storage into subdirectories, rename, multi-block files (`248 × 4 KB`, up to `32 KB/file`), and an 8-slot sector cache reducing repeated ATA PIO reads.
+- **POSIX FDs & `sbrk`:** every process tracks `0/1/2` (console) and `3..15` (files or pipes), plus a dynamic heap (`0x40020000..0x40038000`) expanded on demand via `SYS_SBRK` and reclaimed cleanly on exit.
+- **VirtIO-Blk DMA:** paravirtualized PCI block device using shared physical memory rings (`desc`, `avail`, `used`) for fast DMA transfers without port-by-port PIO loops.
+- **FPU/SSE (`FXSAVE`/`FXRSTOR`):** enables `CR0`/`CR4` SSE bits and saves/restores 512-byte 16-byte-aligned register snapshots on every context switch so concurrent Ring 3 apps can safely use IEEE 754 `Float64` and `XMM` registers.
+
 To start from a gentle, file-by-file map of the codebase, read [`00_BEGINNER_GUIDE_AND_CODE_TOUR.md`](00_BEGINNER_GUIDE_AND_CODE_TOUR.md). For exact technical tables, see [`04_COMPLETE_ARCHITECTURE_V1.md`](04_COMPLETE_ARCHITECTURE_V1.md).

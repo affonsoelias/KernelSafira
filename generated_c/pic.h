@@ -27,6 +27,7 @@ static const int32_t PIC_EOI = 0x20;
 void PicRemap(uint8_t offset1, uint8_t offset2);
 void PicSetMask(uint8_t irqLine);
 void PicClearMask(uint8_t irqLine);
+void PicMaskAll(void);
 void PicSendEoi(uint8_t irq);
 
 #endif // DELSAFE_PIC_H

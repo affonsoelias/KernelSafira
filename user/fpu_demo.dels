@@ -1,0 +1,62 @@
+module fpu_demo;
+
+interface
+
+import libuser;
+
+export extern c function user_main return Int32;
+
+implementation
+
+export extern c function user_main return Int32 is
+var
+    argBuf: array[16] of UInt8 := Default(array[16] of UInt8);
+    argLen: UInt64;
+    isB: Bool;
+    aBits: UInt64;
+    bBits: UInt64;
+    outBits: UInt64;
+    patLo: UInt64;
+    patHi: UInt64;
+    i: Int32;
+begin
+    argLen := SysGetArgs(AddrOf(@argBuf[0]), 16);
+    isB := (argLen > 0) and (argBuf[0] = 66); // 'B'
+
+    // 1. IEEE 754 Float64 arithmetic via SSE2 (3.25 + 1.50 = 4.75)
+    aBits := $400A000000000000;
+    bBits := $3FF8000000000000;
+    outBits := 0;
+    SseAddF64(AddrOf(@aBits), AddrOf(@bBits), AddrOf(@outBits));
+    if outBits <> $4013000000000000 then
+        SysWriteLn("[FPU-DEMO] Float64 add mismatch.");
+        return 1;
+    end if;
+
+    // 2. FXSAVE/FXRSTOR isolation across concurrent Ring 3 yields
+    if isB then
+        patLo := $DEADBEEFCAFEBABE;
+        patHi := $0123456789ABCDEF;
+    else
+        patLo := $1122334455667788;
+        patHi := $AABBCCDDEEFF0011;
+    end if;
+
+    SseStoreXmm0(patLo, patHi);
+    i := 0;
+    while i < 3 do
+        SysYield();
+        if (SseReadXmm0Lo() <> patLo) or (SseReadXmm0Hi() <> patHi) then
+            SysWriteLn("[FPU-DEMO] XMM0 state corrupted across context switch.");
+            return 2;
+        end if;
+        i := i + 1;
+    end while;
+
+    if not isB then
+        SysWriteLn("[FPU-DEMO] Ring 3 SSE/Float64 (3.25+1.50=4.75) + FXSAVE/FXRSTOR OK.");
+    end if;
+    return 0;
+end user_main;
+
+end fpu_demo.

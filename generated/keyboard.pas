@@ -12,6 +12,16 @@ uses
 const
   KBD_DATA_PORT = $0060;
   KBD_BUFFER_SIZE = 128;
+  KEY_UP = 128;
+  KEY_DOWN = 129;
+  KEY_LEFT = 130;
+  KEY_RIGHT = 131;
+  KEY_HOME = 132;
+  KEY_END = 133;
+  KEY_PGUP = 134;
+  KEY_PGDN = 135;
+  KEY_SHIFT_UP = 136;
+  KEY_SHIFT_DN = 137;
 
 procedure KeyboardInit();
 procedure KeyboardOnIrq();
@@ -28,6 +38,8 @@ const
 
 var
   ShiftPressed: Boolean;
+  CtrlPressed: Boolean;
+  ExtendedPrefix: Boolean;
   KeyEventCount: UInt64;
   KbdBuffer: array[0..127] of Char;
   KbdHead: UInt32;
@@ -41,6 +53,8 @@ var
   i: Int32;
 begin
   ShiftPressed := false;
+  CtrlPressed := false;
+  ExtendedPrefix := false;
   KeyEventCount := 0;
   KbdHead := 0;
   KbdTail := 0;
@@ -55,8 +69,115 @@ procedure KeyboardOnIrq();
 var
   scancode: UInt8;
   ch: Char;
+  lowCh: UInt8;
 begin
+  if ((InPortB($0064) and $20) <> 0) then
+  begin
+    Exit;
+  end;
   scancode := InPortB(KBD_DATA_PORT);
+  if (scancode = $E0) then
+  begin
+    ExtendedPrefix := true;
+    Exit;
+  end;
+  if ExtendedPrefix then
+  begin
+    ExtendedPrefix := false;
+    if (scancode = $1D) then
+    begin
+      CtrlPressed := true;
+      Exit;
+    end
+    else
+    begin
+      if (scancode = $9D) then
+      begin
+        CtrlPressed := false;
+        Exit;
+      end;
+    end;
+    if ((scancode and $80) <> 0) then
+    begin
+      Exit;
+    end;
+    KeyEventCount := (KeyEventCount + 1);
+    if (scancode = $48) then
+    begin
+      if ShiftPressed then
+      begin
+        KeyboardPushChar(Char(Byte(KEY_SHIFT_UP)));
+      end
+      else
+      begin
+        KeyboardPushChar(Char(Byte(KEY_UP)));
+      end;
+    end
+    else
+    begin
+      if (scancode = $50) then
+      begin
+        if ShiftPressed then
+        begin
+          KeyboardPushChar(Char(Byte(KEY_SHIFT_DN)));
+        end
+        else
+        begin
+          KeyboardPushChar(Char(Byte(KEY_DOWN)));
+        end;
+      end
+      else
+      begin
+        if (scancode = $49) then
+        begin
+          KeyboardPushChar(Char(Byte(KEY_PGUP)));
+        end
+        else
+        begin
+          if (scancode = $51) then
+          begin
+            KeyboardPushChar(Char(Byte(KEY_PGDN)));
+          end
+          else
+          begin
+            if (scancode = $4B) then
+            begin
+              KeyboardPushChar(Char(Byte(KEY_LEFT)));
+            end
+            else
+            begin
+              if (scancode = $4D) then
+              begin
+                KeyboardPushChar(Char(Byte(KEY_RIGHT)));
+              end
+              else
+              begin
+                if (scancode = $47) then
+                begin
+                  KeyboardPushChar(Char(Byte(KEY_HOME)));
+                end
+                else
+                begin
+                  if (scancode = $4F) then
+                  begin
+                    KeyboardPushChar(Char(Byte(KEY_END)));
+                  end
+                  else
+                  begin
+                    if (scancode = $53) then
+                    begin
+                      KeyboardPushChar(Char(Byte(127)));
+                    end;
+                  end;
+                end;
+              end;
+            end;
+          end;
+        end;
+      end;
+    end;
+    Exit;
+  end;
   if ((scancode = $2A) or (scancode = $36)) then
   begin
     ShiftPressed := true;
@@ -68,6 +189,22 @@ begin
     begin
       ShiftPressed := false;
       Exit;
+    end
+    else
+    begin
+      if (scancode = $1D) then
+      begin
+        CtrlPressed := true;
+        Exit;
+      end
+      else
+      begin
+        if (scancode = $9D) then
+        begin
+          CtrlPressed := false;
+          Exit;
+        end;
+      end;
     end;
   end;
   if ((scancode and $80) <> 0) then
@@ -75,37 +212,54 @@ begin
     Exit;
   end;
   KeyEventCount := (KeyEventCount + 1);
-  if (scancode = $1C) then
+  if (scancode = $01) then
   begin
-    KeyboardPushChar(#10);
+    KeyboardPushChar(Char(Byte(27)));
     Exit;
   end
   else
   begin
-    if (scancode = $0E) then
+    if (scancode = $1C) then
     begin
-      KeyboardPushChar(#8);
+      KeyboardPushChar(#10);
       Exit;
     end
     else
     begin
-      if (scancode = $0F) then
+      if (scancode = $0E) then
       begin
-        KeyboardPushChar(#9);
+        KeyboardPushChar(#8);
         Exit;
       end
       else
       begin
-        if (scancode = $39) then
+        if (scancode = $0F) then
         begin
-          KeyboardPushChar(' ');
+          KeyboardPushChar(#9);
           Exit;
+        end
+        else
+        begin
+          if (scancode = $39) then
+          begin
+            KeyboardPushChar(' ');
+            Exit;
+          end;
         end;
       end;
     end;
   end;
   if (((((scancode >= $02) and (scancode <= $0D)) or ((scancode >= $10) and (scancode <= $1B))) or ((scancode >= $1E) and (scancode <= $29))) or ((scancode >= $2B) and (scancode <= $35))) then
   begin
+    if CtrlPressed then
+    begin
+      lowCh := UInt8(Ord(KEYMAP_LOWER[scancode]));
+      if ((lowCh >= 97) and (lowCh <= 122)) then
+      begin
+        KeyboardPushChar(Char(Byte((lowCh - 96))));
+        Exit;
+      end;
+    end;
     if ShiftPressed then
     begin
       ch := KEYMAP_UPPER[scancode];

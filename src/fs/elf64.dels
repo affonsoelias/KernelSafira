@@ -11,7 +11,7 @@ import sched;
 const
     ELF_USER_MIN_VADDR = $40000000;
     ELF_USER_MAX_VADDR = $40040000;
-    ELF_MAX_FILE_SIZE  = 65536;
+    ELF_MAX_FILE_SIZE  = 98304;
     ELF_ET_EXEC        = 2;
     ELF_EM_X86_64      = 62;
     ELF_PT_LOAD        = 1;
@@ -47,6 +47,7 @@ type
 
 function Elf64VerifyLayout return Bool;
 function Elf64SpawnFromVfs(nameSpan: Span<UInt8>) return Int32;
+function Elf64SpawnFromVfsWithArgs(nameSpan: Span<UInt8>; argsSpan: Span<UInt8>) return Int32;
 
 implementation
 
@@ -93,7 +94,7 @@ begin
     end if;
 end Elf64Cleanup;
 
-function Elf64SpawnFromVfs(nameSpan: Span<UInt8>) return Int32 is
+function Elf64SpawnFromVfsWithArgs(nameSpan: Span<UInt8>; argsSpan: Span<UInt8>) return Int32 is
 var
     nodeIdx: Int32;
     fileSize: USize;
@@ -114,8 +115,8 @@ var
     ePhoff: USize;
     ePhentsize: UInt16;
     ePhnum: UInt16;
-    virtPages: array[16] of USize := Default(array[16] of USize);
-    physPages: array[16] of USize := Default(array[16] of USize);
+    virtPages: array[24] of USize := Default(array[24] of USize);
+    physPages: array[24] of USize := Default(array[24] of USize);
     pageCount: UInt32;
     phIdx: UInt16;
     phdrAddr: USize;
@@ -315,13 +316,14 @@ begin
     FreeMem(filePtr);
     filePtr := nil;
 
-    slot := TaskSpawnUserMapped(
+    slot := TaskSpawnUserMappedWithArgs(
         procCr3,
         eEntry,
         USER_STACK_VADDR + PAGE_SIZE - 16,
         SpanFromArray(virtPages),
         SpanFromArray(physPages),
-        pageCount
+        pageCount,
+        argsSpan
     );
     if slot < 0 then
         Elf64Cleanup(procCr3, SpanFromArray(virtPages), SpanFromArray(physPages), pageCount, nil);
@@ -329,6 +331,13 @@ begin
     end if;
 
     return slot;
+end Elf64SpawnFromVfsWithArgs;
+
+function Elf64SpawnFromVfs(nameSpan: Span<UInt8>) return Int32 is
+var
+    emptyBuf: array[1] of UInt8 := Default(array[1] of UInt8);
+begin
+    return Elf64SpawnFromVfsWithArgs(nameSpan, SubSpan(SpanFromArray(emptyBuf), 0, 0));
 end Elf64SpawnFromVfs;
 
 end elf64.

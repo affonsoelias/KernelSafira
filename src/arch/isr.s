@@ -84,6 +84,36 @@ vmm_invlpg:
     ret
 
 /* ------------------------------------------------------------------------------
+   MSR and GS-base per-CPU helpers (SysV AMD64 ABI)
+   ------------------------------------------------------------------------------ */
+.global cpu_wrmsr
+cpu_wrmsr:
+    mov ecx, edi
+    mov eax, esi
+    mov rdx, rsi
+    shr rdx, 32
+    wrmsr
+    ret
+
+.global cpu_rdmsr
+cpu_rdmsr:
+    mov ecx, edi
+    rdmsr
+    shl rdx, 32
+    or rax, rdx
+    ret
+
+.global cpu_read_gs_u32
+cpu_read_gs_u32:
+    mov eax, dword ptr gs:[rdi]
+    ret
+
+.global cpu_read_gs_u64
+cpu_read_gs_u64:
+    mov rax, qword ptr gs:[rdi]
+    ret
+
+/* ------------------------------------------------------------------------------
    void tss_load(uint16_t selector) [di = 0x28]
    ------------------------------------------------------------------------------ */
 .global tss_load
@@ -99,6 +129,21 @@ tss_load:
 .global isr_get_syscall_stub
 isr_get_syscall_stub:
     lea rax, [rip + isr_stub_128]
+    ret
+
+.global isr_get_apic_timer_stub
+isr_get_apic_timer_stub:
+    lea rax, [rip + isr_stub_64]
+    ret
+
+.global isr_get_ipi_stub
+isr_get_ipi_stub:
+    lea rax, [rip + isr_stub_65]
+    ret
+
+.global isr_get_spurious_stub
+isr_get_spurious_stub:
+    lea rax, [rip + isr_stub_255]
     ret
 
 .global user_demo_addr
@@ -150,6 +195,57 @@ io_outl:
 .global kernel_end_addr
 kernel_end_addr:
     lea rax, [rip + _kernel_end]
+    ret
+
+/* ------------------------------------------------------------------------------
+   void *memset(void *dst, int val, size_t len)  [SysV AMD64 ABI]
+   Required by freestanding Clang/GCC for large zero-initializations (`= {0}`).
+   ------------------------------------------------------------------------------ */
+.global memset
+memset:
+    push rdi
+    mov eax, esi
+    mov rcx, rdx
+    cld
+    rep stosb
+    pop rax
+    ret
+
+/* ------------------------------------------------------------------------------
+   void fb_memcpy64(uintptr_t dst, uintptr_t src, size_t qwordCount) [SysV AMD64]
+   Fast 64-bit bulk copy used by double-buffered framebuffer presentation.
+   ------------------------------------------------------------------------------ */
+.global fb_memcpy64
+fb_memcpy64:
+    mov rcx, rdx
+    cld
+    rep movsq
+    ret
+
+/* ------------------------------------------------------------------------------
+   FPU / SSE hardware control helpers (FXSAVE / FXRSTOR, 16-byte aligned buffer)
+   ------------------------------------------------------------------------------ */
+.global fpu_init
+fpu_init:
+    mov rax, cr0
+    and rax, ~(1 << 2)            /* Clear EM (bit 2) */
+    and rax, ~(1 << 3)            /* Clear TS (bit 3) */
+    or  rax, (1 << 1) | (1 << 5)  /* Set MP (bit 1) + NE (bit 5) */
+    mov cr0, rax
+    mov rax, cr4
+    or  rax, (1 << 9) | (1 << 10) /* Set OSFXSR (bit 9) + OSXMMEXCPT (bit 10) */
+    mov cr4, rax
+    fninit
+    ret
+
+.global fpu_save
+fpu_save:
+    fxsave [rdi]
+    ret
+
+.global fpu_restore
+fpu_restore:
+    fxrstor [rdi]
     ret
 
 /* ------------------------------------------------------------------------------
@@ -269,7 +365,10 @@ ISR_NOERR 45
 ISR_NOERR 46
 ISR_NOERR 47
 ISR_NOERR 48
+ISR_NOERR 64
+ISR_NOERR 65
 ISR_NOERR 128
+ISR_NOERR 255
 
 /* ------------------------------------------------------------------------------
    uintptr_t isr_get_stub(uint32_t vec)  [edi = vector 0..48]

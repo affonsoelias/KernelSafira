@@ -35,8 +35,13 @@ type
         iomapBase: UInt16;
     end record;
 
+const
+    GDT_MAX_CPUS = 4;
+
 procedure GdtInit;
+procedure GdtLoadForCpu(cpuIdx: UInt32);
 procedure GdtSetKernelStack(rsp0: USize);
+procedure GdtSetKernelStackForCpu(cpuIdx: UInt32; rsp0: USize);
 function GdtGetKernelStack return USize;
 function GdtVerifyTssLayout return Bool;
 
@@ -47,10 +52,10 @@ extern asm "tss_load" procedure TssLoad(selector: UInt16);
 
 var
     @align(16)
-    GdtEntries: array[7] of GdtEntry;
+    GdtEntries: array[13] of GdtEntry;
     GdtPtr: GdtPointer;
     @align(16)
-    KernelTss: Tss64;
+    KernelTss: array[4] of Tss64;
 
 procedure GdtSetGate(index: Int32; base: UInt32; limit: UInt32; access: UInt8; gran: UInt8) is
 begin
@@ -82,23 +87,26 @@ end GdtSetTssDesc;
 
 procedure GdtInit is
 var
+    i: Int32;
     tssAddr: UInt64;
 begin
-    KernelTss.reserved0 := 0;
-    KernelTss.rsp0 := 0;
-    KernelTss.rsp1 := 0;
-    KernelTss.rsp2 := 0;
-    KernelTss.reserved1 := 0;
-    KernelTss.ist1 := 0;
-    KernelTss.ist2 := 0;
-    KernelTss.ist3 := 0;
-    KernelTss.ist4 := 0;
-    KernelTss.ist5 := 0;
-    KernelTss.ist6 := 0;
-    KernelTss.ist7 := 0;
-    KernelTss.reserved2 := 0;
-    KernelTss.reserved3 := 0;
-    KernelTss.iomapBase := 104;
+    for i := 0 to GDT_MAX_CPUS - 1 do
+        KernelTss[i].reserved0 := 0;
+        KernelTss[i].rsp0 := 0;
+        KernelTss[i].rsp1 := 0;
+        KernelTss[i].rsp2 := 0;
+        KernelTss[i].reserved1 := 0;
+        KernelTss[i].ist1 := 0;
+        KernelTss[i].ist2 := 0;
+        KernelTss[i].ist3 := 0;
+        KernelTss[i].ist4 := 0;
+        KernelTss[i].ist5 := 0;
+        KernelTss[i].ist6 := 0;
+        KernelTss[i].ist7 := 0;
+        KernelTss[i].reserved2 := 0;
+        KernelTss[i].reserved3 := 0;
+        KernelTss[i].iomapBase := 104;
+    end for;
 
     // 0 (0x00): Null descriptor
     GdtSetGate(0, 0, 0, 0, 0);
@@ -110,24 +118,44 @@ begin
     GdtSetGate(3, 0, $FFFFF, $FA, $20);
     // 4 (0x20 / 0x23): 64-bit Ring 3 data (DPL=3 -> $F2)
     GdtSetGate(4, 0, $FFFFF, $F2, $00);
-    // 5..6 (0x28): 64-bit TSS descriptor (16 bytes)
-    tssAddr := AddrOf(@KernelTss) as UInt64;
-    GdtSetTssDesc(5, tssAddr, 103);
+    // 5..12 (0x28, 0x38, 0x48, 0x58): per-CPU 64-bit TSS descriptors (16 bytes each)
+    for i := 0 to GDT_MAX_CPUS - 1 do
+        tssAddr := AddrOf(@KernelTss[i]) as UInt64;
+        GdtSetTssDesc(5 + (i * 2), tssAddr, 103);
+    end for;
 
-    GdtPtr.limit := 55;
+    GdtPtr.limit := 103;
     GdtPtr.base := AddrOf(@GdtEntries[0]) as UInt64;
-    GdtLoad(AddrOf(@GdtPtr));
-    TssLoad($0028);
+    GdtLoadForCpu(0);
 end GdtInit;
+
+procedure GdtLoadForCpu(cpuIdx: UInt32) is
+var
+    sel: UInt16;
+begin
+    if cpuIdx >= GDT_MAX_CPUS then
+        return;
+    end if;
+    sel := ($0028 + (cpuIdx * $0010)) as UInt16;
+    GdtLoad(AddrOf(@GdtPtr));
+    TssLoad(sel);
+end GdtLoadForCpu;
+
+procedure GdtSetKernelStackForCpu(cpuIdx: UInt32; rsp0: USize) is
+begin
+    if cpuIdx < GDT_MAX_CPUS then
+        KernelTss[cpuIdx].rsp0 := rsp0 as UInt64;
+    end if;
+end GdtSetKernelStackForCpu;
 
 procedure GdtSetKernelStack(rsp0: USize) is
 begin
-    KernelTss.rsp0 := rsp0 as UInt64;
+    KernelTss[0].rsp0 := rsp0 as UInt64;
 end GdtSetKernelStack;
 
 function GdtGetKernelStack return USize is
 begin
-    return KernelTss.rsp0 as USize;
+    return KernelTss[0].rsp0 as USize;
 end GdtGetKernelStack;
 
 function GdtVerifyTssLayout return Bool is

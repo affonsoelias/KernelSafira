@@ -26,6 +26,14 @@ typedef int32_t (*DelSafeCFn_P4_DED78E1C)(uint8_t*, int32_t, uint8_t*, uintptr_t
 #define DELSAFE_CFN_P1_D28C2F06_DEFINED
 typedef bool (*DelSafeCFn_P1_D28C2F06)(int32_t);
 #endif
+#ifndef DELSAFE_CFN_P2_5867960C_DEFINED
+#define DELSAFE_CFN_P2_5867960C_DEFINED
+typedef int32_t (*DelSafeCFn_P2_5867960C)(uint8_t*, int32_t);
+#endif
+#ifndef DELSAFE_CFN_P3_94CB94FC_DEFINED
+#define DELSAFE_CFN_P3_94CB94FC_DEFINED
+typedef bool (*DelSafeCFn_P3_94CB94FC)(int32_t, uint8_t*, int32_t);
+#endif
 #ifndef DELSAFE_SPAN_UInt8_DEFINED
 #define DELSAFE_SPAN_UInt8_DEFINED
 typedef struct { uint8_t* ptr; size_t len; } DelSafeSpan_UInt8;
@@ -43,25 +51,43 @@ static inline DelSafeSpan_UInt8 DelSafeSubSpan_UInt8(DelSafeSpan_UInt8 s, int64_
     return (DelSafeSpan_UInt8){ (len > 0) ? (s.ptr + (size_t)start) : NULL, (size_t)len };
 }
 
-static TDiskFsEntry DiskFsEntries[16];
+static TDiskFsEntry DiskFsEntries[32];
+static uint8_t BlockUsed[248];
 static bool DiskFsMounted;
 static bool DiskFsFormatted;
 static uint8_t DiskFsSectorBuf[512];
+static bool CacheValid[8];
+static uint32_t CacheLba[8];
+static uint8_t CacheData[4096];
+static int32_t CacheNextSlot;
+static uint64_t DiskFsCacheHits;
+static uint64_t DiskFsCacheMisses;
 
 static void DiskFsClearSectorBuf(void);
+static void DiskFsCacheReset(void);
 static void DiskFsCopyBytes(uintptr_t srcAddr, uintptr_t dstAddr, uintptr_t len);
+static bool DiskFsReadSectorCached(uint32_t lba, uintptr_t dstAddr);
+static bool DiskFsWriteSectorCached(uint32_t lba, uintptr_t srcAddr);
+static void DiskFsRebuildBlockMap(void);
+static int32_t DiskFsAllocBlock(void);
+static void DiskFsFreeEntryBlocks(int32_t slot);
 static bool DiskFsSaveDir(void);
 static bool DiskFsLoadDir(void);
-static bool DiskFsWriteSlotData(int32_t slot, uint8_t* src, uintptr_t len);
+static uint32_t DiskFsBlockSectorLba(uint8_t blkNum, uint32_t secInBlk);
+static bool DiskFsWriteRange(int32_t slot, uintptr_t offset, uint8_t* src, uintptr_t len);
 static uintptr_t DiskFsReadCallback(int32_t nodeId, uintptr_t offset, uint8_t* dst, uintptr_t maxLen);
 static uintptr_t DiskFsWriteCallback(int32_t nodeId, uintptr_t offset, uint8_t* src, uintptr_t len);
 static int32_t DiskFsCreateCallback(uint8_t* namePtr, int32_t nameLen, uint8_t* src, uintptr_t len);
+static int32_t DiskFsMkdirCallback(uint8_t* namePtr, int32_t nameLen);
+static bool DiskFsRenameCallback(int32_t backendId, uint8_t* newNamePtr, int32_t newNameLen);
 static bool DiskFsRemoveCallback(int32_t backendId);
 static void DiskFsClearEntries(void);
 static int32_t __delsafe_thunk_DiskFsCreateCallback(void* _env, uint8_t* namePtr, int32_t nameLen, uint8_t* src, uintptr_t len);
 static bool __delsafe_thunk_DiskFsRemoveCallback(void* _env, int32_t backendId);
 static uintptr_t __delsafe_thunk_DiskFsReadCallback(void* _env, int32_t nodeId, uintptr_t offset, uint8_t* dst, uintptr_t maxLen);
 static uintptr_t __delsafe_thunk_DiskFsWriteCallback(void* _env, int32_t nodeId, uintptr_t offset, uint8_t* src, uintptr_t len);
+static int32_t __delsafe_thunk_DiskFsMkdirCallback(void* _env, uint8_t* namePtr, int32_t nameLen);
+static bool __delsafe_thunk_DiskFsRenameCallback(void* _env, int32_t backendId, uint8_t* newNamePtr, int32_t newNameLen);
 
 
 bool DiskFsVerifyLayout(void) {
@@ -83,6 +109,7 @@ int32_t DiskFsMount(void) {
     int32_t vfsIdx;
     DiskFsMounted = false;
     DiskFsFormatted = false;
+    DiskFsCacheReset();
     DiskFsClearEntries();
     if ((!AtaIsPresent())) {
         return 0;
@@ -90,7 +117,7 @@ int32_t DiskFsMount(void) {
     DiskFsClearSectorBuf();
     // unsafe block
     {
-        if ((!AtaReadSector(0, ((uintptr_t)((&(DiskFsSectorBuf[0]))))))) {
+        if ((!DiskFsReadSectorCached(0, ((uintptr_t)((&(DiskFsSectorBuf[0]))))))) {
             return 0;
         }
         sb = ((TDiskFsSuperblock*)(uintptr_t)(((uintptr_t)((&(DiskFsSectorBuf[0]))))));
@@ -105,8 +132,9 @@ int32_t DiskFsMount(void) {
             (*(sb)).magic = DISKFS_MAGIC;
             (*(sb)).version = DISKFS_VERSION;
             (*(sb)).maxFiles = DISKFS_MAX_FILES;
-            (*(sb)).sectorsPerFile = DISKFS_SECTORS_PER_FILE;
-            if ((!AtaWriteSector(0, ((uintptr_t)((&(DiskFsSectorBuf[0]))))))) {
+            (*(sb)).blockSectors = DISKFS_BLOCK_SECTORS;
+            (*(sb)).totalBlocks = DISKFS_TOTAL_BLOCKS;
+            if ((!DiskFsWriteSectorCached(0, ((uintptr_t)((&(DiskFsSectorBuf[0]))))))) {
                 return 0;
             }
         }
@@ -117,13 +145,16 @@ int32_t DiskFsMount(void) {
         DiskFsMounted = true;
         DiskFsFormatted = true;
         VfsSetWritableBackend(DiskFsCreateCallback, DiskFsRemoveCallback, DiskFsReadCallback, DiskFsWriteCallback);
+        VfsSetHierarchyBackend(DiskFsMkdirCallback, DiskFsRenameCallback);
         return 0;
     }
     if ((!DiskFsLoadDir())) {
         return 0;
     }
+    DiskFsRebuildBlockMap();
     DiskFsMounted = true;
     VfsSetWritableBackend(DiskFsCreateCallback, DiskFsRemoveCallback, DiskFsReadCallback, DiskFsWriteCallback);
+    VfsSetHierarchyBackend(DiskFsMkdirCallback, DiskFsRenameCallback);
     mounted = 0;
     for (i = 0; i <= (DISKFS_MAX_FILES - 1); i++) {
         if ((DiskFsEntries[i].used != 0)) {
@@ -132,7 +163,11 @@ int32_t DiskFsMount(void) {
                 for (j = 0; j <= (nLen - 1); j++) {
                     tmpName[j] = DiskFsEntries[i].name[j];
                 }
-                vfsIdx = VfsRegisterWritableFile(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((tmpName)[0]), (size_t)48 }), (int64_t)(0), (int64_t)(nLen), "diskfs", 392), ((uintptr_t)(DiskFsEntries[i].size)), i, DiskFsReadCallback, DiskFsWriteCallback);
+                if ((DiskFsEntries[i].used == 2)) {
+                    vfsIdx = VfsRegisterDir(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((tmpName)[0]), (size_t)48 }), (int64_t)(0), (int64_t)(nLen), "diskfs", 712), i);
+                } else {
+                    vfsIdx = VfsRegisterWritableFile(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((tmpName)[0]), (size_t)48 }), (int64_t)(0), (int64_t)(nLen), "diskfs", 715), ((uintptr_t)(DiskFsEntries[i].size)), i, DiskFsReadCallback, DiskFsWriteCallback);
+                }
                 if ((vfsIdx >= 0)) {
                     mounted = (mounted + 1);
                 }
@@ -155,11 +190,46 @@ bool DiskFsWasFormatted(void) {
     return result;
 }
 
+uint32_t DiskFsGetVersion(void) {
+    uint32_t result = {0};
+    return DISKFS_VERSION;
+    return result;
+}
+
+uintptr_t DiskFsGetMaxFileBytes(void) {
+    uintptr_t result = {0};
+    return DISKFS_MAX_FILE_BYTES;
+    return result;
+}
+
+uint64_t DiskFsGetCacheHits(void) {
+    uint64_t result = {0};
+    return DiskFsCacheHits;
+    return result;
+}
+
+uint64_t DiskFsGetCacheMisses(void) {
+    uint64_t result = {0};
+    return DiskFsCacheMisses;
+    return result;
+}
+
 static void DiskFsClearSectorBuf(void) {
     int32_t i;
     for (i = 0; i <= 511; i++) {
         DiskFsSectorBuf[i] = 0;
     }
+}
+
+static void DiskFsCacheReset(void) {
+    int32_t i;
+    for (i = 0; i <= (DISKFS_CACHE_SLOTS - 1); i++) {
+        CacheValid[i] = false;
+        CacheLba[i] = 0;
+    }
+    CacheNextSlot = 0;
+    DiskFsCacheHits = 0;
+    DiskFsCacheMisses = 0;
 }
 
 static void DiskFsCopyBytes(uintptr_t srcAddr, uintptr_t dstAddr, uintptr_t len) {
@@ -178,16 +248,129 @@ static void DiskFsCopyBytes(uintptr_t srcAddr, uintptr_t dstAddr, uintptr_t len)
     }
 }
 
+static bool DiskFsReadSectorCached(uint32_t lba, uintptr_t dstAddr) {
+    bool result = {0};
+    int32_t i;
+    int32_t slot;
+    for (i = 0; i <= (DISKFS_CACHE_SLOTS - 1); i++) {
+        if ((CacheValid[i] && (CacheLba[i] == lba))) {
+            DiskFsCacheHits = (DiskFsCacheHits + 1);
+            // unsafe block
+            {
+                DiskFsCopyBytes(((uintptr_t)((&(CacheData[(i * 512)])))), dstAddr, 512);
+            }
+            return true;
+        }
+    }
+    DiskFsCacheMisses = (DiskFsCacheMisses + 1);
+    slot = CacheNextSlot;
+    // unsafe block
+    {
+        if ((!AtaReadSector(lba, ((uintptr_t)((&(CacheData[(slot * 512)]))))))) {
+            return false;
+        }
+        CacheValid[slot] = true;
+        CacheLba[slot] = lba;
+        DiskFsCopyBytes(((uintptr_t)((&(CacheData[(slot * 512)])))), dstAddr, 512);
+    }
+    CacheNextSlot = ((slot + 1) % DISKFS_CACHE_SLOTS);
+    return true;
+    return result;
+}
+
+static bool DiskFsWriteSectorCached(uint32_t lba, uintptr_t srcAddr) {
+    bool result = {0};
+    int32_t i;
+    int32_t slot;
+    if ((!AtaWriteSector(lba, srcAddr))) {
+        return false;
+    }
+    slot = (-1);
+    for (i = 0; i <= (DISKFS_CACHE_SLOTS - 1); i++) {
+        if ((CacheValid[i] && (CacheLba[i] == lba))) {
+            slot = i;
+            break;
+        }
+    }
+    if ((slot < 0)) {
+        slot = CacheNextSlot;
+        CacheNextSlot = ((slot + 1) % DISKFS_CACHE_SLOTS);
+    }
+    CacheValid[slot] = true;
+    CacheLba[slot] = lba;
+    // unsafe block
+    {
+        DiskFsCopyBytes(srcAddr, ((uintptr_t)((&(CacheData[(slot * 512)])))), 512);
+    }
+    return true;
+    return result;
+}
+
+static void DiskFsRebuildBlockMap(void) {
+    int32_t i;
+    int32_t b;
+    uint8_t blk;
+    for (i = 0; i <= (DISKFS_TOTAL_BLOCKS - 1); i++) {
+        BlockUsed[i] = 0;
+    }
+    for (i = 0; i <= (DISKFS_MAX_FILES - 1); i++) {
+        if ((DiskFsEntries[i].used == 1)) {
+            b = 0;
+            while (((b < ((int32_t)(DiskFsEntries[i].blockCount))) && (b < DISKFS_MAX_BLOCKS_PER_FILE))) {
+                blk = DiskFsEntries[i].blocks[b];
+                if ((((int32_t)(blk)) < DISKFS_TOTAL_BLOCKS)) {
+                    BlockUsed[blk] = 1;
+                }
+                b = (b + 1);
+            }
+        }
+    }
+}
+
+static int32_t DiskFsAllocBlock(void) {
+    int32_t result = {0};
+    int32_t i;
+    for (i = 0; i <= (DISKFS_TOTAL_BLOCKS - 1); i++) {
+        if ((BlockUsed[i] == 0)) {
+            BlockUsed[i] = 1;
+            return i;
+        }
+    }
+    return (-1);
+    return result;
+}
+
+static void DiskFsFreeEntryBlocks(int32_t slot) {
+    int32_t b;
+    uint8_t blk;
+    b = 0;
+    while ((b < DISKFS_MAX_BLOCKS_PER_FILE)) {
+        if ((b < ((int32_t)(DiskFsEntries[slot].blockCount)))) {
+            blk = DiskFsEntries[slot].blocks[b];
+            if ((((int32_t)(blk)) < DISKFS_TOTAL_BLOCKS)) {
+                BlockUsed[blk] = 0;
+            }
+        }
+        DiskFsEntries[slot].blocks[b] = 0;
+        b = (b + 1);
+    }
+    DiskFsEntries[slot].blockCount = 0;
+}
+
 static bool DiskFsSaveDir(void) {
     bool result = {0};
     bool ok1;
     bool ok2;
+    bool ok3;
+    bool ok4;
     // unsafe block
     {
-        ok1 = AtaWriteSector(1, ((uintptr_t)((&(DiskFsEntries[0])))));
-        ok2 = AtaWriteSector(2, ((uintptr_t)((&(DiskFsEntries[8])))));
+        ok1 = DiskFsWriteSectorCached(1, ((uintptr_t)((&(DiskFsEntries[0])))));
+        ok2 = DiskFsWriteSectorCached(2, ((uintptr_t)((&(DiskFsEntries[8])))));
+        ok3 = DiskFsWriteSectorCached(3, ((uintptr_t)((&(DiskFsEntries[16])))));
+        ok4 = DiskFsWriteSectorCached(4, ((uintptr_t)((&(DiskFsEntries[24])))));
     }
-    return (ok1 && ok2);
+    return (((ok1 && ok2) && ok3) && ok4);
     return result;
 }
 
@@ -195,50 +378,118 @@ static bool DiskFsLoadDir(void) {
     bool result = {0};
     bool ok1;
     bool ok2;
+    bool ok3;
+    bool ok4;
     // unsafe block
     {
-        ok1 = AtaReadSector(1, ((uintptr_t)((&(DiskFsEntries[0])))));
-        ok2 = AtaReadSector(2, ((uintptr_t)((&(DiskFsEntries[8])))));
+        ok1 = DiskFsReadSectorCached(1, ((uintptr_t)((&(DiskFsEntries[0])))));
+        ok2 = DiskFsReadSectorCached(2, ((uintptr_t)((&(DiskFsEntries[8])))));
+        ok3 = DiskFsReadSectorCached(3, ((uintptr_t)((&(DiskFsEntries[16])))));
+        ok4 = DiskFsReadSectorCached(4, ((uintptr_t)((&(DiskFsEntries[24])))));
     }
-    return (ok1 && ok2);
+    return (((ok1 && ok2) && ok3) && ok4);
     return result;
 }
 
-static bool DiskFsWriteSlotData(int32_t slot, uint8_t* src, uintptr_t len) {
+static uint32_t DiskFsBlockSectorLba(uint8_t blkNum, uint32_t secInBlk) {
+    uint32_t result = {0};
+    return ((((uint32_t)(DISKFS_DATA_START_LBA)) + (((uint32_t)(blkNum)) * DISKFS_BLOCK_SECTORS)) + secInBlk);
+    return result;
+}
+
+static bool DiskFsWriteRange(int32_t slot, uintptr_t offset, uint8_t* src, uintptr_t len) {
     bool result = {0};
-    int32_t secIdx;
-    uint32_t baseLba;
-    uintptr_t fileOff;
+    uintptr_t endPos;
+    int32_t neededBlocks;
+    int32_t curBlocks;
+    int32_t newBlk;
+    uintptr_t done;
+    uintptr_t curPos;
+    int32_t blkIdx;
+    uint32_t secInBlk;
+    uintptr_t secOff;
     uintptr_t chunk;
+    uint32_t lba;
     uintptr_t i;
     uint8_t* s = NULL;
-    baseLba = DiskFsEntries[slot].startLba;
-    for (secIdx = 0; secIdx <= (DISKFS_SECTORS_PER_FILE - 1); secIdx++) {
-        fileOff = (((uintptr_t)(secIdx)) * 512);
-        if (((fileOff < len) || (secIdx == 0))) {
-            DiskFsClearSectorBuf();
-            if (((src != NULL) && (fileOff < len))) {
-                chunk = (len - fileOff);
-                if ((chunk > 512)) {
-                    chunk = 512;
-                }
-                // unsafe block
-                {
-                    i = 0;
-                    while ((i < chunk)) {
-                        s = ((uint8_t*)(uintptr_t)(((((uintptr_t)(uintptr_t)(src)) + fileOff) + i)));
-                        DiskFsSectorBuf[i] = (*(s));
-                        i = (i + 1);
-                    }
-                }
+    int32_t b;
+    uint8_t blkNum;
+    if ((offset >= DISKFS_MAX_FILE_BYTES)) {
+        return false;
+    }
+    endPos = (offset + len);
+    if ((endPos > DISKFS_MAX_FILE_BYTES)) {
+        endPos = DISKFS_MAX_FILE_BYTES;
+    }
+    if ((endPos == 0)) {
+        neededBlocks = 0;
+    } else {
+        neededBlocks = ((int32_t)(((endPos + 4095) >> 12)));
+    }
+    if ((neededBlocks > DISKFS_MAX_BLOCKS_PER_FILE)) {
+        neededBlocks = DISKFS_MAX_BLOCKS_PER_FILE;
+    }
+    curBlocks = ((int32_t)(DiskFsEntries[slot].blockCount));
+    while ((curBlocks < neededBlocks)) {
+        newBlk = DiskFsAllocBlock();
+        if ((newBlk < 0)) {
+            return false;
+        }
+        DiskFsEntries[slot].blocks[curBlocks] = ((uint8_t)(newBlk));
+        curBlocks = (curBlocks + 1);
+        DiskFsEntries[slot].blockCount = ((uint8_t)(curBlocks));
+    }
+    if (((offset == 0) && (neededBlocks < curBlocks))) {
+        b = neededBlocks;
+        while ((b < curBlocks)) {
+            blkNum = DiskFsEntries[slot].blocks[b];
+            if ((((int32_t)(blkNum)) < DISKFS_TOTAL_BLOCKS)) {
+                BlockUsed[blkNum] = 0;
             }
+            DiskFsEntries[slot].blocks[b] = 0;
+            b = (b + 1);
+        }
+        DiskFsEntries[slot].blockCount = ((uint8_t)(neededBlocks));
+    }
+    done = 0;
+    while (((offset + done) < endPos)) {
+        curPos = (offset + done);
+        blkIdx = ((int32_t)((curPos >> 12)));
+        secInBlk = ((uint32_t)(((curPos >> 9) & 7)));
+        secOff = (curPos & 511);
+        chunk = (512 - secOff);
+        if ((chunk > (endPos - curPos))) {
+            chunk = (endPos - curPos);
+        }
+        lba = DiskFsBlockSectorLba(DiskFsEntries[slot].blocks[blkIdx], secInBlk);
+        if (((secOff != 0) || (chunk < 512))) {
             // unsafe block
             {
-                if ((!AtaWriteSector((baseLba + ((uint32_t)(secIdx))), ((uintptr_t)((&(DiskFsSectorBuf[0]))))))) {
-                    return false;
+                if ((!DiskFsReadSectorCached(lba, ((uintptr_t)((&(DiskFsSectorBuf[0]))))))) {
+                    DiskFsClearSectorBuf();
+                }
+            }
+        } else {
+            DiskFsClearSectorBuf();
+        }
+        if ((src != NULL)) {
+            // unsafe block
+            {
+                i = 0;
+                while ((i < chunk)) {
+                    s = ((uint8_t*)(uintptr_t)(((((uintptr_t)(uintptr_t)(src)) + done) + i)));
+                    DiskFsSectorBuf[(secOff + i)] = (*(s));
+                    i = (i + 1);
                 }
             }
         }
+        // unsafe block
+        {
+            if ((!DiskFsWriteSectorCached(lba, ((uintptr_t)((&(DiskFsSectorBuf[0]))))))) {
+                return false;
+            }
+        }
+        done = (done + chunk);
     }
     return true;
     return result;
@@ -250,15 +501,17 @@ static uintptr_t DiskFsReadCallback(int32_t nodeId, uintptr_t offset, uint8_t* d
     uintptr_t toRead;
     uintptr_t done;
     uintptr_t curPos;
-    uint32_t secIdx;
+    int32_t blkIdx;
+    uint32_t secInBlk;
     uintptr_t secOff;
     uintptr_t chunk;
+    uint32_t lba;
     uintptr_t i;
     uint8_t* d = NULL;
     if ((((((!DiskFsMounted) || (nodeId < 0)) || (nodeId >= DISKFS_MAX_FILES)) || (dst == NULL)) || (maxLen == 0))) {
         return 0;
     }
-    if ((DiskFsEntries[nodeId].used == 0)) {
+    if ((DiskFsEntries[nodeId].used != 1)) {
         return 0;
     }
     fileSize = ((uintptr_t)(DiskFsEntries[nodeId].size));
@@ -272,11 +525,16 @@ static uintptr_t DiskFsReadCallback(int32_t nodeId, uintptr_t offset, uint8_t* d
     done = 0;
     while ((done < toRead)) {
         curPos = (offset + done);
-        secIdx = ((uint32_t)((curPos >> 9)));
+        blkIdx = ((int32_t)((curPos >> 12)));
+        if ((blkIdx >= ((int32_t)(DiskFsEntries[nodeId].blockCount)))) {
+            break;
+        }
+        secInBlk = ((uint32_t)(((curPos >> 9) & 7)));
         secOff = (curPos & 511);
+        lba = DiskFsBlockSectorLba(DiskFsEntries[nodeId].blocks[blkIdx], secInBlk);
         // unsafe block
         {
-            if ((!AtaReadSector((DiskFsEntries[nodeId].startLba + secIdx), ((uintptr_t)((&(DiskFsSectorBuf[0]))))))) {
+            if ((!DiskFsReadSectorCached(lba, ((uintptr_t)((&(DiskFsSectorBuf[0]))))))) {
                 return done;
             }
         }
@@ -302,20 +560,24 @@ static uintptr_t DiskFsReadCallback(int32_t nodeId, uintptr_t offset, uint8_t* d
 static uintptr_t DiskFsWriteCallback(int32_t nodeId, uintptr_t offset, uint8_t* src, uintptr_t len) {
     uintptr_t result = {0};
     uintptr_t writeLen;
+    uintptr_t endPos;
     if ((((!DiskFsMounted) || (nodeId < 0)) || (nodeId >= DISKFS_MAX_FILES))) {
         return 0;
     }
-    if (((DiskFsEntries[nodeId].used == 0) || (offset != 0))) {
+    if (((DiskFsEntries[nodeId].used != 1) || (offset >= DISKFS_MAX_FILE_BYTES))) {
         return 0;
     }
     writeLen = len;
-    if ((writeLen > DISKFS_MAX_FILE_BYTES)) {
-        writeLen = DISKFS_MAX_FILE_BYTES;
+    if (((offset + writeLen) > DISKFS_MAX_FILE_BYTES)) {
+        writeLen = (DISKFS_MAX_FILE_BYTES - offset);
     }
-    if ((!DiskFsWriteSlotData(nodeId, src, writeLen))) {
+    if ((!DiskFsWriteRange(nodeId, offset, src, writeLen))) {
         return 0;
     }
-    DiskFsEntries[nodeId].size = ((uint32_t)(writeLen));
+    endPos = (offset + writeLen);
+    if (((offset == 0) || (endPos > ((uintptr_t)(DiskFsEntries[nodeId].size))))) {
+        DiskFsEntries[nodeId].size = ((uint32_t)(endPos));
+    }
     if ((!DiskFsSaveDir())) {
         return 0;
     }
@@ -348,10 +610,12 @@ static int32_t DiskFsCreateCallback(uint8_t* namePtr, int32_t nameLen, uint8_t* 
     }
     DiskFsEntries[slot].used = 1;
     DiskFsEntries[slot].nameLen = ((uint8_t)(nameLen));
+    DiskFsEntries[slot].blockCount = 0;
     DiskFsEntries[slot].reserved = 0;
     DiskFsEntries[slot].size = ((uint32_t)(writeLen));
-    DiskFsEntries[slot].startLba = ((uint32_t)((DISKFS_DATA_START_LBA + (slot * DISKFS_SECTORS_PER_FILE))));
-    DiskFsEntries[slot].reserved2 = 0;
+    for (i = 0; i <= (DISKFS_MAX_BLOCKS_PER_FILE - 1); i++) {
+        DiskFsEntries[slot].blocks[i] = 0;
+    }
     for (i = 0; i <= (DISKFS_NAME_MAX - 1); i++) {
         if ((i < nameLen)) {
             // unsafe block
@@ -363,15 +627,88 @@ static int32_t DiskFsCreateCallback(uint8_t* namePtr, int32_t nameLen, uint8_t* 
             DiskFsEntries[slot].name[i] = 0;
         }
     }
-    if ((!DiskFsWriteSlotData(slot, src, writeLen))) {
+    if ((!DiskFsWriteRange(slot, 0, src, writeLen))) {
+        DiskFsFreeEntryBlocks(slot);
         DiskFsEntries[slot].used = 0;
         return (-1);
+    }
+    if ((!DiskFsSaveDir())) {
+        DiskFsFreeEntryBlocks(slot);
+        DiskFsEntries[slot].used = 0;
+        return (-1);
+    }
+    return slot;
+    return result;
+}
+
+static int32_t DiskFsMkdirCallback(uint8_t* namePtr, int32_t nameLen) {
+    int32_t result = {0};
+    int32_t slot;
+    int32_t i;
+    uint8_t* p = NULL;
+    if (((((!DiskFsMounted) || (namePtr == NULL)) || (nameLen <= 0)) || (nameLen >= DISKFS_NAME_MAX))) {
+        return (-1);
+    }
+    slot = (-1);
+    for (i = 0; i <= (DISKFS_MAX_FILES - 1); i++) {
+        if ((DiskFsEntries[i].used == 0)) {
+            slot = i;
+            break;
+        }
+    }
+    if ((slot < 0)) {
+        return (-1);
+    }
+    DiskFsEntries[slot].used = 2;
+    DiskFsEntries[slot].nameLen = ((uint8_t)(nameLen));
+    DiskFsEntries[slot].blockCount = 0;
+    DiskFsEntries[slot].reserved = 0;
+    DiskFsEntries[slot].size = 0;
+    for (i = 0; i <= (DISKFS_MAX_BLOCKS_PER_FILE - 1); i++) {
+        DiskFsEntries[slot].blocks[i] = 0;
+    }
+    for (i = 0; i <= (DISKFS_NAME_MAX - 1); i++) {
+        if ((i < nameLen)) {
+            // unsafe block
+            {
+                p = ((uint8_t*)(uintptr_t)((((uintptr_t)(uintptr_t)(namePtr)) + ((uintptr_t)(i)))));
+                DiskFsEntries[slot].name[i] = (*(p));
+            }
+        } else {
+            DiskFsEntries[slot].name[i] = 0;
+        }
     }
     if ((!DiskFsSaveDir())) {
         DiskFsEntries[slot].used = 0;
         return (-1);
     }
     return slot;
+    return result;
+}
+
+static bool DiskFsRenameCallback(int32_t backendId, uint8_t* newNamePtr, int32_t newNameLen) {
+    bool result = {0};
+    int32_t i;
+    uint8_t* p = NULL;
+    if ((((!DiskFsMounted) || (backendId < 0)) || (backendId >= DISKFS_MAX_FILES))) {
+        return false;
+    }
+    if (((((DiskFsEntries[backendId].used == 0) || (newNamePtr == NULL)) || (newNameLen <= 0)) || (newNameLen >= DISKFS_NAME_MAX))) {
+        return false;
+    }
+    DiskFsEntries[backendId].nameLen = ((uint8_t)(newNameLen));
+    for (i = 0; i <= (DISKFS_NAME_MAX - 1); i++) {
+        if ((i < newNameLen)) {
+            // unsafe block
+            {
+                p = ((uint8_t*)(uintptr_t)((((uintptr_t)(uintptr_t)(newNamePtr)) + ((uintptr_t)(i)))));
+                DiskFsEntries[backendId].name[i] = (*(p));
+            }
+        } else {
+            DiskFsEntries[backendId].name[i] = 0;
+        }
+    }
+    return DiskFsSaveDir();
     return result;
 }
 
@@ -383,6 +720,9 @@ static bool DiskFsRemoveCallback(int32_t backendId) {
     }
     if ((DiskFsEntries[backendId].used == 0)) {
         return false;
+    }
+    if ((DiskFsEntries[backendId].used == 1)) {
+        DiskFsFreeEntryBlocks(backendId);
     }
     DiskFsEntries[backendId].used = 0;
     DiskFsEntries[backendId].nameLen = 0;
@@ -400,13 +740,18 @@ static void DiskFsClearEntries(void) {
     for (i = 0; i <= (DISKFS_MAX_FILES - 1); i++) {
         DiskFsEntries[i].used = 0;
         DiskFsEntries[i].nameLen = 0;
+        DiskFsEntries[i].blockCount = 0;
         DiskFsEntries[i].reserved = 0;
         DiskFsEntries[i].size = 0;
-        DiskFsEntries[i].startLba = ((uint32_t)((DISKFS_DATA_START_LBA + (i * DISKFS_SECTORS_PER_FILE))));
-        DiskFsEntries[i].reserved2 = 0;
+        for (j = 0; j <= (DISKFS_MAX_BLOCKS_PER_FILE - 1); j++) {
+            DiskFsEntries[i].blocks[j] = 0;
+        }
         for (j = 0; j <= (DISKFS_NAME_MAX - 1); j++) {
             DiskFsEntries[i].name[j] = 0;
         }
+    }
+    for (i = 0; i <= (DISKFS_TOTAL_BLOCKS - 1); i++) {
+        BlockUsed[i] = 0;
     }
 }
 
@@ -428,5 +773,15 @@ static uintptr_t __delsafe_thunk_DiskFsReadCallback(void* _env, int32_t nodeId, 
 static uintptr_t __delsafe_thunk_DiskFsWriteCallback(void* _env, int32_t nodeId, uintptr_t offset, uint8_t* src, uintptr_t len) {
     (void)_env;
     return DiskFsWriteCallback(nodeId, offset, src, len);
+}
+
+static int32_t __delsafe_thunk_DiskFsMkdirCallback(void* _env, uint8_t* namePtr, int32_t nameLen) {
+    (void)_env;
+    return DiskFsMkdirCallback(namePtr, nameLen);
+}
+
+static bool __delsafe_thunk_DiskFsRenameCallback(void* _env, int32_t backendId, uint8_t* newNamePtr, int32_t newNameLen) {
+    (void)_env;
+    return DiskFsRenameCallback(backendId, newNamePtr, newNameLen);
 }
 

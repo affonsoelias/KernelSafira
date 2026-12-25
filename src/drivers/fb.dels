@@ -4,6 +4,7 @@ interface
 
 import ports;
 import pci;
+import pmm;
 import vmm;
 
 const
@@ -26,9 +27,15 @@ const
     FB_BPP            = 32;
     FB_PITCH          = 2560;   // 640 * 4 bytes
     FB_PAGES          = 300;    // 640 * 480 * 4 = 1,228,800 bytes
+    FB_SIZE_QWORDS    = 153600; // 1,228,800 / 8 bytes
+    FB_MAX_WIDTH      = 800;
+    FB_MAX_HEIGHT     = 600;
+    FB_MAX_PAGES      = 469;    // 800 * 600 * 4 = 1,920,000 bytes (469 * 4096 = 1,921,024)
     FB_HEADER_HEIGHT  = 24;
     FB_COLS           = 80;
     FB_ROWS           = 28;     // (480 - 24) / 16 = 28
+    FB_SB_LINES       = 200;
+    FB_SB_CELLS       = 16000;  // 200 * 80
 
     FB_BG_SAPPHIRE    = $000A192F;
     FB_HEADER_BG      = $001E3A5F;
@@ -37,33 +44,68 @@ const
 procedure FbInit;
 function FbIsActive return Bool;
 function FbGetBaseAddr return USize;
+function FbGetBackAddr return USize;
+function FbIsDoubleBuffered return Bool;
+procedure FbSetDoubleBuffer(enabled: Bool);
+procedure FbPresent;
+function FbReadFrontPixel(x: Int32; y: Int32) return UInt32;
 function FbGetWidth return UInt32;
 function FbGetHeight return UInt32;
 function FbGetBpp return UInt32;
 function FbGetPitch return UInt32;
+function FbSetMode(w: Int32; h: Int32) return Bool;
 function FbGetFontSize return USize;
 procedure FbPutPixel(x: Int32; y: Int32; rgb: UInt32);
 function FbGetPixel(x: Int32; y: Int32) return UInt32;
 procedure FbFillRect(x: Int32; y: Int32; w: Int32; h: Int32; rgb: UInt32);
+procedure FbDrawRectBorder(x: Int32; y: Int32; w: Int32; h: Int32; rgb: UInt32);
 procedure FbDrawChar(px: Int32; py: Int32; c: Char; fgRgb: UInt32; bgRgb: UInt32);
+procedure FbDrawText(px: Int32; py: Int32; s: CStr; fgRgb: UInt32; bgRgb: UInt32);
+procedure FbDrawCursorSprite(mx: Int32; my: Int32);
+procedure FbBlitRect(dstX: Int32; dstY: Int32; w: Int32; h: Int32; srcPixelsAddr: USize);
 procedure FbConsoleClear(bgIdx: UInt8);
+procedure FbConsoleSetCursor(col: Int32; row: Int32);
 procedure FbConsoleWriteChar(c: Char; fgIdx: UInt8; bgIdx: UInt8);
+procedure FbConsoleScrollView(deltaLines: Int32);
+function FbConsoleGetScrollOffset return Int32;
+function FbConsoleGetHistoryLines return Int32;
 
 implementation
 
 extern asm "font8x16_addr" function Font8x16Addr return USize;
 extern asm "font8x16_size" function Font8x16Size return USize;
+extern asm "fb_memcpy64" procedure FbMemcpy64(dstAddr: USize; srcAddr: USize; qwordCount: USize);
 
 const
-    FB_HEADER_TITLE: CStr = "KERNEL SAFIRA v1.5 | x86_64 SMP + Linear Framebuffer (640x480x32)";
+    FB_HEADER_TITLE: CStr = "KERNEL SAFIRA v3.0 | x86_64 Desktop OS + DelSafe IDE + SMP";
 
 var
     FbActive: Bool;
     FbBaseAddr: USize;
+    FbBackAddr: USize;
+    FbDoubleBuffer: Bool;
+    FbCurWidth: Int32;
+    FbCurHeight: Int32;
+    FbCurPitch: Int32;
+    FbCurQwords: USize;
     FbFontAddr: USize;
     FbCursorCol: Int32;
     FbCursorRow: Int32;
     FbLastBgRgb: UInt32;
+    FbSbChar: array[16000] of UInt8;
+    FbSbFg: array[16000] of UInt8;
+    FbSbBg: array[16000] of UInt8;
+    FbSbHeadLine: Int32;
+    FbSbTotalLines: Int32;
+    FbSbScrollOffset: Int32;
+
+function FbTargetAddr return USize is
+begin
+    if FbDoubleBuffer and (FbBackAddr <> 0) then
+        return FbBackAddr;
+    end if;
+    return FbBaseAddr;
+end FbTargetAddr;
 
 procedure BgaWriteReg(reg: UInt16; val: UInt16) is
 begin
@@ -106,12 +148,12 @@ var
     offset: USize;
     p: ^UInt32;
 begin
-    if (not FbActive) or (x < 0) or (x >= FB_WIDTH) or (y < 0) or (y >= FB_HEIGHT) then
+    if (not FbActive) or (x < 0) or (x >= FbCurWidth) or (y < 0) or (y >= FbCurHeight) then
         return;
     end if;
-    offset := ((y as USize) * (FB_PITCH as USize)) + ((x as USize) shl 2);
+    offset := ((y as USize) * (FbCurPitch as USize)) + ((x as USize) shl 2);
     unsafe
-        p := PtrFromAddr<UInt32>(FbBaseAddr + offset);
+        p := PtrFromAddr<UInt32>(FbTargetAddr() + offset);
         VolatileWrite<UInt32>(p, rgb);
     end unsafe;
 end FbPutPixel;
@@ -122,16 +164,33 @@ var
     p: ^UInt32;
     res: UInt32;
 begin
-    if (not FbActive) or (x < 0) or (x >= FB_WIDTH) or (y < 0) or (y >= FB_HEIGHT) then
+    if (not FbActive) or (x < 0) or (x >= FbCurWidth) or (y < 0) or (y >= FbCurHeight) then
         return 0;
     end if;
-    offset := ((y as USize) * (FB_PITCH as USize)) + ((x as USize) shl 2);
+    offset := ((y as USize) * (FbCurPitch as USize)) + ((x as USize) shl 2);
+    unsafe
+        p := PtrFromAddr<UInt32>(FbTargetAddr() + offset);
+        res := VolatileRead<UInt32>(p);
+    end unsafe;
+    return res;
+end FbGetPixel;
+
+function FbReadFrontPixel(x: Int32; y: Int32) return UInt32 is
+var
+    offset: USize;
+    p: ^UInt32;
+    res: UInt32;
+begin
+    if (not FbActive) or (x < 0) or (x >= FbCurWidth) or (y < 0) or (y >= FbCurHeight) then
+        return 0;
+    end if;
+    offset := ((y as USize) * (FbCurPitch as USize)) + ((x as USize) shl 2);
     unsafe
         p := PtrFromAddr<UInt32>(FbBaseAddr + offset);
         res := VolatileRead<UInt32>(p);
     end unsafe;
     return res;
-end FbGetPixel;
+end FbReadFrontPixel;
 
 procedure FbFillRect(x: Int32; y: Int32; w: Int32; h: Int32; rgb: UInt32) is
 var
@@ -151,14 +210,14 @@ begin
     startY := y;
     endX := x + w;
     endY := y + h;
-    if endX > FB_WIDTH then endX := FB_WIDTH; end if;
-    if endY > FB_HEIGHT then endY := FB_HEIGHT; end if;
+    if endX > FbCurWidth then endX := FbCurWidth; end if;
+    if endY > FbCurHeight then endY := FbCurHeight; end if;
     if startX < 0 then startX := 0; end if;
     if startY < 0 then startY := 0; end if;
 
     row := startY;
     while row < endY do
-        rowAddr := FbBaseAddr + ((row as USize) * (FB_PITCH as USize));
+        rowAddr := FbTargetAddr() + ((row as USize) * (FbCurPitch as USize));
         col := startX;
         while col < endX do
             unsafe
@@ -170,6 +229,17 @@ begin
         row := row + 1;
     end while;
 end FbFillRect;
+
+procedure FbDrawRectBorder(x: Int32; y: Int32; w: Int32; h: Int32; rgb: UInt32) is
+begin
+    if (not FbActive) or (w <= 0) or (h <= 0) then
+        return;
+    end if;
+    FbFillRect(x, y, w, 1, rgb);
+    FbFillRect(x, y + h - 1, w, 1, rgb);
+    FbFillRect(x, y, 1, h, rgb);
+    FbFillRect(x + w - 1, y, 1, h, rgb);
+end FbDrawRectBorder;
 
 procedure FbDrawChar(px: Int32; py: Int32; c: Char; fgRgb: UInt32; bgRgb: UInt32) is
 var
@@ -212,6 +282,107 @@ begin
     end while;
 end FbDrawChar;
 
+procedure FbDrawText(px: Int32; py: Int32; s: CStr; fgRgb: UInt32; bgRgb: UInt32) is
+var
+    i: Int32;
+    cx: Int32;
+begin
+    if (not FbActive) or (s = nil) then
+        return;
+    end if;
+    i := 0;
+    cx := px;
+    while (s[i] <> '\0') and ((cx + 8) <= FbCurWidth) do
+        if cx >= 0 then
+            FbDrawChar(cx, py, s[i], fgRgb, bgRgb);
+        end if;
+        cx := cx + 8;
+        i := i + 1;
+    end while;
+end FbDrawText;
+
+procedure FbDrawCursorSprite(mx: Int32; my: Int32) is
+var
+    rows: array[14] of UInt16 := Default(array[14] of UInt16);
+    border: array[14] of UInt16 := Default(array[14] of UInt16);
+    r: Int32;
+    c: Int32;
+    bitMask: UInt16;
+begin
+    if not FbActive then
+        return;
+    end if;
+    // 10x14 crisp white arrow with dark outline (MSB = left column)
+    border[0]  := $0200; rows[0]  := $0000;
+    border[1]  := $0300; rows[1]  := $0000;
+    border[2]  := $0280; rows[2]  := $0100;
+    border[3]  := $0240; rows[3]  := $0180;
+    border[4]  := $0220; rows[4]  := $01C0;
+    border[5]  := $0210; rows[5]  := $01E0;
+    border[6]  := $0208; rows[6]  := $01F0;
+    border[7]  := $0204; rows[7]  := $01F8;
+    border[8]  := $0202; rows[8]  := $01FC;
+    border[9]  := $023E; rows[9]  := $01C0;
+    border[10] := $02D0; rows[10] := $0120;
+    border[11] := $0310; rows[11] := $0020;
+    border[12] := $0028; rows[12] := $0010;
+    border[13] := $0038; rows[13] := $0000;
+
+    r := 0;
+    while r < 14 do
+        c := 0;
+        while c < 10 do
+            bitMask := ($0200 shr c) as UInt16;
+            if (rows[r] and bitMask) <> 0 then
+                FbPutPixel(mx + c, my + r, $00F8FAFC);
+            else if (border[r] and bitMask) <> 0 then
+                FbPutPixel(mx + c, my + r, $00090E1A);
+            end if;
+            c := c + 1;
+        end while;
+        r := r + 1;
+    end while;
+end FbDrawCursorSprite;
+
+procedure FbBlitRect(dstX: Int32; dstY: Int32; w: Int32; h: Int32; srcPixelsAddr: USize) is
+var
+    row: Int32;
+    col: Int32;
+    sx: Int32;
+    sy: Int32;
+    srcAddr: USize;
+    dstRowAddr: USize;
+    sp: ^UInt32;
+    dp: ^UInt32;
+    pxVal: UInt32;
+begin
+    if (not FbActive) or (srcPixelsAddr = 0) or (w <= 0) or (h <= 0) then
+        return;
+    end if;
+    row := 0;
+    while row < h do
+        sy := dstY + row;
+        if (sy >= 0) and (sy < FbCurHeight) then
+            dstRowAddr := FbTargetAddr() + ((sy as USize) * (FbCurPitch as USize));
+            col := 0;
+            while col < w do
+                sx := dstX + col;
+                if (sx >= 0) and (sx < FbCurWidth) then
+                    srcAddr := srcPixelsAddr + ((((row * w) + col) as USize) shl 2);
+                    unsafe
+                        sp := PtrFromAddr<UInt32>(srcAddr);
+                        pxVal := sp^;
+                        dp := PtrFromAddr<UInt32>(dstRowAddr + ((sx as USize) shl 2));
+                        VolatileWrite<UInt32>(dp, pxVal);
+                    end unsafe;
+                end if;
+                col := col + 1;
+            end while;
+        end if;
+        row := row + 1;
+    end while;
+end FbBlitRect;
+
 procedure FbDrawHeaderBar is
 var
     i: Int32;
@@ -252,7 +423,7 @@ var
     clearStart: Int32;
 begin
     // Move text rows [1 .. FB_ROWS - 1] up by 16 pixels using 64-bit transfers
-    dstAddr := FbBaseAddr + ((FB_HEADER_HEIGHT as USize) * (FB_PITCH as USize));
+    dstAddr := FbTargetAddr() + ((FB_HEADER_HEIGHT as USize) * (FB_PITCH as USize));
     srcAddr := dstAddr + ((16 as USize) * (FB_PITCH as USize));
     copyQwords := (((FB_ROWS - 1) * 16) as USize) * ((FB_PITCH div 8) as USize);
     unsafe
@@ -269,13 +440,150 @@ begin
     FbFillRect(0, clearStart, FB_WIDTH, FB_HEIGHT - clearStart, bgRgb);
 end FbScrollUp;
 
-procedure FbConsoleClear(bgIdx: UInt8) is
+procedure FbSbClearLine(ringLine: Int32; fgIdx: UInt8; bgIdx: UInt8) is
 var
-    bgRgb: UInt32;
+    base: Int32;
+    c: Int32;
+begin
+    base := ringLine * FB_COLS;
+    c := 0;
+    while c < FB_COLS do
+        FbSbChar[base + c] := 32;
+        FbSbFg[base + c] := fgIdx;
+        FbSbBg[base + c] := bgIdx;
+        c := c + 1;
+    end while;
+end FbSbClearLine;
+
+function FbSbLiveRingLine(screenRow: Int32) return Int32 is
+var
+    baseOff: Int32;
+begin
+    baseOff := FbSbTotalLines - FB_ROWS;
+    if baseOff < 0 then
+        baseOff := 0;
+    end if;
+    return (FbSbHeadLine + baseOff + screenRow) mod FB_SB_LINES;
+end FbSbLiveRingLine;
+
+procedure FbDrawScrollBadge is
+var
+    buf: array[24] of UInt8 := Default(array[24] of UInt8);
+    digits: array[10] of UInt8 := Default(array[10] of UInt8);
+    pos: Int32;
+    dLen: Int32;
+    n: Int32;
+    px: Int32;
+    i: Int32;
+    prefix: CStr;
+begin
+    if FbSbScrollOffset <= 0 then
+        return;
+    end if;
+    prefix := "[SCROLL -";
+    pos := 0;
+    while prefix[pos] <> '\0' do
+        buf[pos] := prefix[pos] as UInt8;
+        pos := pos + 1;
+    end while;
+
+    n := FbSbScrollOffset;
+    dLen := 0;
+    while (n > 0) and (dLen < 10) do
+        digits[dLen] := (48 + (n mod 10)) as UInt8;
+        n := n div 10;
+        dLen := dLen + 1;
+    end while;
+    while dLen > 0 do
+        dLen := dLen - 1;
+        buf[pos] := digits[dLen];
+        pos := pos + 1;
+    end while;
+    buf[pos] := 76; // 'L'
+    pos := pos + 1;
+    buf[pos] := 93; // ']'
+    pos := pos + 1;
+
+    px := FB_WIDTH - (pos * 8) - 8;
+    i := 0;
+    while i < pos do
+        FbDrawChar(px + (i * 8), 3, buf[i] as Char, $00FACC15, FB_HEADER_BG);
+        i := i + 1;
+    end while;
+end FbDrawScrollBadge;
+
+procedure FbRenderViewport is
+var
+    prevDb: Bool;
+    usedTempDb: Bool;
+    r: Int32;
+    c: Int32;
+    startLine: Int32;
+    ringLine: Int32;
+    idx: Int32;
+    px: Int32;
+    py: Int32;
 begin
     if not FbActive then
         return;
     end if;
+
+    prevDb := FbDoubleBuffer;
+    usedTempDb := false;
+    if (not prevDb) and (FbBackAddr <> 0) then
+        FbDoubleBuffer := true;
+        usedTempDb := true;
+    end if;
+
+    FbDrawHeaderBar();
+    FbDrawScrollBadge();
+
+    startLine := FbSbTotalLines - FB_ROWS - FbSbScrollOffset;
+    if startLine < 0 then
+        startLine := 0;
+    end if;
+
+    r := 0;
+    while r < FB_ROWS do
+        ringLine := (FbSbHeadLine + startLine + r) mod FB_SB_LINES;
+        py := FB_HEADER_HEIGHT + (r * 16);
+        c := 0;
+        while c < FB_COLS do
+            idx := (ringLine * FB_COLS) + c;
+            px := c * 8;
+            FbDrawChar(px, py, FbSbChar[idx] as Char, FbPaletteRgb(FbSbFg[idx]), FbPaletteRgb(FbSbBg[idx]));
+            c := c + 1;
+        end while;
+        r := r + 1;
+    end while;
+
+    if FbSbScrollOffset = 0 then
+        FbDrawCursorAt(FbCursorCol, FbCursorRow, FB_ACCENT_CYAN);
+    end if;
+
+    if usedTempDb then
+        FbPresent();
+        FbDoubleBuffer := prevDb;
+    end if;
+end FbRenderViewport;
+
+procedure FbConsoleClear(bgIdx: UInt8) is
+var
+    bgRgb: UInt32;
+    r: Int32;
+begin
+    if not FbActive then
+        return;
+    end if;
+    FbSbHeadLine := 0;
+    FbSbTotalLines := FB_ROWS;
+    FbSbScrollOffset := 0;
+    r := 0;
+    while r < FB_ROWS do
+        FbSbClearLine(r, 15, bgIdx);
+        r := r + 1;
+    end while;
+
     bgRgb := FbPaletteRgb(bgIdx);
     FbLastBgRgb := bgRgb;
     FbDrawHeaderBar();
@@ -285,15 +593,75 @@ begin
     FbDrawCursorAt(FbCursorCol, FbCursorRow, FB_ACCENT_CYAN);
 end FbConsoleClear;
 
+procedure FbConsoleScrollView(deltaLines: Int32) is
+var
+    maxOff: Int32;
+    newOff: Int32;
+begin
+    if not FbActive then
+        return;
+    end if;
+    maxOff := FbSbTotalLines - FB_ROWS;
+    if maxOff < 0 then
+        maxOff := 0;
+    end if;
+    newOff := FbSbScrollOffset + deltaLines;
+    if newOff < 0 then
+        newOff := 0;
+    end if;
+    if newOff > maxOff then
+        newOff := maxOff;
+    end if;
+    if newOff <> FbSbScrollOffset then
+        FbSbScrollOffset := newOff;
+        FbRenderViewport();
+    end if;
+end FbConsoleScrollView;
+
+function FbConsoleGetScrollOffset return Int32 is
+begin
+    return FbSbScrollOffset;
+end FbConsoleGetScrollOffset;
+
+function FbConsoleGetHistoryLines return Int32 is
+begin
+    return FbSbTotalLines;
+end FbConsoleGetHistoryLines;
+
+procedure FbConsoleSetCursor(col: Int32; row: Int32) is
+var
+    c: Int32;
+    r: Int32;
+begin
+    if not FbActive then
+        return;
+    end if;
+    FbDrawCursorAt(FbCursorCol, FbCursorRow, FbLastBgRgb);
+    c := col;
+    r := row;
+    if c < 0 then c := 0; end if;
+    if c >= FB_COLS then c := FB_COLS - 1; end if;
+    if r < 0 then r := 0; end if;
+    if r >= FB_ROWS then r := FB_ROWS - 1; end if;
+    FbCursorCol := c;
+    FbCursorRow := r;
+    FbDrawCursorAt(FbCursorCol, FbCursorRow, FB_ACCENT_CYAN);
+end FbConsoleSetCursor;
+
 procedure FbConsoleWriteChar(c: Char; fgIdx: UInt8; bgIdx: UInt8) is
 var
     fgRgb: UInt32;
     bgRgb: UInt32;
     px: Int32;
     py: Int32;
+    cellIdx: Int32;
 begin
     if not FbActive then
         return;
+    end if;
+    if FbSbScrollOffset > 0 then
+        FbSbScrollOffset := 0;
+        FbRenderViewport();
     end if;
     fgRgb := FbPaletteRgb(fgIdx);
     bgRgb := FbPaletteRgb(bgIdx);
@@ -316,11 +684,19 @@ begin
     else if c = '\b' then
         if FbCursorCol > 0 then
             FbCursorCol := FbCursorCol - 1;
+            cellIdx := (FbSbLiveRingLine(FbCursorRow) * FB_COLS) + FbCursorCol;
+            FbSbChar[cellIdx] := 32;
+            FbSbFg[cellIdx] := fgIdx;
+            FbSbBg[cellIdx] := bgIdx;
             px := FbCursorCol * 8;
             py := FB_HEADER_HEIGHT + (FbCursorRow * 16);
             FbDrawChar(px, py, ' ', fgRgb, bgRgb);
         end if;
     else
+        cellIdx := (FbSbLiveRingLine(FbCursorRow) * FB_COLS) + FbCursorCol;
+        FbSbChar[cellIdx] := c as UInt8;
+        FbSbFg[cellIdx] := fgIdx;
+        FbSbBg[cellIdx] := bgIdx;
         px := FbCursorCol * 8;
         py := FB_HEADER_HEIGHT + (FbCursorRow * 16);
         FbDrawChar(px, py, c, fgRgb, bgRgb);
@@ -332,6 +708,12 @@ begin
     end if;
 
     if FbCursorRow >= FB_ROWS then
+        if FbSbTotalLines < FB_SB_LINES then
+            FbSbTotalLines := FbSbTotalLines + 1;
+        else
+            FbSbHeadLine := (FbSbHeadLine + 1) mod FB_SB_LINES;
+        end if;
+        FbSbClearLine(FbSbLiveRingLine(FB_ROWS - 1), fgIdx, bgIdx);
         FbScrollUp(bgRgb);
         FbCursorRow := FB_ROWS - 1;
     end if;
@@ -349,6 +731,12 @@ var
 begin
     FbActive := false;
     FbBaseAddr := 0;
+    FbBackAddr := 0;
+    FbDoubleBuffer := false;
+    FbCurWidth := FB_WIDTH;
+    FbCurHeight := FB_HEIGHT;
+    FbCurPitch := FB_PITCH;
+    FbCurQwords := FB_SIZE_QWORDS;
     FbFontAddr := Font8x16Addr();
     FbCursorCol := 0;
     FbCursorRow := 0;
@@ -376,9 +764,9 @@ begin
         return;
     end if;
 
-    // Map 300 x 4 KB pages (640 x 480 x 4 B = 1,228,800 B)
+    // Map up to 469 x 4 KB pages (supports both 640x480x32 and 800x600x32)
     pageIdx := 0;
-    while pageIdx < FB_PAGES do
+    while pageIdx < FB_MAX_PAGES do
         if VmmVirtToPhys(fbPhys + (pageIdx shl 12)) = 0 then
             if not VmmMapPage(fbPhys + (pageIdx shl 12), fbPhys + (pageIdx shl 12), VMM_PRESENT or VMM_WRITABLE) then
                 return;
@@ -400,8 +788,39 @@ begin
 
     FbBaseAddr := fbPhys;
     FbActive := true;
+    FbBackAddr := PmmAllocContiguous(FB_MAX_PAGES);
+    FbDoubleBuffer := false;
     FbConsoleClear(1);  // COLOR_BLUE -> deep sapphire theme
 end FbInit;
+
+function FbSetMode(w: Int32; h: Int32) return Bool is
+var
+    qwords: USize;
+begin
+    if not FbActive then
+        return false;
+    end if;
+    if ((w <> 640) or (h <> 480)) and ((w <> 800) or (h <> 600)) then
+        return false;
+    end if;
+    qwords := ((w as USize) * (h as USize)) shr 1; // (w * h * 4) / 8
+
+    BgaWriteReg(BGA_REG_ENABLE, 0);
+    BgaWriteReg(BGA_REG_XRES, w as UInt16);
+    BgaWriteReg(BGA_REG_YRES, h as UInt16);
+    BgaWriteReg(BGA_REG_BPP, FB_BPP);
+    BgaWriteReg(BGA_REG_VIRT_W, w as UInt16);
+    BgaWriteReg(BGA_REG_VIRT_H, h as UInt16);
+    BgaWriteReg(BGA_REG_X_OFFSET, 0);
+    BgaWriteReg(BGA_REG_Y_OFFSET, 0);
+    BgaWriteReg(BGA_REG_ENABLE, BGA_ENABLED or BGA_LFB_ENABLED);
+
+    FbCurWidth := w;
+    FbCurHeight := h;
+    FbCurPitch := w * 4;
+    FbCurQwords := qwords;
+    return true;
+end FbSetMode;
 
 function FbIsActive return Bool is
 begin
@@ -413,14 +832,46 @@ begin
     return FbBaseAddr;
 end FbGetBaseAddr;
 
+function FbGetBackAddr return USize is
+begin
+    return FbBackAddr;
+end FbGetBackAddr;
+
+function FbIsDoubleBuffered return Bool is
+begin
+    return FbDoubleBuffer;
+end FbIsDoubleBuffered;
+
+procedure FbSetDoubleBuffer(enabled: Bool) is
+var
+    want: Bool;
+begin
+    if not FbActive then
+        FbDoubleBuffer := false;
+        return;
+    end if;
+    want := enabled and (FbBackAddr <> 0);
+    if want and (not FbDoubleBuffer) then
+        FbMemcpy64(FbBackAddr, FbBaseAddr, FbCurQwords);
+    end if;
+    FbDoubleBuffer := want;
+end FbSetDoubleBuffer;
+
+procedure FbPresent is
+begin
+    if FbActive and (FbBackAddr <> 0) then
+        FbMemcpy64(FbBaseAddr, FbBackAddr, FbCurQwords);
+    end if;
+end FbPresent;
+
 function FbGetWidth return UInt32 is
 begin
-    return FB_WIDTH;
+    return FbCurWidth as UInt32;
 end FbGetWidth;
 
 function FbGetHeight return UInt32 is
 begin
-    return FB_HEIGHT;
+    return FbCurHeight as UInt32;
 end FbGetHeight;
 
 function FbGetBpp return UInt32 is
@@ -430,7 +881,7 @@ end FbGetBpp;
 
 function FbGetPitch return UInt32 is
 begin
-    return FB_PITCH;
+    return FbCurPitch as UInt32;
 end FbGetPitch;
 
 function FbGetFontSize return USize is

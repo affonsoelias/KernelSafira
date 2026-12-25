@@ -3,9 +3,10 @@ module vfs;
 interface
 
 const
-    VFS_MAX_NODES = 32;
+    VFS_MAX_NODES = 64;
     VFS_NAME_MAX  = 64;
     VFS_TYPE_FILE = 1;
+    VFS_TYPE_DIR  = 2;
 
 type
     VfsOps = packed record
@@ -43,7 +44,14 @@ procedure VfsSetWritableBackend(
     readHandler: extern c function(nodeId: Int32; offset: USize; dst: ^UInt8; maxLen: USize) return USize;
     writeHandler: extern c function(nodeId: Int32; offset: USize; src: ^UInt8; len: USize) return USize
 );
+procedure VfsSetHierarchyBackend(
+    mkdirHandler: extern c function(namePtr: ^UInt8; nameLen: Int32) return Int32;
+    renameHandler: extern c function(backendId: Int32; newNamePtr: ^UInt8; newNameLen: Int32) return Bool
+);
+function VfsRegisterDir(nameSpan: Span<UInt8>; backendId: Int32) return Int32;
 function VfsGetNodeCount return Int32;
+function VfsGetNodeType(idx: Int32) return UInt8;
+function VfsIsDir(idx: Int32) return Bool;
 function VfsGetNodeSize(idx: Int32) return USize;
 function VfsGetNodeName(idx: Int32; outBuf: Span<UInt8>) return Int32;
 function VfsIsWritable(nodeIdx: Int32) return Bool;
@@ -51,17 +59,25 @@ function VfsFindBySpan(nameSpan: Span<UInt8>) return Int32;
 function VfsRead(nodeIdx: Int32; offset: USize; dst: ^UInt8; maxLen: USize) return USize;
 function VfsWrite(nodeIdx: Int32; offset: USize; src: ^UInt8; len: USize) return USize;
 function VfsCreateAndWrite(nameSpan: Span<UInt8>; src: ^UInt8; len: USize) return Int32;
+function VfsCreateDir(nameSpan: Span<UInt8>) return Int32;
+function VfsRename(oldSpan: Span<UInt8>; newSpan: Span<UInt8>) return Bool;
 function VfsRemoveBySpan(nameSpan: Span<UInt8>) return Bool;
+function VfsMoveToTrash(nameSpan: Span<UInt8>) return Bool;
+function VfsRestoreFromTrash(trashNameSpan: Span<UInt8>) return Bool;
+function VfsEmptyTrash return Int32;
+function VfsGetTrashCount return Int32;
 
 implementation
 
 var
-    VfsNodes: array[32] of VfsNode;
+    VfsNodes: array[64] of VfsNode;
     VfsCount: Int32;
     VfsCreateFn: extern c function(namePtr: ^UInt8; nameLen: Int32; src: ^UInt8; len: USize) return Int32;
     VfsRemoveFn: extern c function(backendId: Int32) return Bool;
     VfsBackendReadFn: extern c function(nodeId: Int32; offset: USize; dst: ^UInt8; maxLen: USize) return USize;
     VfsBackendWriteFn: extern c function(nodeId: Int32; offset: USize; src: ^UInt8; len: USize) return USize;
+    VfsMkdirFn: extern c function(namePtr: ^UInt8; nameLen: Int32) return Int32;
+    VfsRenameFn: extern c function(backendId: Int32; newNamePtr: ^UInt8; newNameLen: Int32) return Bool;
 
 procedure VfsInit is
 var
@@ -73,6 +89,8 @@ begin
     VfsRemoveFn := nil;
     VfsBackendReadFn := nil;
     VfsBackendWriteFn := nil;
+    VfsMkdirFn := nil;
+    VfsRenameFn := nil;
     for i := 0 to VFS_MAX_NODES - 1 do
         VfsNodes[i].used := false;
         VfsNodes[i].nodeType := 0;
@@ -152,6 +170,64 @@ begin
     VfsBackendReadFn := readHandler;
     VfsBackendWriteFn := writeHandler;
 end VfsSetWritableBackend;
+
+procedure VfsSetHierarchyBackend(
+    mkdirHandler: extern c function(namePtr: ^UInt8; nameLen: Int32) return Int32;
+    renameHandler: extern c function(backendId: Int32; newNamePtr: ^UInt8; newNameLen: Int32) return Bool
+) is
+begin
+    VfsMkdirFn := mkdirHandler;
+    VfsRenameFn := renameHandler;
+end VfsSetHierarchyBackend;
+
+function VfsRegisterDir(nameSpan: Span<UInt8>; backendId: Int32) return Int32 is
+var
+    idx: Int32;
+    nLen: Int32;
+    i: Int32;
+begin
+    if VfsCount >= VFS_MAX_NODES then
+        return -1;
+    end if;
+    nLen := nameSpan.len as Int32;
+    if (nLen <= 0) or (nLen >= VFS_NAME_MAX) then
+        return -1;
+    end if;
+
+    idx := VfsCount;
+    VfsCount := VfsCount + 1;
+
+    VfsNodes[idx].used := true;
+    VfsNodes[idx].nodeType := VFS_TYPE_DIR;
+    VfsNodes[idx].nameLen := nLen as UInt16;
+    VfsNodes[idx].backendId := backendId;
+    VfsNodes[idx].size := 0;
+    VfsNodes[idx].ops.readFn := nil;
+    // Mark writable so empty directories can be removed via VfsRemoveBySpan
+    VfsNodes[idx].ops.writeFn := VfsBackendWriteFn;
+
+    for i := 0 to VFS_NAME_MAX - 1 do
+        if i < nLen then
+            VfsNodes[idx].name[i] := nameSpan[i];
+        else
+            VfsNodes[idx].name[i] := 0;
+        end if;
+    end for;
+    return idx;
+end VfsRegisterDir;
+
+function VfsGetNodeType(idx: Int32) return UInt8 is
+begin
+    if (idx < 0) or (idx >= VfsCount) or (not VfsNodes[idx].used) then
+        return 0;
+    end if;
+    return VfsNodes[idx].nodeType;
+end VfsGetNodeType;
+
+function VfsIsDir(idx: Int32) return Bool is
+begin
+    return VfsGetNodeType(idx) = VFS_TYPE_DIR;
+end VfsIsDir;
 
 function VfsIsWritable(nodeIdx: Int32) return Bool is
 begin
@@ -320,11 +396,86 @@ begin
     );
 end VfsCreateAndWrite;
 
+function VfsCreateDir(nameSpan: Span<UInt8>) return Int32 is
+var
+    nLen: Int32;
+    i: Int32;
+    nameBuf: array[64] of UInt8 := Default(array[64] of UInt8);
+    backendId: Int32;
+    mk: extern c function(namePtr: ^UInt8; nameLen: Int32) return Int32;
+begin
+    nLen := nameSpan.len as Int32;
+    if (nLen <= 0) or (nLen >= 48) then
+        return -1;
+    end if;
+    if VfsFindBySpan(nameSpan) >= 0 then
+        return -1;
+    end if;
+    mk := VfsMkdirFn;
+    if (mk = nil) or (VfsCount >= VFS_MAX_NODES) then
+        return -1;
+    end if;
+    for i := 0 to nLen - 1 do
+        nameBuf[i] := nameSpan[i];
+    end for;
+    unsafe
+        backendId := mk(PtrFromAddr<UInt8>(AddrOf(@nameBuf[0])), nLen);
+    end unsafe;
+    if backendId < 0 then
+        return -1;
+    end if;
+    return VfsRegisterDir(SubSpan(SpanFromArray(nameBuf), 0, nLen), backendId);
+end VfsCreateDir;
+
+function VfsRename(oldSpan: Span<UInt8>; newSpan: Span<UInt8>) return Bool is
+var
+    idx: Int32;
+    newLen: Int32;
+    i: Int32;
+    nameBuf: array[64] of UInt8 := Default(array[64] of UInt8);
+    rn: extern c function(backendId: Int32; newNamePtr: ^UInt8; newNameLen: Int32) return Bool;
+begin
+    newLen := newSpan.len as Int32;
+    if (newLen <= 0) or (newLen >= 48) then
+        return false;
+    end if;
+    idx := VfsFindBySpan(oldSpan);
+    if (idx < 0) or (VfsNodes[idx].ops.writeFn = nil) then
+        return false;
+    end if;
+    if VfsFindBySpan(newSpan) >= 0 then
+        return false;
+    end if;
+    rn := VfsRenameFn;
+    if rn = nil then
+        return false;
+    end if;
+    for i := 0 to newLen - 1 do
+        nameBuf[i] := newSpan[i];
+    end for;
+    unsafe
+        if not rn(VfsNodes[idx].backendId, PtrFromAddr<UInt8>(AddrOf(@nameBuf[0])), newLen) then
+            return false;
+        end if;
+    end unsafe;
+    VfsNodes[idx].nameLen := newLen as UInt16;
+    for i := 0 to VFS_NAME_MAX - 1 do
+        if i < newLen then
+            VfsNodes[idx].name[i] := nameBuf[i];
+        else
+            VfsNodes[idx].name[i] := 0;
+        end if;
+    end for;
+    return true;
+end VfsRename;
+
 function VfsRemoveBySpan(nameSpan: Span<UInt8>) return Bool is
 var
     idx: Int32;
     k: Int32;
     j: Int32;
+    dirLen: Int32;
+    matched: Bool;
     rem: extern c function(backendId: Int32) return Bool;
 begin
     idx := VfsFindBySpan(nameSpan);
@@ -334,6 +485,26 @@ begin
     if VfsNodes[idx].ops.writeFn = nil then
         // Refuse removing read-only files (e.g., TarFS)
         return false;
+    end if;
+    if VfsNodes[idx].nodeType = VFS_TYPE_DIR then
+        // Refuse removing non-empty directories
+        dirLen := VfsNodes[idx].nameLen as Int32;
+        for k := 0 to VfsCount - 1 do
+            if (k <> idx) and VfsNodes[k].used and ((VfsNodes[k].nameLen as Int32) > dirLen) then
+                if VfsNodes[k].name[dirLen] = 47 then
+                    matched := true;
+                    for j := 0 to dirLen - 1 do
+                        if VfsNodes[k].name[j] <> VfsNodes[idx].name[j] then
+                            matched := false;
+                            break;
+                        end if;
+                    end for;
+                    if matched then
+                        return false;
+                    end if;
+                end if;
+            end if;
+        end for;
     end if;
     rem := VfsRemoveFn;
     if rem = nil then
@@ -363,5 +534,259 @@ begin
 
     return true;
 end VfsRemoveBySpan;
+
+function VfsSpanEqualsCStr(sp: Span<UInt8>; lit: CStr) return Bool is
+var
+    litLen: Int32;
+    i: Int32;
+begin
+    litLen := 0;
+    while lit[litLen] <> '\0' do
+        litLen := litLen + 1;
+    end while;
+    if (sp.len as Int32) <> litLen then
+        return false;
+    end if;
+    i := 0;
+    while i < litLen do
+        if sp[i] <> (lit[i] as UInt8) then
+            return false;
+        end if;
+        i := i + 1;
+    end while;
+    return true;
+end VfsSpanEqualsCStr;
+
+function VfsSpanStartsWithCStr(sp: Span<UInt8>; lit: CStr) return Bool is
+var
+    litLen: Int32;
+    i: Int32;
+begin
+    litLen := 0;
+    while lit[litLen] <> '\0' do
+        litLen := litLen + 1;
+    end while;
+    if (sp.len as Int32) < litLen then
+        return false;
+    end if;
+    i := 0;
+    while i < litLen do
+        if sp[i] <> (lit[i] as UInt8) then
+            return false;
+        end if;
+        i := i + 1;
+    end while;
+    return true;
+end VfsSpanStartsWithCStr;
+
+function VfsNodeStartsWithCStr(idx: Int32; lit: CStr) return Bool is
+var
+    litLen: Int32;
+    i: Int32;
+begin
+    if (idx < 0) or (idx >= VfsCount) or (not VfsNodes[idx].used) then
+        return false;
+    end if;
+    litLen := 0;
+    while lit[litLen] <> '\0' do
+        litLen := litLen + 1;
+    end while;
+    if (VfsNodes[idx].nameLen as Int32) < litLen then
+        return false;
+    end if;
+    i := 0;
+    while i < litLen do
+        if VfsNodes[idx].name[i] <> (lit[i] as UInt8) then
+            return false;
+        end if;
+        i := i + 1;
+    end while;
+    return true;
+end VfsNodeStartsWithCStr;
+
+function VfsFillCStr(dst: Span<UInt8>; lit: CStr) return Int32 is
+var
+    i: Int32;
+begin
+    i := 0;
+    while (lit[i] <> '\0') and (i < (dst.len as Int32)) do
+        dst[i] := lit[i] as UInt8;
+        i := i + 1;
+    end while;
+    return i;
+end VfsFillCStr;
+
+function VfsGetTrashCount return Int32 is
+var
+    i: Int32;
+    cnt: Int32;
+begin
+    cnt := 0;
+    for i := 0 to VfsCount - 1 do
+        if VfsNodeStartsWithCStr(i, "trash/") then
+            cnt := cnt + 1;
+        end if;
+    end for;
+    return cnt;
+end VfsGetTrashCount;
+
+function VfsMoveToTrash(nameSpan: Span<UInt8>) return Bool is
+var
+    idx: Int32;
+    nLen: Int32;
+    k: Int32;
+    j: Int32;
+    matched: Bool;
+    trashDirBuf: array[16] of UInt8 := Default(array[16] of UInt8);
+    trashDirLen: Int32;
+    dstBuf: array[64] of UInt8 := Default(array[64] of UInt8);
+    dstLen: Int32;
+    b: UInt8;
+    existingTrash: Int32;
+begin
+    idx := VfsFindBySpan(nameSpan);
+    if (idx < 0) or (not VfsIsWritable(idx)) then
+        return false;
+    end if;
+    if VfsSpanEqualsCStr(nameSpan, "trash") or VfsSpanStartsWithCStr(nameSpan, "trash/") then
+        return false;
+    end if;
+
+    nLen := nameSpan.len as Int32;
+    if (nLen <= 0) or ((nLen + 6) >= 48) then
+        return false;
+    end if;
+
+    if VfsNodes[idx].nodeType = VFS_TYPE_DIR then
+        for k := 0 to VfsCount - 1 do
+            if (k <> idx) and VfsNodes[k].used and ((VfsNodes[k].nameLen as Int32) > nLen) then
+                if VfsNodes[k].name[nLen] = 47 then
+                    matched := true;
+                    for j := 0 to nLen - 1 do
+                        if VfsNodes[k].name[j] <> nameSpan[j] then
+                            matched := false;
+                            break;
+                        end if;
+                    end for;
+                    if matched then
+                        return false;
+                    end if;
+                end if;
+            end if;
+        end for;
+    end if;
+
+    trashDirLen := VfsFillCStr(SpanFromArray(trashDirBuf), "trash");
+    if VfsFindBySpan(SubSpan(SpanFromArray(trashDirBuf), 0, trashDirLen)) < 0 then
+        if VfsCreateDir(SubSpan(SpanFromArray(trashDirBuf), 0, trashDirLen)) < 0 then
+            return false;
+        end if;
+    end if;
+
+    dstLen := VfsFillCStr(SpanFromArray(dstBuf), "trash/");
+    for k := 0 to nLen - 1 do
+        b := nameSpan[k];
+        if b = 47 then
+            dstBuf[dstLen] := 126; // encode '/' as '~'
+        else
+            dstBuf[dstLen] := b;
+        end if;
+        dstLen := dstLen + 1;
+    end for;
+
+    existingTrash := VfsFindBySpan(SubSpan(SpanFromArray(dstBuf), 0, dstLen));
+    if existingTrash >= 0 then
+        if not VfsRemoveBySpan(SubSpan(SpanFromArray(dstBuf), 0, dstLen)) then
+            return false;
+        end if;
+    end if;
+
+    return VfsRename(nameSpan, SubSpan(SpanFromArray(dstBuf), 0, dstLen));
+end VfsMoveToTrash;
+
+function VfsRestoreFromTrash(trashNameSpan: Span<UInt8>) return Bool is
+var
+    tLen: Int32;
+    origBuf: array[64] of UInt8 := Default(array[64] of UInt8);
+    origLen: Int32;
+    lastSlash: Int32;
+    i: Int32;
+    b: UInt8;
+begin
+    tLen := trashNameSpan.len as Int32;
+    if (tLen <= 6) or (not VfsSpanStartsWithCStr(trashNameSpan, "trash/")) then
+        return false;
+    end if;
+    if VfsFindBySpan(trashNameSpan) < 0 then
+        return false;
+    end if;
+
+    origLen := 0;
+    lastSlash := -1;
+    for i := 6 to tLen - 1 do
+        b := trashNameSpan[i];
+        if b = 126 then
+            b := 47;
+            lastSlash := origLen;
+        else if b = 47 then
+            lastSlash := origLen;
+        end if;
+        origBuf[origLen] := b;
+        origLen := origLen + 1;
+    end for;
+
+    if lastSlash > 0 then
+        if VfsFindBySpan(SubSpan(SpanFromArray(origBuf), 0, lastSlash)) < 0 then
+            VfsCreateDir(SubSpan(SpanFromArray(origBuf), 0, lastSlash));
+        end if;
+    end if;
+
+    return VfsRename(trashNameSpan, SubSpan(SpanFromArray(origBuf), 0, origLen));
+end VfsRestoreFromTrash;
+
+function VfsEmptyTrash return Int32 is
+var
+    removed: Int32;
+    found: Bool;
+    i: Int32;
+    nLen: Int32;
+    tmpBuf: array[64] of UInt8 := Default(array[64] of UInt8);
+begin
+    removed := 0;
+
+    // Pass 1: remove all files under trash/
+    found := true;
+    while found do
+        found := false;
+        for i := 0 to VfsCount - 1 do
+            if VfsNodeStartsWithCStr(i, "trash/") and (not VfsIsDir(i)) then
+                nLen := VfsGetNodeName(i, SpanFromArray(tmpBuf));
+                if (nLen > 0) and VfsRemoveBySpan(SubSpan(SpanFromArray(tmpBuf), 0, nLen)) then
+                    removed := removed + 1;
+                    found := true;
+                    break;
+                end if;
+            end if;
+        end for;
+    end while;
+
+    // Pass 2: remove any empty directories under trash/
+    found := true;
+    while found do
+        found := false;
+        for i := 0 to VfsCount - 1 do
+            if VfsNodeStartsWithCStr(i, "trash/") and VfsIsDir(i) then
+                nLen := VfsGetNodeName(i, SpanFromArray(tmpBuf));
+                if (nLen > 0) and VfsRemoveBySpan(SubSpan(SpanFromArray(tmpBuf), 0, nLen)) then
+                    removed := removed + 1;
+                    found := true;
+                    break;
+                end if;
+            end if;
+        end for;
+    end while;
+
+    return removed;
+end VfsEmptyTrash;
 
 end vfs.

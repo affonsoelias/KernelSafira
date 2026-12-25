@@ -196,7 +196,7 @@ begin
     Exit(false);
   end;
   cmdReg := PciConfigRead32(PciDevices[idx].bus, PciDevices[idx].slot, PciDevices[idx].func, $04);
-  cmdReg := (cmdReg or $06);
+  cmdReg := (cmdReg or $07);
   PciConfigWrite32(PciDevices[idx].bus, PciDevices[idx].slot, PciDevices[idx].func, $04, cmdReg);
   Exit(true);
 end;

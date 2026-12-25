@@ -9,6 +9,17 @@ const
     KBD_DATA_PORT   = $0060;
     KBD_BUFFER_SIZE = 128;
 
+    KEY_UP          = 128;
+    KEY_DOWN        = 129;
+    KEY_LEFT        = 130;
+    KEY_RIGHT       = 131;
+    KEY_HOME        = 132;
+    KEY_END         = 133;
+    KEY_PGUP        = 134;
+    KEY_PGDN        = 135;
+    KEY_SHIFT_UP    = 136;
+    KEY_SHIFT_DN    = 137;
+
 procedure KeyboardInit;
 procedure KeyboardOnIrq;
 function KeyboardPushChar(c: Char) return Bool;
@@ -25,6 +36,8 @@ const
 
 var
     ShiftPressed: Bool;
+    CtrlPressed: Bool;
+    ExtendedPrefix: Bool;
     KeyEventCount: UInt64;
     KbdBuffer: array[128] of Char;
     KbdHead: UInt32;
@@ -46,6 +59,8 @@ var
     i: Int32;
 begin
     ShiftPressed := false;
+    CtrlPressed := false;
+    ExtendedPrefix := false;
     KeyEventCount := 0;
     KbdHead := 0;
     KbdTail := 0;
@@ -117,8 +132,63 @@ procedure KeyboardOnIrq is
 var
     scancode: UInt8;
     ch: Char;
+    lowCh: UInt8;
 begin
+    // Do not consume PS/2 AUX (mouse) bytes during keyboard IRQ
+    if (InPortB($0064) and $20) <> 0 then
+        return;
+    end if;
+
     scancode := InPortB(KBD_DATA_PORT);
+
+    // Extended 0xE0 prefix (arrows, Home, End, Delete, Right Ctrl)
+    if scancode = $E0 then
+        ExtendedPrefix := true;
+        return;
+    end if;
+
+    if ExtendedPrefix then
+        ExtendedPrefix := false;
+        if scancode = $1D then
+            CtrlPressed := true;
+            return;
+        else if scancode = $9D then
+            CtrlPressed := false;
+            return;
+        end if;
+        if (scancode and $80) <> 0 then
+            return;
+        end if;
+        KeyEventCount := KeyEventCount + 1;
+        if scancode = $48 then
+            if ShiftPressed then
+                KeyboardPushChar(KEY_SHIFT_UP as Char);
+            else
+                KeyboardPushChar(KEY_UP as Char);
+            end if;
+        else if scancode = $50 then
+            if ShiftPressed then
+                KeyboardPushChar(KEY_SHIFT_DN as Char);
+            else
+                KeyboardPushChar(KEY_DOWN as Char);
+            end if;
+        else if scancode = $49 then
+            KeyboardPushChar(KEY_PGUP as Char);   // PageUp
+        else if scancode = $51 then
+            KeyboardPushChar(KEY_PGDN as Char);   // PageDown
+        else if scancode = $4B then
+            KeyboardPushChar(KEY_LEFT as Char);   // Left
+        else if scancode = $4D then
+            KeyboardPushChar(KEY_RIGHT as Char);  // Right
+        else if scancode = $47 then
+            KeyboardPushChar(KEY_HOME as Char);   // Home
+        else if scancode = $4F then
+            KeyboardPushChar(KEY_END as Char);    // End
+        else if scancode = $53 then
+            KeyboardPushChar(127 as Char);        // Delete
+        end if;
+        return;
+    end if;
 
     // Left/Right Shift make ($2A / $36) and break ($AA / $B6)
     if (scancode = $2A) or (scancode = $36) then
@@ -126,6 +196,12 @@ begin
         return;
     else if (scancode = $AA) or (scancode = $B6) then
         ShiftPressed := false;
+        return;
+    else if scancode = $1D then
+        CtrlPressed := true;
+        return;
+    else if scancode = $9D then
+        CtrlPressed := false;
         return;
     end if;
 
@@ -136,7 +212,10 @@ begin
 
     KeyEventCount := KeyEventCount + 1;
 
-    if scancode = $1C then
+    if scancode = $01 then
+        KeyboardPushChar(27 as Char);  // Esc
+        return;
+    else if scancode = $1C then
         KeyboardPushChar('\n');
         return;
     else if scancode = $0E then
@@ -155,6 +234,13 @@ begin
        ((scancode >= $10) and (scancode <= $1B)) or
        ((scancode >= $1E) and (scancode <= $29)) or
        ((scancode >= $2B) and (scancode <= $35)) then
+        if CtrlPressed then
+            lowCh := KEYMAP_LOWER[scancode] as UInt8;
+            if (lowCh >= 97) and (lowCh <= 122) then
+                KeyboardPushChar((lowCh - 96) as Char);  // Ctrl+A..Z -> 1..26
+                return;
+            end if;
+        end if;
         if ShiftPressed then
             ch := KEYMAP_UPPER[scancode];
         else

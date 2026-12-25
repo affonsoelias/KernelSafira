@@ -7,26 +7,67 @@ unit apic;
 interface
 
 uses
-  ports, spinlock, pit, pmm, vmm, acpi;
+  ports, spinlock, gdt, pic, pit, pmm, vmm, acpi;
 
 const
+  APIC_MAX_CPUS = 4;
   AP_TRAMPOLINE_PHYS = $8000;
   AP_MAILBOX_PHYS = $8F00;
   AP_STACK_PAGES = 4;
   AP_STACK_SIZE = 16384;
   SMP_ITERS_PER_CPU = 1000;
+  MSR_IA32_GS_BASE = $C0000101;
   LAPIC_REG_ID = $0020;
   LAPIC_REG_TPR = $0080;
+  LAPIC_REG_EOI = $00B0;
   LAPIC_REG_SVR = $00F0;
   LAPIC_REG_ICR_LO = $0300;
   LAPIC_REG_ICR_HI = $0310;
+  LAPIC_REG_LVT_TMR = $0320;
+  LAPIC_REG_TMR_INIT = $0380;
+  LAPIC_REG_TMR_CURR = $0390;
+  LAPIC_REG_TMR_DIV = $03E0;
   LAPIC_SVR_ENABLE = $000001FF;
   ICR_INIT_ASSERT = $0000C500;
   ICR_INIT_DEASSERT = $00008500;
   ICR_SIPI_VEC08 = $00004608;
+  APIC_VEC_TIMER = 64;
+  APIC_VEC_IPI = 65;
+  APIC_VEC_SPURIOUS = 255;
+
+type
+  PPerCpuBlock = ^TPerCpuBlock;
+  PTPerCpuBlock = ^TPerCpuBlock;
+  TPerCpuBlock = packed record
+    cpuIdx: UInt32;
+    apicId: UInt32;
+    lapicTicks: UInt64;
+    ipiCount: UInt64;
+    schedRuns: UInt64;
+  end;
+
+
+function PerCpuBlock(const A_cpuIdx: UInt32; const A_apicId: UInt32; const A_lapicTicks: UInt64; const A_ipiCount: UInt64; const A_schedRuns: UInt64): TPerCpuBlock;
 
 procedure ApicInit();
+procedure ApicSetIdtPtr(const ptrAddr: PtrUInt);
 function ApicIsEnabled(): Boolean;
+function ApicIsIoApicActive(): Boolean;
+function ApicEnableIoApic(): Boolean;
+procedure ApicStartTimers();
+procedure ApicSendEoi();
+procedure ApicOnTimerTick(const cpuIdx: UInt32);
+procedure ApicOnIpi(const cpuIdx: UInt32);
+procedure ApicSendIpi(const targetCpuIdx: UInt32; const vec: UInt8);
+procedure ApicSendTlbShootdown(const virtAddr: PtrUInt);
+procedure ApicRecordSchedRun(const cpuIdx: UInt32);
+function ApicGetCurrentCpuIdx(): UInt32;
+function ApicGetPerCpuAddr(const cpuIdx: UInt32): PtrUInt;
+function ApicGetLapicTicks(const cpuIdx: UInt32): UInt64;
+function ApicGetIpiCount(const cpuIdx: UInt32): UInt64;
+function ApicGetCpuSchedRuns(const cpuIdx: UInt32): UInt64;
+function ApicGetCpuApicId(const cpuIdx: UInt32): UInt32;
+function ApicGetIdleSeq(const cpuIdx: UInt32): UInt64;
 function ApicGetBspId(): UInt8;
 function ApicGetLapicAddr(): PtrUInt;
 function ApicGetIoApicAddr(): PtrUInt;
@@ -39,29 +80,57 @@ implementation
 
 var
   ApicEnabled: Boolean;
+  IoApicActive: Boolean;
+  PerCpuReady: Boolean;
   LapicBase: PtrUInt;
   IoApicBase: PtrUInt;
   IoApicMaxRedir: UInt32;
   BspApicId: UInt8;
+  SharedIdtPtrAddr: PtrUInt;
+  LapicTimerInitVal: UInt32;
   SmpTestLock: TSpinLock;
   SmpOnlineCount: UInt32;
   SmpGoFlag: UInt32;
   SmpDoneCount: UInt32;
+  SmpSchedStart: UInt32;
   SmpSharedCounter: UInt64;
+  PerCpuBlocks: array[0..3] of TPerCpuBlock;
+  ApIdleSeq: array[0..3] of UInt64;
+  TlbShootdownAddr: PtrUInt;
+  TlbShootdownAck: UInt32;
+  TlbLock: TSpinLock;
 
 function ApTrampolineAddr(): PtrUInt; cdecl; external name 'ap_trampoline_addr';
 function ApTrampolineSize(): PtrUInt; cdecl; external name 'ap_trampoline_size';
+procedure CpuWrmsr(msr: UInt32; val: UInt64); cdecl; external name 'cpu_wrmsr';
+function CpuReadGsU32(off: PtrUInt): UInt32; cdecl; external name 'cpu_read_gs_u32';
+procedure ApicIdtLoad(ptrAddr: PtrUInt); cdecl; external name 'idt_load';
+procedure ApicFpuInit(); cdecl; external name 'fpu_init';
+procedure ApicInvlpg(virtAddr: PtrUInt); cdecl; external name 'vmm_invlpg';
 function SmpLockPtr(): PTSpinLock; forward;
+function TlbLockPtr(): PTSpinLock; forward;
 function SmpOnlinePtr(): PUInt32; forward;
 function SmpGoPtr(): PUInt32; forward;
 function SmpDonePtr(): PUInt32; forward;
 function LapicRead(const regOffset: PtrUInt): UInt32; forward;
 procedure LapicWrite(const regOffset: PtrUInt; const val: UInt32); forward;
 function IoApicRead(const reg: UInt32): UInt32; forward;
+procedure IoApicWrite(const reg: UInt32; const val: UInt32); forward;
+procedure IoApicRouteIrq(const gsi: UInt32; const vec: UInt8; const destApicId: UInt8); forward;
+procedure ApicWriteGsBase(const cpuIdx: UInt32); forward;
 procedure WaitPitTicks(const ticks: UInt64); forward;
 procedure WriteMailboxQword(const offset: PtrUInt; const val: UInt64); forward;
 procedure CopyTrampoline(); forward;
 procedure RunSmpCounterWork(); forward;
+
+function PerCpuBlock(const A_cpuIdx: UInt32; const A_apicId: UInt32; const A_lapicTicks: UInt64; const A_ipiCount: UInt64; const A_schedRuns: UInt64): TPerCpuBlock;
+begin
+  Result.cpuIdx := A_cpuIdx;
+  Result.apicId := A_apicId;
+  Result.lapicTicks := A_lapicTicks;
+  Result.ipiCount := A_ipiCount;
+  Result.schedRuns := A_schedRuns;
+end;
 
 {$PUSH}{$OPTIMIZATION OFF}
 function DelSafeVolatileRead_UInt32(const P: PUInt32): UInt32; begin Result := P^; end;
@@ -118,6 +187,69 @@ begin
 end;
 {$ENDIF}
 
+function DelSafeAtomicLoad_UInt64(const P: Pointer): UInt64;
+{$IFDEF CPUX86_64}
+begin
+  asm
+    mov r10, P
+    mov rax, [r10]
+    lfence
+    mov Result, rax
+  end ['rax', 'r10'];
+end;
+{$ELSE}
+begin
+  Result := InterlockedExchangeAdd64(PQWord(P)^, 0);
+end;
+{$ENDIF}
+
+function DelSafeAtomicFetchAdd_UInt64(const P: Pointer; const D: UInt64): UInt64;
+{$IFDEF CPUX86_64}
+begin
+  asm
+    mov r10, P
+    mov rax, D
+    lock xadd [r10], rax
+    mov Result, rax
+  end ['rax', 'r10'];
+end;
+{$ELSE}
+begin
+  Result := InterlockedExchangeAdd64(PQWord(P)^, D);
+end;
+{$ENDIF}
+
+function DelSafeAtomicLoad_USize(const P: Pointer): PtrUInt;
+{$IFDEF CPUX86_64}
+begin
+  asm
+    mov r10, P
+    mov rax, [r10]
+    lfence
+    mov Result, rax
+  end ['rax', 'r10'];
+end;
+{$ELSE}
+begin
+  {$IFDEF CPU64}Result := PtrUInt(InterlockedExchangeAdd64(PQWord(P)^, 0));{$ELSE}Result := PtrUInt(InterlockedExchangeAdd(PDWord(P)^, 0));{$ENDIF}
+end;
+{$ENDIF}
+
+procedure DelSafeAtomicStore_USize(const P: Pointer; const V: PtrUInt);
+{$IFDEF CPUX86_64}
+begin
+  asm
+    mov r10, P
+    mov rax, V
+    xchg [r10], rax
+  end ['rax', 'r10'];
+end;
+{$ELSE}
+begin
+  {$IFDEF CPU64}InterlockedExchange64(PQWord(P)^, QWord(V));{$ELSE}InterlockedExchange(PDWord(P)^, DWord(V));{$ENDIF}
+end;
+{$ENDIF}
+
 procedure DelSafeMemoryFence;
 {$IFDEF CPUX86_64}begin asm mfence end; end;{$ELSE}begin ReadWriteBarrier; end;{$ENDIF}
 
@@ -130,6 +262,8 @@ procedure ApicInit();
 var
   cpuCount: Int32;
   i: Int32;
+  j: Int32;
+  nextCpuIdx: UInt32;
   targetId: UInt8;
   stackBase: PtrUInt;
   prevOnline: UInt32;
@@ -137,10 +271,25 @@ var
   expectedDone: UInt32;
 begin
   ApicEnabled := false;
+  IoApicActive := false;
+  PerCpuReady := false;
   LapicBase := 0;
   IoApicBase := 0;
   IoApicMaxRedir := 0;
   BspApicId := 0;
+  LapicTimerInitVal := 1000000;
+  TlbShootdownAddr := 0;
+  TlbShootdownAck := 0;
+  SpinLockInit(TlbLockPtr());
+  for j := 0 to (APIC_MAX_CPUS - 1) do
+  begin
+    PerCpuBlocks[j].cpuIdx := UInt32(j);
+    PerCpuBlocks[j].apicId := 0;
+    PerCpuBlocks[j].lapicTicks := 0;
+    PerCpuBlocks[j].ipiCount := 0;
+    PerCpuBlocks[j].schedRuns := 0;
+    ApIdleSeq[j] := 0;
+  end;
   if (not AcpiIsPresent()) then
   begin
     Exit;
@@ -175,6 +324,10 @@ begin
   LapicWrite(LAPIC_REG_TPR, 0);
   LapicWrite(LAPIC_REG_SVR, LAPIC_SVR_ENABLE);
   BspApicId := UInt8((LapicRead(LAPIC_REG_ID) shr 24));
+  PerCpuBlocks[0].cpuIdx := 0;
+  PerCpuBlocks[0].apicId := UInt32(BspApicId);
+  ApicWriteGsBase(0);
+  PerCpuReady := true;
   ApicEnabled := true;
   SpinLockInit(SmpLockPtr());
   // unsafe block
@@ -182,15 +335,19 @@ begin
     DelSafeAtomicStore_UInt32(Pointer(SmpOnlinePtr()), UInt32(1));
     DelSafeAtomicStore_UInt32(Pointer(SmpGoPtr()), UInt32(0));
     DelSafeAtomicStore_UInt32(Pointer(SmpDonePtr()), UInt32(0));
+    DelSafeAtomicStore_UInt32(Pointer((@SmpSchedStart)), UInt32(0));
   end;
   SmpSharedCounter := 0;
   CopyTrampoline();
+  nextCpuIdx := 1;
   cpuCount := AcpiGetCpuCount();
   for i := 0 to (cpuCount - 1) do
   begin
     targetId := AcpiGetCpuApicId(i);
-    if (targetId <> BspApicId) then
+    if ((targetId <> BspApicId) and (nextCpuIdx < APIC_MAX_CPUS)) then
     begin
+      PerCpuBlocks[nextCpuIdx].cpuIdx := nextCpuIdx;
+      PerCpuBlocks[nextCpuIdx].apicId := UInt32(targetId);
       stackBase := PmmAllocContiguous(AP_STACK_PAGES);
       if (stackBase <> 0) then
       begin
@@ -232,6 +389,13 @@ begin
             end;
           end;
         end;
+        // unsafe block
+        begin
+          if (DelSafeAtomicLoad_UInt32(Pointer(SmpOnlinePtr())) > prevOnline) then
+          begin
+            nextCpuIdx := (nextCpuIdx + 1);
+          end;
+        end;
       end;
     end;
   end;
@@ -253,9 +417,280 @@ begin
   DelSafeMemoryFence();
 end;
 
+procedure ApicSetIdtPtr(const ptrAddr: PtrUInt);
+begin
+  SharedIdtPtrAddr := ptrAddr;
+  DelSafeMemoryFence();
+end;
+
 function ApicIsEnabled(): Boolean;
 begin
   Exit(ApicEnabled);
+end;
+
+function ApicIsIoApicActive(): Boolean;
+begin
+  Exit(IoApicActive);
+end;
+
+function ApicEnableIoApic(): Boolean;
+begin
+  if (((not ApicEnabled) or (IoApicBase = 0)) or (IoApicMaxRedir < 2)) then
+  begin
+    Exit(false);
+  end;
+  DisableInterrupts();
+  PicMaskAll();
+  IoApicRouteIrq(AcpiGetIrqGsi(0), 32, BspApicId);
+  IoApicRouteIrq(AcpiGetIrqGsi(1), 33, BspApicId);
+  IoApicRouteIrq(AcpiGetIrqGsi(12), 44, BspApicId);
+  IoApicActive := true;
+  DelSafeMemoryFence();
+  EnableInterrupts();
+  Exit(true);
+end;
+
+procedure ApicStartTimers();
+var
+  elapsed: UInt32;
+  initCnt: UInt32;
+begin
+  if (not ApicEnabled) then
+  begin
+    Exit;
+  end;
+  LapicWrite(LAPIC_REG_TMR_DIV, 3);
+  LapicWrite(LAPIC_REG_LVT_TMR, $00010000);
+  LapicWrite(LAPIC_REG_TMR_INIT, $FFFFFFFF);
+  WaitPitTicks(2);
+  elapsed := ($FFFFFFFF - LapicRead(LAPIC_REG_TMR_CURR));
+  initCnt := (elapsed shr 1);
+  if (initCnt < 20000) then
+  begin
+    initCnt := 20000;
+  end;
+  if (initCnt > 50000000) then
+  begin
+    initCnt := 50000000;
+  end;
+  LapicTimerInitVal := initCnt;
+  LapicWrite(LAPIC_REG_TMR_DIV, 3);
+  LapicWrite(LAPIC_REG_LVT_TMR, ($00020000 or APIC_VEC_TIMER));
+  LapicWrite(LAPIC_REG_TMR_INIT, LapicTimerInitVal);
+  DelSafeMemoryFence();
+  // unsafe block
+  begin
+    DelSafeAtomicStore_UInt32(Pointer((@SmpSchedStart)), UInt32(1));
+  end;
+  DelSafeMemoryFence();
+end;
+
+procedure ApicSendEoi();
+begin
+  if ApicEnabled then
+  begin
+    LapicWrite(LAPIC_REG_EOI, 0);
+  end;
+end;
+
+procedure ApicOnTimerTick(const cpuIdx: UInt32);
+begin
+  if (cpuIdx < APIC_MAX_CPUS) then
+  begin
+    // unsafe block
+    begin
+      DelSafeAtomicFetchAdd_UInt64(Pointer((@PerCpuBlocks[cpuIdx].lapicTicks)), UInt64(1));
+    end;
+  end;
+end;
+
+procedure ApicOnIpi(const cpuIdx: UInt32);
+var
+  addr: PtrUInt;
+begin
+  if (cpuIdx < APIC_MAX_CPUS) then
+  begin
+    // unsafe block
+    begin
+      DelSafeAtomicFetchAdd_UInt64(Pointer((@PerCpuBlocks[cpuIdx].ipiCount)), UInt64(1));
+    end;
+  end;
+  // unsafe block
+  begin
+    addr := DelSafeAtomicLoad_USize(Pointer((@TlbShootdownAddr)));
+  end;
+  if (addr <> 0) then
+  begin
+    ApicInvlpg(addr);
+    // unsafe block
+    begin
+      DelSafeAtomicFetchAdd_UInt32(Pointer((@TlbShootdownAck)), UInt32(1));
+    end;
+  end;
+end;
+
+procedure ApicSendIpi(const targetCpuIdx: UInt32; const vec: UInt8);
+var
+  targetApic: UInt32;
+begin
+  if ((not ApicEnabled) or (targetCpuIdx >= APIC_MAX_CPUS)) then
+  begin
+    Exit;
+  end;
+  targetApic := PerCpuBlocks[targetCpuIdx].apicId;
+  while ((LapicRead(LAPIC_REG_ICR_LO) and $1000) <> 0) do
+  begin
+    DelSafeCpuRelax();
+  end;
+  LapicWrite(LAPIC_REG_ICR_HI, (targetApic shl 24));
+  LapicWrite(LAPIC_REG_ICR_LO, (UInt32(vec) or $4000));
+end;
+
+procedure ApicSendTlbShootdown(const virtAddr: PtrUInt);
+var
+  online: UInt32;
+  selfIdx: UInt32;
+  i: UInt32;
+  expected: UInt32;
+  guard: Int32;
+  flags: PtrUInt;
+begin
+  if (not ApicEnabled) then
+  begin
+    Exit;
+  end;
+  online := ApicGetOnlineCpuCount();
+  if (online <= 1) then
+  begin
+    Exit;
+  end;
+  selfIdx := ApicGetCurrentCpuIdx();
+  flags := SpinLockAcquireIrqSave(TlbLockPtr());
+  // unsafe block
+  begin
+    DelSafeAtomicStore_USize(Pointer((@TlbShootdownAddr)), PtrUInt(virtAddr));
+    DelSafeAtomicStore_UInt32(Pointer((@TlbShootdownAck)), UInt32(0));
+  end;
+  DelSafeMemoryFence();
+  expected := 0;
+  for i := 0 to (online - 1) do
+  begin
+    if ((i <> selfIdx) and (i < APIC_MAX_CPUS)) then
+    begin
+      ApicSendIpi(i, APIC_VEC_IPI);
+      expected := (expected + 1);
+    end;
+  end;
+  guard := 0;
+  // unsafe block
+  begin
+    while ((DelSafeAtomicLoad_UInt32(Pointer((@TlbShootdownAck))) < expected) and (guard < 1000000)) do
+    begin
+      DelSafeCpuRelax();
+      guard := (guard + 1);
+    end;
+    DelSafeAtomicStore_USize(Pointer((@TlbShootdownAddr)), PtrUInt(0));
+  end;
+  DelSafeMemoryFence();
+  SpinLockReleaseIrqRestore(TlbLockPtr(), flags);
+end;
+
+procedure ApicRecordSchedRun(const cpuIdx: UInt32);
+begin
+  if (cpuIdx < APIC_MAX_CPUS) then
+  begin
+    // unsafe block
+    begin
+      DelSafeAtomicFetchAdd_UInt64(Pointer((@PerCpuBlocks[cpuIdx].schedRuns)), UInt64(1));
+    end;
+  end;
+end;
+
+function ApicGetCurrentCpuIdx(): UInt32;
+begin
+  if (not PerCpuReady) then
+  begin
+    Exit(0);
+  end;
+  Exit(CpuReadGsU32(0));
+end;
+
+function ApicGetPerCpuAddr(const cpuIdx: UInt32): PtrUInt;
+begin
+  if (cpuIdx >= APIC_MAX_CPUS) then
+  begin
+    Exit(0);
+  end;
+  Exit(PtrUInt((@PerCpuBlocks[cpuIdx])));
+end;
+
+function ApicGetLapicTicks(const cpuIdx: UInt32): UInt64;
+var
+  res: UInt64;
+begin
+  if (cpuIdx >= APIC_MAX_CPUS) then
+  begin
+    Exit(0);
+  end;
+  // unsafe block
+  begin
+    res := DelSafeAtomicLoad_UInt64(Pointer((@PerCpuBlocks[cpuIdx].lapicTicks)));
+  end;
+  Exit(res);
+end;
+
+function ApicGetIpiCount(const cpuIdx: UInt32): UInt64;
+var
+  res: UInt64;
+begin
+  if (cpuIdx >= APIC_MAX_CPUS) then
+  begin
+    Exit(0);
+  end;
+  // unsafe block
+  begin
+    res := DelSafeAtomicLoad_UInt64(Pointer((@PerCpuBlocks[cpuIdx].ipiCount)));
+  end;
+  Exit(res);
+end;
+
+function ApicGetCpuSchedRuns(const cpuIdx: UInt32): UInt64;
+var
+  res: UInt64;
+begin
+  if (cpuIdx >= APIC_MAX_CPUS) then
+  begin
+    Exit(0);
+  end;
+  // unsafe block
+  begin
+    res := DelSafeAtomicLoad_UInt64(Pointer((@PerCpuBlocks[cpuIdx].schedRuns)));
+  end;
+  Exit(res);
+end;
+
+function ApicGetCpuApicId(const cpuIdx: UInt32): UInt32;
+begin
+  if (cpuIdx >= APIC_MAX_CPUS) then
+  begin
+    Exit(0);
+  end;
+  Exit(PerCpuBlocks[cpuIdx].apicId);
+end;
+
+function ApicGetIdleSeq(const cpuIdx: UInt32): UInt64;
+var
+  res: UInt64;
+begin
+  if (cpuIdx >= APIC_MAX_CPUS) then
+  begin
+    Exit(0);
+  end;
+  // unsafe block
+  begin
+    res := DelSafeAtomicLoad_UInt64(Pointer((@ApIdleSeq[cpuIdx])));
+  end;
+  Exit(res);
 end;
 
 function ApicGetBspId(): UInt8;
@@ -296,12 +731,17 @@ end;
 
 procedure ApMain(const apicId: UInt64); cdecl; public name 'ApMain';
 var
-  unusedId: UInt64;
+  cpuIdx: UInt32;
+  i: UInt32;
 begin
-  unusedId := apicId;
-  if (unusedId > UInt64($FFFFFFFF)) then
+  cpuIdx := 1;
+  for i := 0 to (APIC_MAX_CPUS - 1) do
   begin
-    HaltForever();
+    if (PerCpuBlocks[i].apicId = UInt32(apicId)) then
+    begin
+      cpuIdx := i;
+      break;
+    end;
   end;
   LapicWrite(LAPIC_REG_TPR, 0);
   LapicWrite(LAPIC_REG_SVR, LAPIC_SVR_ENABLE);
@@ -323,7 +763,36 @@ begin
   begin
     DelSafeAtomicFetchAdd_UInt32(Pointer(SmpDonePtr()), UInt32(1));
   end;
-  HaltForever();
+  // unsafe block
+  begin
+    while (DelSafeAtomicLoad_UInt32(Pointer((@SmpSchedStart))) = 0) do
+    begin
+      DelSafeCpuRelax();
+    end;
+  end;
+  GdtLoadForCpu(cpuIdx);
+  ApicWriteGsBase(cpuIdx);
+  if (SharedIdtPtrAddr <> 0) then
+  begin
+    ApicIdtLoad(SharedIdtPtrAddr);
+  end;
+  ApicFpuInit();
+  LapicWrite(LAPIC_REG_TMR_DIV, 3);
+  LapicWrite(LAPIC_REG_LVT_TMR, ($00020000 or APIC_VEC_TIMER));
+  LapicWrite(LAPIC_REG_TMR_INIT, LapicTimerInitVal);
+  DelSafeMemoryFence();
+  EnableInterrupts();
+  while true do
+  begin
+    if (cpuIdx < APIC_MAX_CPUS) then
+    begin
+      // unsafe block
+      begin
+        DelSafeAtomicFetchAdd_UInt64(Pointer((@ApIdleSeq[cpuIdx])), UInt64(1));
+      end;
+    end;
+    HaltCpu();
+  end;
 end;
 
 function SmpLockPtr(): PTSpinLock;
@@ -334,6 +803,18 @@ begin
   // unsafe block
   begin
     p := PTSpinLock(PtrUInt(PtrUInt((@SmpTestLock))));
+  end;
+  Exit(p);
+end;
+
+function TlbLockPtr(): PTSpinLock;
+var
+  p: PTSpinLock;
+begin
+  p := nil;
+  // unsafe block
+  begin
+    p := PTSpinLock(PtrUInt(PtrUInt((@TlbLock))));
   end;
   Exit(p);
 end;
@@ -416,6 +897,45 @@ begin
     res := DelSafeVolatileRead_UInt32(winPtr);
   end;
   Exit(res);
+end;
+
+procedure IoApicWrite(const reg: UInt32; const val: UInt32);
+var
+  selPtr: PUInt32;
+  winPtr: PUInt32;
+begin
+  selPtr := nil;
+  winPtr := nil;
+  // unsafe block
+  begin
+    selPtr := PUInt32(PtrUInt(IoApicBase));
+    winPtr := PUInt32(PtrUInt((IoApicBase + $10)));
+    DelSafeVolatileWrite_UInt32(selPtr, reg);
+    DelSafeVolatileWrite_UInt32(winPtr, val);
+  end;
+end;
+
+procedure IoApicRouteIrq(const gsi: UInt32; const vec: UInt8; const destApicId: UInt8);
+var
+  redLo: UInt32;
+  redHi: UInt32;
+begin
+  if ((IoApicBase = 0) or (gsi >= IoApicMaxRedir)) then
+  begin
+    Exit;
+  end;
+  redLo := ($10 + (gsi * 2));
+  redHi := (redLo + 1);
+  IoApicWrite(redHi, (UInt32(destApicId) shl 24));
+  IoApicWrite(redLo, UInt32(vec));
+end;
+
+procedure ApicWriteGsBase(const cpuIdx: UInt32);
+begin
+  if (cpuIdx < APIC_MAX_CPUS) then
+  begin
+    CpuWrmsr(UInt32($C0000101), UInt64(PtrUInt((@PerCpuBlocks[cpuIdx]))));
+  end;
 end;
 
 procedure WaitPitTicks(const ticks: UInt64);

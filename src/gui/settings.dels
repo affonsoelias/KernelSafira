@@ -1,0 +1,576 @@
+module settings;
+
+interface
+
+import fb;
+import mouse;
+import pmm;
+import pit;
+import acpi;
+import apic;
+import pci;
+import virtio;
+import diskfs;
+import e1000;
+import net;
+import sched;
+
+const
+    SETTINGS_TAB_APPEAR     = 0;
+    SETTINGS_TAB_SYS        = 1;
+    SETTINGS_TAB_DEV        = 2;
+    SETTINGS_TAB_NET        = 3;
+    SETTINGS_TAB_POWER      = 4;
+
+    THEME_SAPPHIRE          = 0;
+    THEME_EMERALD           = 1;
+    THEME_OBSIDIAN          = 2;
+
+    SETTINGS_ACT_NONE        = 0;
+    SETTINGS_ACT_SMP_STRESS  = 1;
+    SETTINGS_ACT_PING_GW     = 2;
+    SETTINGS_ACT_REBOOT      = 3;
+    SETTINGS_ACT_SHUTDOWN    = 4;
+    SETTINGS_ACT_EXIT        = 5;
+    SETTINGS_ACT_RES_CHANGED = 6;
+
+procedure SettingsInit;
+procedure SettingsSetTheme(themeId: Int32);
+function SettingsGetThemeId return Int32;
+function SettingsIsGridEnabled return Bool;
+procedure SettingsSetGridEnabled(enabled: Bool);
+function SettingsGetActiveTab return Int32;
+function SettingsGetDesktopBg return UInt32;
+function SettingsGetGridDot return UInt32;
+function SettingsGetTaskbarBg return UInt32;
+function SettingsGetTitleActBg return UInt32;
+function SettingsGetAccentRgb return UInt32;
+function SettingsGetWinBodyBg return UInt32;
+procedure SettingsSetStatus(msg: CStr);
+procedure SettingsRender(wx: Int32; wy: Int32; ww: Int32; wh: Int32; focused: Bool);
+function SettingsHandleClick(wx: Int32; wy: Int32; ww: Int32; wh: Int32; mx: Int32; my: Int32) return Int32;
+
+implementation
+
+const
+    SET_HEX: CStr = "0123456789ABCDEF";
+    SET_TEXT_FG   = $00E2E8F0;
+    SET_TEXT_DIM  = $0094A3B8;
+    SET_BTN_BG    = $001E293B;
+    SET_BORDER    = $00334155;
+    SET_GREEN     = $004ADE80;
+    SET_AMBER     = $00F59E0B;
+    SET_RED       = $00EF4444;
+
+var
+    SetThemeId: Int32;
+    SetGridEnabled: Bool;
+    SetActiveTab: Int32;
+    SetDesktopBg: UInt32;
+    SetGridDot: UInt32;
+    SetTaskbarBg: UInt32;
+    SetTitleActBg: UInt32;
+    SetAccentRgb: UInt32;
+    SetWinBodyBg: UInt32;
+    SetStatus: array[56] of UInt8;
+    SetStatusLen: Int32;
+
+procedure SettingsSetStatus(msg: CStr) is
+var
+    i: Int32;
+begin
+    i := 0;
+    while (msg[i] <> '\0') and (i < 55) do
+        SetStatus[i] := msg[i] as UInt8;
+        i := i + 1;
+    end while;
+    SetStatus[i] := 0;
+    SetStatusLen := i;
+end SettingsSetStatus;
+
+procedure SettingsSetTheme(themeId: Int32) is
+begin
+    if themeId = THEME_EMERALD then
+        SetThemeId := THEME_EMERALD;
+        SetDesktopBg := $00071F18;
+        SetGridDot := $00113D30;
+        SetTaskbarBg := $00102A22;
+        SetTitleActBg := $00134E4A;
+        SetAccentRgb := $0034D399;
+        SetWinBodyBg := $000A1914;
+        SettingsSetStatus("Theme applied: Emerald.");
+    else if themeId = THEME_OBSIDIAN then
+        SetThemeId := THEME_OBSIDIAN;
+        SetDesktopBg := $00141218;
+        SetGridDot := $00292533;
+        SetTaskbarBg := $001F1C26;
+        SetTitleActBg := $003B2F1E;
+        SetAccentRgb := $00F59E0B;
+        SetWinBodyBg := $0018151E;
+        SettingsSetStatus("Theme applied: Obsidian.");
+    else
+        SetThemeId := THEME_SAPPHIRE;
+        SetDesktopBg := $000B1B34;
+        SetGridDot := $00162D4F;
+        SetTaskbarBg := $001E293B;
+        SetTitleActBg := $001E3A5F;
+        SetAccentRgb := $0038BDF8;
+        SetWinBodyBg := $000F172A;
+        SettingsSetStatus("Theme applied: Sapphire.");
+    end if;
+end SettingsSetTheme;
+
+procedure SettingsInit is
+begin
+    SetActiveTab := SETTINGS_TAB_APPEAR;
+    SetGridEnabled := true;
+    SettingsSetTheme(THEME_SAPPHIRE);
+    SettingsSetStatus("Control Panel ready.");
+end SettingsInit;
+
+function SettingsGetThemeId return Int32 is
+begin
+    return SetThemeId;
+end SettingsGetThemeId;
+
+function SettingsIsGridEnabled return Bool is
+begin
+    return SetGridEnabled;
+end SettingsIsGridEnabled;
+
+procedure SettingsSetGridEnabled(enabled: Bool) is
+begin
+    SetGridEnabled := enabled;
+end SettingsSetGridEnabled;
+
+function SettingsGetActiveTab return Int32 is
+begin
+    return SetActiveTab;
+end SettingsGetActiveTab;
+
+function SettingsGetDesktopBg return UInt32 is
+begin
+    return SetDesktopBg;
+end SettingsGetDesktopBg;
+
+function SettingsGetGridDot return UInt32 is
+begin
+    return SetGridDot;
+end SettingsGetGridDot;
+
+function SettingsGetTaskbarBg return UInt32 is
+begin
+    return SetTaskbarBg;
+end SettingsGetTaskbarBg;
+
+function SettingsGetTitleActBg return UInt32 is
+begin
+    return SetTitleActBg;
+end SettingsGetTitleActBg;
+
+function SettingsGetAccentRgb return UInt32 is
+begin
+    return SetAccentRgb;
+end SettingsGetAccentRgb;
+
+function SettingsGetWinBodyBg return UInt32 is
+begin
+    return SetWinBodyBg;
+end SettingsGetWinBodyBg;
+
+procedure SetDrawBtn(bx: Int32; by: Int32; bw: Int32; bh: Int32; label: CStr; borderCol: UInt32; bgCol: UInt32; fgCol: UInt32) is
+var
+    len: Int32;
+    tx: Int32;
+    ty: Int32;
+begin
+    FbFillRect(bx, by, bw, bh, bgCol);
+    FbDrawRectBorder(bx, by, bw, bh, borderCol);
+    len := 0;
+    while label[len] <> '\0' do
+        len := len + 1;
+    end while;
+    tx := bx + ((bw - (len * 8)) div 2);
+    ty := by + ((bh - 16) div 2);
+    FbDrawText(tx, ty, label, fgCol, bgCol);
+end SetDrawBtn;
+
+procedure SetDrawDec(px: Int32; py: Int32; val: UInt64; fg: UInt32; bg: UInt32) is
+var
+    tmp: array[20] of UInt8 := Default(array[20] of UInt8);
+    len: Int32;
+    n: UInt64;
+    i: Int32;
+begin
+    if val = 0 then
+        FbDrawChar(px, py, '0', fg, bg);
+        return;
+    end if;
+    n := val;
+    len := 0;
+    while (n > 0) and (len < 20) do
+        tmp[len] := (48 + (n mod 10)) as UInt8;
+        n := n div 10;
+        len := len + 1;
+    end while;
+    i := 0;
+    while len > 0 do
+        len := len - 1;
+        FbDrawChar(px + (i * 8), py, tmp[len] as Char, fg, bg);
+        i := i + 1;
+    end while;
+end SetDrawDec;
+
+procedure SetDrawHex16(px: Int32; py: Int32; val: UInt16; fg: UInt32; bg: UInt32) is
+var
+    i: Int32;
+    nib: Int32;
+begin
+    for i := 0 to 3 do
+        nib := ((val shr ((3 - i) * 4)) and $0F) as Int32;
+        FbDrawChar(px + (i * 8), py, SET_HEX[nib], fg, bg);
+    end for;
+end SetDrawHex16;
+
+procedure SetDrawHexByte(px: Int32; py: Int32; val: UInt8; fg: UInt32; bg: UInt32) is
+begin
+    FbDrawChar(px, py, SET_HEX[((val shr 4) and $0F) as Int32], fg, bg);
+    FbDrawChar(px + 8, py, SET_HEX[(val and $0F) as Int32], fg, bg);
+end SetDrawHexByte;
+
+procedure SetDrawRawBytes(px: Int32; py: Int32; bufAddr: USize; len: Int32; fg: UInt32; bg: UInt32) is
+var
+    i: Int32;
+    p: ^UInt8;
+    b: UInt8;
+begin
+    i := 0;
+    unsafe
+        while i < len do
+            p := PtrFromAddr<UInt8>(bufAddr + (i as USize));
+            b := p^;
+            if (b >= 32) and (b <= 126) then
+                FbDrawChar(px + (i * 8), py, b as Char, fg, bg);
+            end if;
+            i := i + 1;
+        end while;
+    end unsafe;
+end SetDrawRawBytes;
+
+procedure SetRenderAppearTab(wx: Int32; wy: Int32) is
+var
+    bg: UInt32;
+    bSap: UInt32;
+    bEme: UInt32;
+    bObs: UInt32;
+    b640: UInt32;
+    b800: UInt32;
+begin
+    bg := SetWinBodyBg;
+    FbDrawText(wx + 14, wy + 50, "Live Color Theme:", SetAccentRgb, bg);
+
+    bSap := SET_BORDER; bEme := SET_BORDER; bObs := SET_BORDER;
+    if SetThemeId = THEME_SAPPHIRE then bSap := $0038BDF8;
+    else if SetThemeId = THEME_EMERALD then bEme := $0034D399;
+    else if SetThemeId = THEME_OBSIDIAN then bObs := $00F59E0B;
+    end if;
+    SetDrawBtn(wx + 14, wy + 68, 96, 20, "Sapphire", bSap, SET_BTN_BG, $0038BDF8);
+    SetDrawBtn(wx + 118, wy + 68, 96, 20, "Emerald", bEme, SET_BTN_BG, $0034D399);
+    SetDrawBtn(wx + 222, wy + 68, 96, 20, "Obsidian", bObs, SET_BTN_BG, $00F59E0B);
+
+    if SetGridEnabled then
+        SetDrawBtn(wx + 14, wy + 106, 136, 20, "Grid: ON", SetAccentRgb, SET_BTN_BG, SET_TEXT_FG);
+    else
+        SetDrawBtn(wx + 14, wy + 106, 136, 20, "Grid: OFF", SET_BORDER, SET_BTN_BG, SET_TEXT_DIM);
+    end if;
+
+    FbDrawText(wx + 14, wy + 132, "Display Mode (Bochs VBE / BGA):", SetAccentRgb, bg);
+    b640 := SET_BORDER; b800 := SET_BORDER;
+    if FbGetWidth() = 640 then b640 := SetAccentRgb; end if;
+    if FbGetWidth() = 800 then b800 := SetAccentRgb; end if;
+    SetDrawBtn(wx + 14, wy + 148, 112, 20, "640x480x32", b640, SET_BTN_BG, SET_TEXT_FG);
+    SetDrawBtn(wx + 134, wy + 148, 112, 20, "800x600x32", b800, SET_BTN_BG, SET_TEXT_FG);
+
+    FbDrawText(wx + 14, wy + 184, "Active resolution:", SET_TEXT_DIM, bg);
+    SetDrawDec(wx + 166, wy + 184, FbGetWidth() as UInt64, SET_TEXT_FG, bg);
+    FbDrawChar(wx + 190, wy + 184, 'x', SET_TEXT_DIM, bg);
+    SetDrawDec(wx + 198, wy + 184, FbGetHeight() as UInt64, SET_TEXT_FG, bg);
+    FbDrawText(wx + 224, wy + 184, "x32 bpp", SET_TEXT_DIM, bg);
+end SetRenderAppearTab;
+
+procedure SetRenderSysTab(wx: Int32; wy: Int32) is
+var
+    bg: UInt32;
+begin
+    bg := SetWinBodyBg;
+    FbDrawText(wx + 14, wy + 52, "Kernel Safira v3.0 (x86_64 SMP)", SetAccentRgb, bg);
+
+    FbDrawText(wx + 14, wy + 74, "Online CPUs    :", SET_TEXT_DIM, bg);
+    SetDrawDec(wx + 150, wy + 74, ApicGetOnlineCpuCount() as UInt64, SET_GREEN, bg);
+
+    FbDrawText(wx + 14, wy + 92, "CPU0 LAPIC Tks :", SET_TEXT_DIM, bg);
+    SetDrawDec(wx + 150, wy + 92, ApicGetLapicTicks(0), SET_TEXT_FG, bg);
+
+    FbDrawText(wx + 14, wy + 110, "CPU1 LAPIC Tks :", SET_TEXT_DIM, bg);
+    SetDrawDec(wx + 150, wy + 110, ApicGetLapicTicks(1), SET_TEXT_FG, bg);
+
+    FbDrawText(wx + 14, wy + 128, "Free RAM (KB)  :", SET_TEXT_DIM, bg);
+    SetDrawDec(wx + 150, wy + 128, (PmmGetFreeFrames() as UInt64) * 4, SET_TEXT_FG, bg);
+
+    FbDrawText(wx + 14, wy + 146, "Active Tasks   :", SET_TEXT_DIM, bg);
+    SetDrawDec(wx + 150, wy + 146, SchedGetActiveTaskCount() as UInt64, SET_TEXT_FG, bg);
+
+    FbDrawText(wx + 14, wy + 164, "FPU Switches   :", SET_TEXT_DIM, bg);
+    SetDrawDec(wx + 150, wy + 164, SchedGetFpuSwitches(), SET_TEXT_FG, bg);
+
+    FbDrawText(wx + 14, wy + 182, "Uptime (s)     :", SET_TEXT_DIM, bg);
+    SetDrawDec(wx + 150, wy + 182, PitGetTicks() div 100, SET_TEXT_FG, bg);
+
+    SetDrawBtn(wx + 14, wy + 210, 148, 22, "Run SMP Stress", SetAccentRgb, SET_BTN_BG, SET_TEXT_FG);
+end SetRenderSysTab;
+
+procedure SetRenderDevTab(wx: Int32; wy: Int32) is
+var
+    bg: UInt32;
+    i: Int32;
+    cnt: Int32;
+    dev: PciDeviceInfo;
+    ry: Int32;
+begin
+    bg := SetWinBodyBg;
+    FbDrawText(wx + 14, wy + 52, "Storage & Virtualization", SetAccentRgb, bg);
+
+    FbDrawText(wx + 14, wy + 74, "SafiraFS ver   :", SET_TEXT_DIM, bg);
+    SetDrawDec(wx + 150, wy + 74, DiskFsGetVersion() as UInt64, SET_GREEN, bg);
+
+    FbDrawText(wx + 14, wy + 92, "Cache Hit/Miss :", SET_TEXT_DIM, bg);
+    SetDrawDec(wx + 150, wy + 92, DiskFsGetCacheHits(), SET_TEXT_FG, bg);
+    FbDrawChar(wx + 188, wy + 92, '/', SET_TEXT_DIM, bg);
+    SetDrawDec(wx + 198, wy + 92, DiskFsGetCacheMisses(), SET_TEXT_FG, bg);
+
+    FbDrawText(wx + 14, wy + 110, "VirtIO-Blk DMA :", SET_TEXT_DIM, bg);
+    if VirtioBlkIsPresent() then
+        FbDrawText(wx + 150, wy + 110, "ONLINE  ops=", SET_GREEN, bg);
+        SetDrawDec(wx + 246, wy + 110, VirtioBlkGetIoCount(), SET_TEXT_FG, bg);
+    else
+        FbDrawText(wx + 150, wy + 110, "not found", SET_AMBER, bg);
+    end if;
+
+    FbDrawText(wx + 14, wy + 128, "VirtIO-Net/AHCI:", SET_TEXT_DIM, bg);
+    if VirtioNetIsPresent() then
+        FbDrawText(wx + 150, wy + 128, "VNET:Y", SET_GREEN, bg);
+    else
+        FbDrawText(wx + 150, wy + 128, "VNET:N", SET_TEXT_DIM, bg);
+    end if;
+    if AhciIsPresent() then
+        FbDrawText(wx + 206, wy + 128, "AHCI:Y", SET_GREEN, bg);
+    else
+        FbDrawText(wx + 206, wy + 128, "AHCI:N", SET_TEXT_DIM, bg);
+    end if;
+
+    cnt := PciGetDeviceCount();
+    FbDrawText(wx + 14, wy + 150, "PCI Bus 0 Devices:", SetAccentRgb, bg);
+    SetDrawDec(wx + 166, wy + 150, cnt as UInt64, SET_TEXT_FG, bg);
+    if cnt > 4 then cnt := 4; end if;
+    i := 0;
+    while i < cnt do
+        unsafe
+            if PciGetDevice(i, @dev) then
+                ry := wy + 170 + (i * 18);
+                FbDrawText(wx + 22, ry, "0x", SET_TEXT_DIM, bg);
+                SetDrawHex16(wx + 38, ry, dev.vendorId, SET_TEXT_FG, bg);
+                FbDrawChar(wx + 70, ry, ':', SET_TEXT_DIM, bg);
+                SetDrawHex16(wx + 78, ry, dev.deviceId, SetAccentRgb, bg);
+            end if;
+        end unsafe;
+        i := i + 1;
+    end while;
+end SetRenderDevTab;
+
+procedure SetRenderNetTab(wx: Int32; wy: Int32) is
+var
+    bg: UInt32;
+    mac: array[6] of UInt8 := Default(array[6] of UInt8);
+    i: Int32;
+begin
+    bg := SetWinBodyBg;
+    FbDrawText(wx + 14, wy + 52, "Network Stack (Intel E1000e)", SetAccentRgb, bg);
+
+    FbDrawText(wx + 14, wy + 74, "NIC Status     :", SET_TEXT_DIM, bg);
+    if E1000IsPresent() then
+        FbDrawText(wx + 150, wy + 74, "READY", SET_GREEN, bg);
+    else
+        FbDrawText(wx + 150, wy + 74, "MISSING", SET_RED, bg);
+    end if;
+
+    E1000GetMac(SpanFromArray(mac));
+    FbDrawText(wx + 14, wy + 92, "MAC Address    :", SET_TEXT_DIM, bg);
+    for i := 0 to 5 do
+        SetDrawHexByte(wx + 150 + (i * 24), wy + 92, mac[i], SET_TEXT_FG, bg);
+        if i < 5 then
+            FbDrawChar(wx + 166 + (i * 24), wy + 92, ':', SET_TEXT_DIM, bg);
+        end if;
+    end for;
+
+    FbDrawText(wx + 14, wy + 110, "IPv4 / Gateway :", SET_TEXT_DIM, bg);
+    FbDrawText(wx + 150, wy + 110, "10.0.2.15 / 10.0.2.2", SET_TEXT_FG, bg);
+
+    FbDrawText(wx + 14, wy + 128, "DNS Resolver   :", SET_TEXT_DIM, bg);
+    FbDrawText(wx + 150, wy + 128, "10.0.2.3:53 (SLIRP)", SET_TEXT_FG, bg);
+
+    FbDrawText(wx + 14, wy + 146, "Packets TX/RX  :", SET_TEXT_DIM, bg);
+    SetDrawDec(wx + 150, wy + 146, E1000GetTxCount(), SET_TEXT_FG, bg);
+    FbDrawChar(wx + 188, wy + 146, '/', SET_TEXT_DIM, bg);
+    SetDrawDec(wx + 198, wy + 146, E1000GetRxCount(), SET_TEXT_FG, bg);
+
+    SetDrawBtn(wx + 14, wy + 190, 172, 22, "Ping Gateway", SetAccentRgb, SET_BTN_BG, SET_TEXT_FG);
+end SetRenderNetTab;
+
+procedure SetRenderPowerTab(wx: Int32; wy: Int32) is
+var
+    bg: UInt32;
+begin
+    bg := SetWinBodyBg;
+    FbDrawText(wx + 14, wy + 52, "Power & Session Management", SetAccentRgb, bg);
+
+    FbDrawText(wx + 14, wy + 74, "ACPI FADT      :", SET_TEXT_DIM, bg);
+    if AcpiIsPresent() then
+        FbDrawText(wx + 150, wy + 74, "ACTIVE  PM1a=0x", SET_GREEN, bg);
+        SetDrawHex16(wx + 270, wy + 74, AcpiGetPm1aPort(), SET_TEXT_FG, bg);
+    else
+        FbDrawText(wx + 150, wy + 74, "not present", SET_AMBER, bg);
+    end if;
+
+    SetDrawBtn(wx + 14, wy + 116, 144, 24, "Reboot System", SET_AMBER, SET_BTN_BG, SET_AMBER);
+    SetDrawBtn(wx + 170, wy + 116, 160, 24, "Shutdown (ACPI)", SET_RED, SET_BTN_BG, SET_RED);
+    SetDrawBtn(wx + 14, wy + 152, 144, 24, "Exit to Shell", SET_BORDER, SET_BTN_BG, SET_TEXT_FG);
+end SetRenderPowerTab;
+
+procedure SettingsRender(wx: Int32; wy: Int32; ww: Int32; wh: Int32; focused: Bool) is
+var
+    ty: Int32;
+    c0: UInt32;
+    c1: UInt32;
+    c2: UInt32;
+    c3: UInt32;
+    c4: UInt32;
+begin
+    ty := wy + 24;
+    c0 := SET_BORDER; c1 := SET_BORDER; c2 := SET_BORDER; c3 := SET_BORDER; c4 := SET_BORDER;
+    if SetActiveTab = SETTINGS_TAB_APPEAR then c0 := SetAccentRgb;
+    else if SetActiveTab = SETTINGS_TAB_SYS then c1 := SetAccentRgb;
+    else if SetActiveTab = SETTINGS_TAB_DEV then c2 := SetAccentRgb;
+    else if SetActiveTab = SETTINGS_TAB_NET then c3 := SetAccentRgb;
+    else if SetActiveTab = SETTINGS_TAB_POWER then c4 := SetAccentRgb;
+    end if;
+
+    SetDrawBtn(wx + 6, ty, 78, 20, "Appear", c0, SET_BTN_BG, SET_TEXT_FG);
+    SetDrawBtn(wx + 88, ty, 78, 20, "System", c1, SET_BTN_BG, SET_TEXT_FG);
+    SetDrawBtn(wx + 170, ty, 84, 20, "Storage", c2, SET_BTN_BG, SET_TEXT_FG);
+    SetDrawBtn(wx + 258, ty, 84, 20, "Network", c3, SET_BTN_BG, SET_TEXT_FG);
+    SetDrawBtn(wx + 346, ty, 72, 20, "Power", c4, SET_BTN_BG, SET_TEXT_FG);
+
+    if SetActiveTab = SETTINGS_TAB_APPEAR then
+        SetRenderAppearTab(wx, wy);
+    else if SetActiveTab = SETTINGS_TAB_SYS then
+        SetRenderSysTab(wx, wy);
+    else if SetActiveTab = SETTINGS_TAB_DEV then
+        SetRenderDevTab(wx, wy);
+    else if SetActiveTab = SETTINGS_TAB_NET then
+        SetRenderNetTab(wx, wy);
+    else if SetActiveTab = SETTINGS_TAB_POWER then
+        SetRenderPowerTab(wx, wy);
+    end if;
+
+    FbFillRect(wx + 2, wy + wh - 18, ww - 4, 16, SetTaskbarBg);
+    unsafe
+        SetDrawRawBytes(wx + 8, wy + wh - 18, AddrOf(@SetStatus[0]), SetStatusLen, SET_TEXT_DIM, SetTaskbarBg);
+    end unsafe;
+    if focused then
+        FbDrawText(wx + ww - 58, wy + wh - 18, "v3.0", SetAccentRgb, SetTaskbarBg);
+    end if;
+end SettingsRender;
+
+function SettingsHandleClick(wx: Int32; wy: Int32; ww: Int32; wh: Int32; mx: Int32; my: Int32) return Int32 is
+var
+    ty: Int32;
+begin
+    ty := wy + 24;
+    if (my >= ty) and (my < (ty + 20)) then
+        if (mx >= (wx + 6)) and (mx < (wx + 84)) then
+            SetActiveTab := SETTINGS_TAB_APPEAR;
+            return SETTINGS_ACT_NONE;
+        else if (mx >= (wx + 88)) and (mx < (wx + 166)) then
+            SetActiveTab := SETTINGS_TAB_SYS;
+            return SETTINGS_ACT_NONE;
+        else if (mx >= (wx + 170)) and (mx < (wx + 254)) then
+            SetActiveTab := SETTINGS_TAB_DEV;
+            return SETTINGS_ACT_NONE;
+        else if (mx >= (wx + 258)) and (mx < (wx + 342)) then
+            SetActiveTab := SETTINGS_TAB_NET;
+            return SETTINGS_ACT_NONE;
+        else if (mx >= (wx + 346)) and (mx < (wx + 418)) then
+            SetActiveTab := SETTINGS_TAB_POWER;
+            return SETTINGS_ACT_NONE;
+        end if;
+    end if;
+
+    if SetActiveTab = SETTINGS_TAB_APPEAR then
+        if (my >= (wy + 68)) and (my < (wy + 88)) then
+            if (mx >= (wx + 14)) and (mx < (wx + 110)) then
+                SettingsSetTheme(THEME_SAPPHIRE);
+            else if (mx >= (wx + 118)) and (mx < (wx + 214)) then
+                SettingsSetTheme(THEME_EMERALD);
+            else if (mx >= (wx + 222)) and (mx < (wx + 318)) then
+                SettingsSetTheme(THEME_OBSIDIAN);
+            end if;
+            return SETTINGS_ACT_NONE;
+        else if (my >= (wy + 106)) and (my < (wy + 126)) and (mx >= (wx + 14)) and (mx < (wx + 150)) then
+            SetGridEnabled := not SetGridEnabled;
+            if SetGridEnabled then
+                SettingsSetStatus("Desktop grid enabled.");
+            else
+                SettingsSetStatus("Desktop grid disabled.");
+            end if;
+            return SETTINGS_ACT_NONE;
+        else if (my >= (wy + 148)) and (my < (wy + 168)) then
+            if (mx >= (wx + 14)) and (mx < (wx + 126)) then
+                if FbSetMode(640, 480) then
+                    MouseSetBounds(640, 480);
+                    SettingsSetStatus("Display mode: 640x480x32.");
+                    return SETTINGS_ACT_RES_CHANGED;
+                end if;
+            else if (mx >= (wx + 134)) and (mx < (wx + 246)) then
+                if FbSetMode(800, 600) then
+                    MouseSetBounds(800, 600);
+                    SettingsSetStatus("Display mode: 800x600x32.");
+                    return SETTINGS_ACT_RES_CHANGED;
+                end if;
+            end if;
+        end if;
+    else if SetActiveTab = SETTINGS_TAB_SYS then
+        if (my >= (wy + 210)) and (my < (wy + 232)) and (mx >= (wx + 14)) and (mx < (wx + 162)) then
+            SettingsSetStatus("SMP stress executed.");
+            return SETTINGS_ACT_SMP_STRESS;
+        end if;
+    else if SetActiveTab = SETTINGS_TAB_NET then
+        if (my >= (wy + 190)) and (my < (wy + 212)) and (mx >= (wx + 14)) and (mx < (wx + 186)) then
+            SettingsSetStatus("Gateway ping executed.");
+            return SETTINGS_ACT_PING_GW;
+        end if;
+    else if SetActiveTab = SETTINGS_TAB_POWER then
+        if (my >= (wy + 116)) and (my < (wy + 140)) then
+            if (mx >= (wx + 14)) and (mx < (wx + 158)) then
+                return SETTINGS_ACT_REBOOT;
+            else if (mx >= (wx + 170)) and (mx < (wx + 330)) then
+                return SETTINGS_ACT_SHUTDOWN;
+            end if;
+        else if (my >= (wy + 152)) and (my < (wy + 176)) and (mx >= (wx + 14)) and (mx < (wx + 158)) then
+            return SETTINGS_ACT_EXIT;
+        end if;
+    end if;
+
+    return SETTINGS_ACT_NONE;
+end SettingsHandleClick;
+
+end settings.

@@ -2,6 +2,7 @@ module acpi;
 
 interface
 
+import ports;
 import vmm;
 
 const
@@ -38,6 +39,10 @@ function AcpiGetLapicAddr return USize;
 function AcpiGetIoApicAddr return USize;
 function AcpiGetCpuCount return Int32;
 function AcpiGetCpuApicId(idx: Int32) return UInt8;
+function AcpiGetIrqGsi(irq: UInt8) return UInt32;
+function AcpiGetPm1aPort return UInt16;
+@noreturn
+procedure AcpiShutdown;
 
 implementation
 
@@ -49,8 +54,10 @@ var
     AcpiLapicPhys: USize;
     AcpiIoApicPhys: USize;
     AcpiIoApicId: UInt8;
+    AcpiPm1aCntPort: UInt16;
     AcpiCpuCount: Int32;
     AcpiCpuApicIds: array[16] of UInt8;
+    AcpiIrqToGsi: array[16] of UInt32;
 
 function AcpiVerifyLayout return Bool is
 begin
@@ -196,6 +203,9 @@ var
     recLen: UInt8;
     apicId: UInt8;
     flags: UInt32;
+    isoBus: UInt8;
+    isoSrc: UInt8;
+    isoGsi: UInt32;
 begin
     AcpiEnsureMapped(madtAddr, 44);
     madtLen := AcpiReadU32(madtAddr + 4);
@@ -231,6 +241,14 @@ begin
             // I/O APIC
             AcpiIoApicId := AcpiReadU8(madtAddr + (off as USize) + 2);
             AcpiIoApicPhys := AcpiReadU32(madtAddr + (off as USize) + 4) as USize;
+        else if (entryType = 2) and (recLen >= 10) then
+            // Interrupt Source Override (ISA IRQ -> GSI)
+            isoBus := AcpiReadU8(madtAddr + (off as USize) + 2);
+            isoSrc := AcpiReadU8(madtAddr + (off as USize) + 3);
+            isoGsi := AcpiReadU32(madtAddr + (off as USize) + 4);
+            if (isoBus = 0) and (isoSrc < 16) then
+                AcpiIrqToGsi[isoSrc] := isoGsi;
+            end if;
         else if (entryType = 5) and (recLen >= 12) then
             // Local APIC Address Override (64-bit)
             AcpiLapicPhys := AcpiReadU64(madtAddr + (off as USize) + 4) as USize;
@@ -250,6 +268,8 @@ var
     entryCount: UInt32;
     i: UInt32;
     tblPhys: USize;
+    fadtLen: UInt32;
+    j: Int32;
 begin
     AcpiPresent := false;
     AcpiRsdpPhys := 0;
@@ -258,7 +278,11 @@ begin
     AcpiLapicPhys := 0;
     AcpiIoApicPhys := 0;
     AcpiIoApicId := 0;
+    AcpiPm1aCntPort := 0;
     AcpiCpuCount := 0;
+    for j := 0 to 15 do
+        AcpiIrqToGsi[j] := j as UInt32;
+    end for;
 
     // 1. Scan first 1 KB of EBDA (temporarily map page 0x0 to read BDA 0x040E, preserving NULL guard)
     rsdp := 0;
@@ -310,7 +334,12 @@ begin
             AcpiEnsureMapped(tblPhys, 36);
             if AcpiMatchSig4(tblPhys, $41, $50, $49, $43) then  // "APIC" (MADT)
                 AcpiParseMadt(tblPhys);
-                break;
+            else if AcpiMatchSig4(tblPhys, $46, $41, $43, $50) then  // "FACP" (FADT)
+                fadtLen := AcpiReadU32(tblPhys + 4);
+                if fadtLen >= 68 then
+                    AcpiEnsureMapped(tblPhys, 68);
+                    AcpiPm1aCntPort := AcpiReadU32(tblPhys + 64) as UInt16;
+                end if;
             end if;
         end if;
         i := i + 1;
@@ -361,5 +390,34 @@ begin
     end if;
     return AcpiCpuApicIds[idx];
 end AcpiGetCpuApicId;
+
+function AcpiGetIrqGsi(irq: UInt8) return UInt32 is
+begin
+    if irq >= 16 then
+        return irq as UInt32;
+    end if;
+    return AcpiIrqToGsi[irq];
+end AcpiGetIrqGsi;
+
+function AcpiGetPm1aPort return UInt16 is
+begin
+    return AcpiPm1aCntPort;
+end AcpiGetPm1aPort;
+
+@noreturn
+procedure AcpiShutdown is
+begin
+    DisableInterrupts();
+    // Standard QEMU ACPI S5 power-off port
+    OutPortW($0604, $2000);
+    if AcpiPm1aCntPort <> 0 then
+        OutPortW(AcpiPm1aCntPort, $2000);
+    end if;
+    // Bochs / older QEMU fallback
+    OutPortW($B004, $2000);
+    // VirtualBox fallback
+    OutPortW($4004, $3400);
+    HaltForever();
+end AcpiShutdown;
 
 end acpi.

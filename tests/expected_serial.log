@@ -37,5 +37,26 @@ user> exit
 [INFO] ACPI (RSDP/RSDT/MADT) parsed: Local APIC, IOAPIC, and SMP CPUs discovered.
 [INFO] Local APIC + SMP multi-core boot (INIT-SIPI-SIPI) and SpinLock sync verified.
 [INFO] Linear framebuffer (BGA 640x480x32) and 8x16 bitmap font console active.
-[INFO] Phase 15 initialization complete. Interactive shell running in dedicated task.
+[EDIT] Saved edtest.txt (2 B).
+[INFO] Phase 16A (SYS_GET_ARGS, file/console syscalls, extended keys, and edit.elf) verified.
+[DELSCC] Compiled jit.dels -> jit.elf (504 B ELF64).
+[JIT] sum=55 OK!
+[INFO] Phase 16B (delscc.elf native Mini-DelSafe -> x86_64 ELF64 compiler) verified.
+[INFO] Phase 17 (Gateway routing, UDP, DNS 10.0.2.3, and TCP/HTTP client) verified.
+[INFO] Phase 18 (IOAPIC, GS_BASE, LAPIC timers, IPI/TLB shootdown, SMP sched) verified.
+[GFX-DEMO] Ring 3 SYS_FB_INFO (640x480x32) + SYS_FB_BLIT 32x32 OK.
+[INFO] Phase 19 (PS/2 mouse, double-buffered FB, WM compositor, SYS_FB_INFO/BLIT) verified.
+[FIB] DelSafe Ring 3 fib(10)=55 (pid/uptime ok).
+[POSIX] sbrk + open/read/write/stat + spawn/waitpid(fib=55) OK.
+[INFO] Phase 20 (SafiraFS v2 subdirs/>4KB/cache, POSIX FDs, sbrk/spawn/waitpid, |/>) verified.
+[FPU-DEMO] Ring 3 SSE/Float64 (3.25+1.50=4.75) + FXSAVE/FXRSTOR OK.
+[TOP] Ring 3 system monitor (SYS_SYSINFO) OK.
+[INFO] Phase 21 (VirtIO-Blk DMA, AHCI probe, FXSAVE/FXRSTOR FPU/SSE, top.elf) verified.
+[INFO] Phase 22 (Console 200-line scrollback & 16-entry shell history) verified.
+[INFO] Phase 23 (WM v2: min/max/close, Start Menu, power controls, desktop icons) verified.
+[INFO] Phase 24 (GUI Terminal: ShellExecuteLine, |/>, Ring 3 capture, scroll & history) verified.
+[INFO] Phase 25 (GUI File Manager, /trash soft-delete, restore & empty-trash) verified.
+[INFO] Phase 26 (DelSafe Graphical IDE: syntax highlight, editor, delscc Build & Run) verified.
+[INFO] Phase 27 (Control Panel, live themes, dynamic 800x600x32 BGA) verified.
+[INFO] Phase 27 (v3.0) initialization complete. Interactive shell running in dedicated task.
 safira>

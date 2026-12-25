@@ -1,0 +1,22 @@
+// Mini-DelSafe demo compiled natively inside Kernel Safira by delscc.elf!
+// Try:
+//   safira> compile demo.dels demo.elf
+//   safira> exec demo.elf
+program demo;
+
+var
+    i, sum: Int64;
+
+begin
+    i := 1;
+    sum := 0;
+    while i <= 10 do
+        sum := sum + i;
+        i := i + 1;
+    end while;
+
+    Print("[DEMO] Compiled natively on Kernel Safira! sum=");
+    PrintDec(sum);
+    PrintLn("");
+    Exit(sum);
+end.

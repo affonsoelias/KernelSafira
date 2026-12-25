@@ -202,8 +202,8 @@ begin
         return false;
     end if;
     cmdReg := PciConfigRead32(PciDevices[idx].bus, PciDevices[idx].slot, PciDevices[idx].func, $04);
-    // Set Memory Space Enable (bit 1) and Bus Master Enable (bit 2)
-    cmdReg := cmdReg or $06;
+    // Set I/O Space Enable (bit 0), Memory Space Enable (bit 1), and Bus Master Enable (bit 2)
+    cmdReg := cmdReg or $07;
     PciConfigWrite32(PciDevices[idx].bus, PciDevices[idx].slot, PciDevices[idx].func, $04, cmdReg);
     return true;
 end PciEnableBusMaster;

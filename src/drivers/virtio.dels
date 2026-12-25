@@ -1,0 +1,388 @@
+module virtio;
+
+interface
+
+import ports;
+import pci;
+import pmm;
+import vmm;
+
+const
+    VIRTIO_VENDOR_ID      = $1AF4;
+    VIRTIO_DEV_NET_LEGACY = $1000;
+    VIRTIO_DEV_BLK_LEGACY = $1001;
+    VIRTIO_DEV_NET_MODERN = $1041;
+    VIRTIO_DEV_BLK_MODERN = $1042;
+
+    VIRTIO_REG_DEV_FEAT   = $00;
+    VIRTIO_REG_DRV_FEAT   = $04;
+    VIRTIO_REG_Q_PFN      = $08;
+    VIRTIO_REG_Q_SIZE     = $0C;
+    VIRTIO_REG_Q_SEL      = $0E;
+    VIRTIO_REG_Q_NOTIFY   = $10;
+    VIRTIO_REG_STATUS     = $12;
+    VIRTIO_REG_ISR        = $13;
+    VIRTIO_REG_BLK_CAP_LO = $14;
+    VIRTIO_REG_BLK_CAP_HI = $18;
+
+    VIRTIO_STATUS_ACK       = 1;
+    VIRTIO_STATUS_DRIVER    = 2;
+    VIRTIO_STATUS_DRIVER_OK = 4;
+
+    VIRTQ_DESC_F_NEXT     = 1;
+    VIRTQ_DESC_F_WRITE    = 2;
+
+    VIRTIO_BLK_T_IN       = 0;
+    VIRTIO_BLK_T_OUT      = 1;
+
+type
+    VirtqDesc = packed record
+        addr: UInt64;
+        len: UInt32;
+        flags: UInt16;
+        next: UInt16;
+    end record;
+
+    VirtioBlkReqHdr = packed record
+        reqType: UInt32;
+        reserved: UInt32;
+        sector: UInt64;
+    end record;
+
+function VirtioVerifyLayout return Bool;
+procedure VirtioInit;
+function VirtioBlkIsPresent return Bool;
+function VirtioBlkGetSectors return UInt64;
+function VirtioBlkGetIoBase return UInt16;
+function VirtioBlkGetQueueSize return UInt16;
+function VirtioBlkGetIoCount return UInt64;
+function VirtioBlkReadSector(lba: UInt64; dstAddr: USize) return Bool;
+function VirtioBlkWriteSector(lba: UInt64; srcAddr: USize) return Bool;
+function VirtioNetIsPresent return Bool;
+function AhciIsPresent return Bool;
+function AhciGetVersion return UInt32;
+function AhciGetPortsImpl return UInt32;
+
+implementation
+
+var
+    VirtioBlkPresent: Bool;
+    VirtioBlkIoBase: UInt16;
+    VirtioBlkQueueSize: UInt16;
+    VirtioBlkSectors: UInt64;
+    VirtioVqPhys: USize;
+    VirtioAvailOff: USize;
+    VirtioUsedOff: USize;
+    VirtioDmaPhys: USize;
+    VirtioAvailIdx: UInt16;
+    VirtioLastUsedIdx: UInt16;
+    VirtioIoCount: UInt64;
+
+    VirtioNetPresent: Bool;
+
+    AhciPresent: Bool;
+    AhciAbarPhys: USize;
+    AhciVersion: UInt32;
+    AhciPortsImpl: UInt32;
+
+function VirtioVerifyLayout return Bool is
+begin
+    return (SizeOf(VirtqDesc) = 16) and (SizeOf(VirtioBlkReqHdr) = 16);
+end VirtioVerifyLayout;
+
+procedure VirtioCopyBytes(srcAddr: USize; dstAddr: USize; len: USize) is
+var
+    i: USize;
+    sp: ^UInt8;
+    dp: ^UInt8;
+begin
+    unsafe
+        i := 0;
+        while i < len do
+            sp := PtrFromAddr<UInt8>(srcAddr + i);
+            dp := PtrFromAddr<UInt8>(dstAddr + i);
+            dp^ := sp^;
+            i := i + 1;
+        end while;
+    end unsafe;
+end VirtioCopyBytes;
+
+procedure VirtioInit is
+var
+    netIdx: Int32;
+    ahciIdx: Int32;
+    blkIdx: Int32;
+    dev: PciDeviceInfo := Default(PciDeviceInfo);
+    bar5: UInt32;
+    qSize: UInt16;
+    availOff: USize;
+    usedOff: USize;
+    totalBytes: USize;
+    totalPages: USize;
+    capLo: UInt32;
+    capHi: UInt32;
+    p32: ^UInt32;
+begin
+    VirtioBlkPresent := false;
+    VirtioBlkIoBase := 0;
+    VirtioBlkQueueSize := 0;
+    VirtioBlkSectors := 0;
+    VirtioVqPhys := 0;
+    VirtioAvailOff := 0;
+    VirtioUsedOff := 0;
+    VirtioDmaPhys := 0;
+    VirtioAvailIdx := 0;
+    VirtioLastUsedIdx := 0;
+    VirtioIoCount := 0;
+    VirtioNetPresent := false;
+    AhciPresent := false;
+    AhciAbarPhys := 0;
+    AhciVersion := 0;
+    AhciPortsImpl := 0;
+
+    // 1. Probe VirtIO-Net (legacy or modern PCI ID)
+    netIdx := PciFindByVendorDevice(VIRTIO_VENDOR_ID, VIRTIO_DEV_NET_LEGACY);
+    if netIdx < 0 then
+        netIdx := PciFindByVendorDevice(VIRTIO_VENDOR_ID, VIRTIO_DEV_NET_MODERN);
+    end if;
+    VirtioNetPresent := (netIdx >= 0);
+
+    // 2. Probe AHCI / SATA Controller (PCI class 0x01, subclass 0x06)
+    ahciIdx := PciFindByClass($01, $06);
+    if ahciIdx >= 0 then
+        unsafe
+            if PciGetDevice(ahciIdx, @dev) then
+                bar5 := PciConfigRead32(dev.bus, dev.slot, dev.func, $24);
+                AhciAbarPhys := (bar5 and ($FFFFFFF0 as UInt32)) as USize;
+                AhciPresent := true;
+                if AhciAbarPhys <> 0 then
+                    if VmmVirtToPhys(AhciAbarPhys) = 0 then
+                        VmmMapPage(AhciAbarPhys, AhciAbarPhys, VMM_PRESENT or VMM_WRITABLE);
+                    end if;
+                    if VmmVirtToPhys(AhciAbarPhys) <> 0 then
+                        p32 := PtrFromAddr<UInt32>(AhciAbarPhys + $10);
+                        AhciVersion := VolatileRead<UInt32>(p32);
+                        p32 := PtrFromAddr<UInt32>(AhciAbarPhys + $0C);
+                        AhciPortsImpl := VolatileRead<UInt32>(p32);
+                    end if;
+                end if;
+            end if;
+        end unsafe;
+    end if;
+
+    // 3. Initialize Legacy VirtIO-Blk PCI device (0x1AF4:0x1001)
+    blkIdx := PciFindByVendorDevice(VIRTIO_VENDOR_ID, VIRTIO_DEV_BLK_LEGACY);
+    if blkIdx < 0 then
+        return;
+    end if;
+
+    unsafe
+        if not PciGetDevice(blkIdx, @dev) then
+            return;
+        end if;
+    end unsafe;
+
+    if (dev.bar0 and 1) = 0 then
+        return;
+    end if;
+
+    PciEnableBusMaster(blkIdx);
+    VirtioBlkIoBase := (dev.bar0 and ($FFFFFFFC as UInt32)) as UInt16;
+
+    // Legacy VirtIO initialization sequence: Reset -> ACK -> DRIVER -> Features=0
+    OutPortB(VirtioBlkIoBase + VIRTIO_REG_STATUS, 0);
+    OutPortB(VirtioBlkIoBase + VIRTIO_REG_STATUS, VIRTIO_STATUS_ACK);
+    OutPortB(VirtioBlkIoBase + VIRTIO_REG_STATUS, VIRTIO_STATUS_ACK or VIRTIO_STATUS_DRIVER);
+    OutPortL(VirtioBlkIoBase + VIRTIO_REG_DRV_FEAT, 0);
+
+    // Select queue 0 and inspect ring size
+    OutPortW(VirtioBlkIoBase + VIRTIO_REG_Q_SEL, 0);
+    qSize := InPortW(VirtioBlkIoBase + VIRTIO_REG_Q_SIZE);
+    if (qSize < 8) or (qSize > 256) then
+        return;
+    end if;
+
+    availOff := (qSize as USize) * 16;
+    usedOff := ((availOff + 6 + ((qSize as USize) * 2)) + 4095) and ($FFFFFFFFFFFFF000 as USize);
+    totalBytes := usedOff + 4 + ((qSize as USize) * 8);
+    totalPages := (totalBytes + 4095) shr 12;
+
+    VirtioVqPhys := PmmAllocContiguous(totalPages);
+    VirtioDmaPhys := PmmAllocFrame();
+    if (VirtioVqPhys = 0) or (VirtioDmaPhys = 0) then
+        return;
+    end if;
+
+    VirtioBlkQueueSize := qSize;
+    VirtioAvailOff := availOff;
+    VirtioUsedOff := usedOff;
+    VirtioAvailIdx := 0;
+    VirtioLastUsedIdx := 0;
+
+    // Give physical PFN of split virtqueue to device and mark DRIVER_OK
+    OutPortL(VirtioBlkIoBase + VIRTIO_REG_Q_PFN, (VirtioVqPhys shr 12) as UInt32);
+    OutPortB(VirtioBlkIoBase + VIRTIO_REG_STATUS, VIRTIO_STATUS_ACK or VIRTIO_STATUS_DRIVER or VIRTIO_STATUS_DRIVER_OK);
+
+    // Read 64-bit sector capacity from device config space
+    capLo := InPortL(VirtioBlkIoBase + VIRTIO_REG_BLK_CAP_LO);
+    capHi := InPortL(VirtioBlkIoBase + VIRTIO_REG_BLK_CAP_HI);
+    VirtioBlkSectors := (capLo as UInt64) or ((capHi as UInt64) shl 32);
+    VirtioBlkPresent := true;
+end VirtioInit;
+
+function VirtioBlkTransfer(lba: UInt64; bufAddr: USize; isWrite: Bool) return Bool is
+var
+    hdr: ^VirtioBlkReqHdr;
+    d0: ^VirtqDesc;
+    d1: ^VirtqDesc;
+    d2: ^VirtqDesc;
+    statusPtr: ^UInt8;
+    availRingPtr: ^UInt16;
+    availIdxPtr: ^UInt16;
+    usedIdxPtr: ^UInt16;
+    dataFlags: UInt16;
+    guard: Int32;
+    statusVal: UInt8;
+begin
+    if (not VirtioBlkPresent) or (bufAddr = 0) or (lba >= VirtioBlkSectors) then
+        return false;
+    end if;
+
+    if isWrite then
+        VirtioCopyBytes(bufAddr, VirtioDmaPhys + 64, 512);
+        dataFlags := VIRTQ_DESC_F_NEXT;
+    else
+        dataFlags := VIRTQ_DESC_F_NEXT or VIRTQ_DESC_F_WRITE;
+    end if;
+
+    unsafe
+        hdr := PtrFromAddr<VirtioBlkReqHdr>(VirtioDmaPhys);
+        if isWrite then
+            hdr^.reqType := VIRTIO_BLK_T_OUT;
+        else
+            hdr^.reqType := VIRTIO_BLK_T_IN;
+        end if;
+        hdr^.reserved := 0;
+        hdr^.sector := lba;
+
+        statusPtr := PtrFromAddr<UInt8>(VirtioDmaPhys + 1024);
+        VolatileWrite<UInt8>(statusPtr, $FF);
+
+        // Descriptor 0: 16-byte request header
+        d0 := PtrFromAddr<VirtqDesc>(VirtioVqPhys + 0);
+        d0^.addr := VirtioDmaPhys as UInt64;
+        d0^.len := 16;
+        d0^.flags := VIRTQ_DESC_F_NEXT;
+        d0^.next := 1;
+
+        // Descriptor 1: 512-byte sector DMA buffer
+        d1 := PtrFromAddr<VirtqDesc>(VirtioVqPhys + 16);
+        d1^.addr := (VirtioDmaPhys + 64) as UInt64;
+        d1^.len := 512;
+        d1^.flags := dataFlags;
+        d1^.next := 2;
+
+        // Descriptor 2: 1-byte completion status (written by device)
+        d2 := PtrFromAddr<VirtqDesc>(VirtioVqPhys + 32);
+        d2^.addr := (VirtioDmaPhys + 1024) as UInt64;
+        d2^.len := 1;
+        d2^.flags := VIRTQ_DESC_F_WRITE;
+        d2^.next := 0;
+
+        // Submit descriptor chain head (index 0) into available ring
+        availRingPtr := PtrFromAddr<UInt16>(
+            VirtioVqPhys + VirtioAvailOff + 4 + (((VirtioAvailIdx mod VirtioBlkQueueSize) as USize) shl 1)
+        );
+        VolatileWrite<UInt16>(availRingPtr, 0);
+        MemoryFence();
+
+        VirtioAvailIdx := (VirtioAvailIdx + 1) as UInt16;
+        availIdxPtr := PtrFromAddr<UInt16>(VirtioVqPhys + VirtioAvailOff + 2);
+        VolatileWrite<UInt16>(availIdxPtr, VirtioAvailIdx);
+        MemoryFence();
+
+        // Notify queue 0
+        OutPortW(VirtioBlkIoBase + VIRTIO_REG_Q_NOTIFY, 0);
+
+        // Poll used ring index until device completes request
+        usedIdxPtr := PtrFromAddr<UInt16>(VirtioVqPhys + VirtioUsedOff + 2);
+        guard := 0;
+        while (VolatileRead<UInt16>(usedIdxPtr) = VirtioLastUsedIdx) and (guard < 1000000) do
+            CpuRelax();
+            guard := guard + 1;
+        end while;
+
+        if VolatileRead<UInt16>(usedIdxPtr) = VirtioLastUsedIdx then
+            return false;
+        end if;
+        VirtioLastUsedIdx := VolatileRead<UInt16>(usedIdxPtr);
+        statusVal := VolatileRead<UInt8>(statusPtr);
+    end unsafe;
+
+    if statusVal <> 0 then
+        return false;
+    end if;
+
+    if not isWrite then
+        VirtioCopyBytes(VirtioDmaPhys + 64, bufAddr, 512);
+    end if;
+    VirtioIoCount := VirtioIoCount + 1;
+    return true;
+end VirtioBlkTransfer;
+
+function VirtioBlkReadSector(lba: UInt64; dstAddr: USize) return Bool is
+begin
+    return VirtioBlkTransfer(lba, dstAddr, false);
+end VirtioBlkReadSector;
+
+function VirtioBlkWriteSector(lba: UInt64; srcAddr: USize) return Bool is
+begin
+    return VirtioBlkTransfer(lba, srcAddr, true);
+end VirtioBlkWriteSector;
+
+function VirtioBlkIsPresent return Bool is
+begin
+    return VirtioBlkPresent;
+end VirtioBlkIsPresent;
+
+function VirtioBlkGetSectors return UInt64 is
+begin
+    return VirtioBlkSectors;
+end VirtioBlkGetSectors;
+
+function VirtioBlkGetIoBase return UInt16 is
+begin
+    return VirtioBlkIoBase;
+end VirtioBlkGetIoBase;
+
+function VirtioBlkGetQueueSize return UInt16 is
+begin
+    return VirtioBlkQueueSize;
+end VirtioBlkGetQueueSize;
+
+function VirtioBlkGetIoCount return UInt64 is
+begin
+    return VirtioIoCount;
+end VirtioBlkGetIoCount;
+
+function VirtioNetIsPresent return Bool is
+begin
+    return VirtioNetPresent;
+end VirtioNetIsPresent;
+
+function AhciIsPresent return Bool is
+begin
+    return AhciPresent;
+end AhciIsPresent;
+
+function AhciGetVersion return UInt32 is
+begin
+    return AhciVersion;
+end AhciGetVersion;
+
+function AhciGetPortsImpl return UInt32 is
+begin
+    return AhciPortsImpl;
+end AhciGetPortsImpl;
+
+end virtio.

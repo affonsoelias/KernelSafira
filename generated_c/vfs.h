@@ -17,9 +17,10 @@
 #endif
 #endif
 
-static const int32_t VFS_MAX_NODES = 32;
+static const int32_t VFS_MAX_NODES = 64;
 static const int32_t VFS_NAME_MAX = 64;
 static const int32_t VFS_TYPE_FILE = 1;
+static const int32_t VFS_TYPE_DIR = 2;
 
 typedef struct TVfsOps TVfsOps;
 typedef TVfsOps* PTVfsOps;
@@ -69,6 +70,14 @@ typedef int32_t (*DelSafeCFn_P4_DED78E1C)(uint8_t*, int32_t, uint8_t*, uintptr_t
 #define DELSAFE_CFN_P1_D28C2F06_DEFINED
 typedef bool (*DelSafeCFn_P1_D28C2F06)(int32_t);
 #endif
+#ifndef DELSAFE_CFN_P2_5867960C_DEFINED
+#define DELSAFE_CFN_P2_5867960C_DEFINED
+typedef int32_t (*DelSafeCFn_P2_5867960C)(uint8_t*, int32_t);
+#endif
+#ifndef DELSAFE_CFN_P3_94CB94FC_DEFINED
+#define DELSAFE_CFN_P3_94CB94FC_DEFINED
+typedef bool (*DelSafeCFn_P3_94CB94FC)(int32_t, uint8_t*, int32_t);
+#endif
 #ifndef DELSAFE_SPAN_UInt8_DEFINED
 #define DELSAFE_SPAN_UInt8_DEFINED
 typedef struct { uint8_t* ptr; size_t len; } DelSafeSpan_UInt8;
@@ -77,7 +86,11 @@ void VfsInit(void);
 int32_t VfsRegisterFile(DelSafeSpan_UInt8 nameSpan, uintptr_t size, int32_t backendId, DelSafeCFn_P4_400F366A readHandler);
 int32_t VfsRegisterWritableFile(DelSafeSpan_UInt8 nameSpan, uintptr_t size, int32_t backendId, DelSafeCFn_P4_400F366A readHandler, DelSafeCFn_P4_400F366A writeHandler);
 void VfsSetWritableBackend(DelSafeCFn_P4_DED78E1C createHandler, DelSafeCFn_P1_D28C2F06 removeHandler, DelSafeCFn_P4_400F366A readHandler, DelSafeCFn_P4_400F366A writeHandler);
+void VfsSetHierarchyBackend(DelSafeCFn_P2_5867960C mkdirHandler, DelSafeCFn_P3_94CB94FC renameHandler);
+int32_t VfsRegisterDir(DelSafeSpan_UInt8 nameSpan, int32_t backendId);
 int32_t VfsGetNodeCount(void);
+uint8_t VfsGetNodeType(int32_t idx);
+bool VfsIsDir(int32_t idx);
 uintptr_t VfsGetNodeSize(int32_t idx);
 int32_t VfsGetNodeName(int32_t idx, DelSafeSpan_UInt8 outBuf);
 bool VfsIsWritable(int32_t nodeIdx);
@@ -85,6 +98,12 @@ int32_t VfsFindBySpan(DelSafeSpan_UInt8 nameSpan);
 uintptr_t VfsRead(int32_t nodeIdx, uintptr_t offset, uint8_t* dst, uintptr_t maxLen);
 uintptr_t VfsWrite(int32_t nodeIdx, uintptr_t offset, uint8_t* src, uintptr_t len);
 int32_t VfsCreateAndWrite(DelSafeSpan_UInt8 nameSpan, uint8_t* src, uintptr_t len);
+int32_t VfsCreateDir(DelSafeSpan_UInt8 nameSpan);
+bool VfsRename(DelSafeSpan_UInt8 oldSpan, DelSafeSpan_UInt8 newSpan);
 bool VfsRemoveBySpan(DelSafeSpan_UInt8 nameSpan);
+bool VfsMoveToTrash(DelSafeSpan_UInt8 nameSpan);
+bool VfsRestoreFromTrash(DelSafeSpan_UInt8 trashNameSpan);
+int32_t VfsEmptyTrash(void);
+int32_t VfsGetTrashCount(void);
 
 #endif // DELSAFE_VFS_H

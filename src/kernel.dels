@@ -9,7 +9,9 @@ import gdt;
 import pic;
 import pit;
 import keyboard;
+import mouse;
 import pci;
+import virtio;
 import ata;
 import idt;
 import multiboot;
@@ -19,8 +21,14 @@ import vmm;
 import acpi;
 import apic;
 import fb;
+import wm;
+import files;
+import ide;
+import settings;
 import e1000;
 import net;
+import dns;
+import tcp;
 import vfs;
 import tarfs;
 import diskfs;
@@ -759,6 +767,1050 @@ begin
     FbPutPixel(639, 479, origPixel);
 end RunPhase15SelfTests;
 
+procedure RunPhase16ASelfTests is
+var
+    freeBefore: USize;
+    heapBefore: USize;
+    elfBuf: array[16] of UInt8 := Default(array[16] of UInt8);
+    argBuf: array[16] of UInt8 := Default(array[16] of UInt8);
+    readBuf: array[16] of UInt8 := Default(array[16] of UInt8);
+    tid: Int32;
+    guard: Int32;
+    nodeIdx: Int32;
+    got: USize;
+    ch: Char;
+begin
+    freeBefore := PmmGetFreeFrames();
+    heapBefore := HeapGetUsedBytes();
+
+    ch := '\0';
+    while KeyboardTryReadChar(@ch) do
+    end while;
+
+    // Scripted keystrokes: 'H', 'I', Ctrl+S (19), Ctrl+Q (17)
+    Assert(KeyboardPushChar('H'), "Failed to queue H for edit.elf test");
+    Assert(KeyboardPushChar('I'), "Failed to queue I for edit.elf test");
+    Assert(KeyboardPushChar(19 as Char), "Failed to queue Ctrl+S for edit.elf test");
+    Assert(KeyboardPushChar(17 as Char), "Failed to queue Ctrl+Q for edit.elf test");
+
+    VfsFillTestName(SpanFromArray(elfBuf), "edit.elf");
+    VfsFillTestName(SpanFromArray(argBuf), "edtest.txt");
+
+    SchedSetPreempt(true);
+    tid := Elf64SpawnFromVfsWithArgs(SubSpan(SpanFromArray(elfBuf), 0, 8), SubSpan(SpanFromArray(argBuf), 0, 10));
+    Assert(tid > 0, "Failed to spawn edit.elf from VFS");
+
+    guard := 0;
+    while (SchedGetTaskState(tid) <> TASK_FINISHED) and (guard < 800) do
+        HaltCpu();
+        guard := guard + 1;
+    end while;
+    SchedSetPreempt(false);
+
+    Assert(SchedGetTaskState(tid) = TASK_FINISHED, "edit.elf did not exit cleanly");
+    Assert(SchedGetTaskExitCode(tid) = 0, "edit.elf expected exit code 0");
+    Assert(SchedReapFinished() = 1, "SchedReapFinished did not reap edit.elf");
+    Assert(PmmGetFreeFrames() = freeBefore, "PMM leak after edit.elf self-test");
+    Assert(HeapGetUsedBytes() = heapBefore, "Heap leak after edit.elf self-test");
+
+    nodeIdx := VfsFindBySpan(SubSpan(SpanFromArray(argBuf), 0, 10));
+    Assert(nodeIdx >= 0, "edtest.txt was not saved by edit.elf");
+    unsafe
+        got := VfsRead(nodeIdx, 0, PtrFromAddr<UInt8>(AddrOf(@readBuf[0])), 16);
+    end unsafe;
+    Assert((got = 2) and (readBuf[0] = 72) and (readBuf[1] = 73), "edtest.txt contents mismatch (expected HI)");
+    Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(argBuf), 0, 10)), "Failed to remove edtest.txt after self-test");
+end RunPhase16ASelfTests;
+
+procedure WriteSrcChunk(buf: Span<UInt8>; pos: ^Int32; s: CStr) is
+var
+    i: Int32;
+    p: Int32;
+begin
+    unsafe
+        p := pos^;
+    end unsafe;
+    i := 0;
+    while (s[i] <> '\0') and (p < (buf.len as Int32)) do
+        buf[p] := s[i] as UInt8;
+        p := p + 1;
+        i := i + 1;
+    end while;
+    unsafe
+        pos^ := p;
+    end unsafe;
+end WriteSrcChunk;
+
+procedure RunPhase16BSelfTests is
+var
+    freeBefore: USize;
+    heapBefore: USize;
+    srcBuf: array[256] of UInt8 := Default(array[256] of UInt8);
+    srcLen: Int32;
+    srcName: array[16] of UInt8 := Default(array[16] of UInt8);
+    outName: array[16] of UInt8 := Default(array[16] of UInt8);
+    ccName: array[16] of UInt8 := Default(array[16] of UInt8);
+    ccArgs: array[32] of UInt8 := Default(array[32] of UInt8);
+    tid: Int32;
+    guard: Int32;
+    nodeIdx: Int32;
+begin
+    freeBefore := PmmGetFreeFrames();
+    heapBefore := HeapGetUsedBytes();
+
+    srcLen := 0;
+    unsafe
+        WriteSrcChunk(SpanFromArray(srcBuf), @srcLen, "program jit;\nvar i, sum: Int64;\nbegin\n");
+        WriteSrcChunk(SpanFromArray(srcBuf), @srcLen, "  i := 1; sum := 0;\n");
+        WriteSrcChunk(SpanFromArray(srcBuf), @srcLen, "  while i <= 10 do sum := sum + i; i := i + 1; end while;\n");
+        WriteSrcChunk(SpanFromArray(srcBuf), @srcLen, "  if sum = 55 then Print(\"[JIT] sum=\"); PrintDec(sum); PrintLn(\" OK!\"); end if;\n");
+        WriteSrcChunk(SpanFromArray(srcBuf), @srcLen, "  Exit(sum);\nend.\n");
+    end unsafe;
+
+    VfsFillTestName(SpanFromArray(srcName), "jit.dels");
+    VfsFillTestName(SpanFromArray(outName), "jit.elf");
+    VfsFillTestName(SpanFromArray(ccName), "delscc.elf");
+    VfsFillTestName(SpanFromArray(ccArgs), "jit.dels jit.elf");
+
+    unsafe
+        nodeIdx := VfsCreateAndWrite(SubSpan(SpanFromArray(srcName), 0, 8), PtrFromAddr<UInt8>(AddrOf(@srcBuf[0])), srcLen as USize);
+    end unsafe;
+    Assert(nodeIdx >= 0, "Failed to write jit.dels to SafiraFS");
+
+    // 1. Compile jit.dels -> jit.elf natively in Ring 3 via delscc.elf
+    SchedSetPreempt(true);
+    tid := Elf64SpawnFromVfsWithArgs(SubSpan(SpanFromArray(ccName), 0, 10), SubSpan(SpanFromArray(ccArgs), 0, 16));
+    Assert(tid > 0, "Failed to spawn delscc.elf from VFS");
+
+    guard := 0;
+    while (SchedGetTaskState(tid) <> TASK_FINISHED) and (guard < 1200) do
+        HaltCpu();
+        guard := guard + 1;
+    end while;
+    SchedSetPreempt(false);
+
+    Assert(SchedGetTaskState(tid) = TASK_FINISHED, "delscc.elf did not finish");
+    Assert(SchedGetTaskExitCode(tid) = 0, "delscc.elf failed to compile jit.dels");
+    Assert(SchedReapFinished() = 1, "SchedReapFinished did not reap delscc.elf");
+
+    nodeIdx := VfsFindBySpan(SubSpan(SpanFromArray(outName), 0, 7));
+    Assert((nodeIdx >= 0) and (VfsGetNodeSize(nodeIdx) >= 120), "jit.elf was not generated on SafiraFS");
+
+    // 2. Execute the freshly compiled native x86_64 ELF64 binary in Ring 3!
+    SchedSetPreempt(true);
+    tid := Elf64SpawnFromVfs(SubSpan(SpanFromArray(outName), 0, 7));
+    Assert(tid > 0, "Failed to load freshly compiled jit.elf");
+
+    guard := 0;
+    while (SchedGetTaskState(tid) <> TASK_FINISHED) and (guard < 600) do
+        HaltCpu();
+        guard := guard + 1;
+    end while;
+    SchedSetPreempt(false);
+
+    Assert(SchedGetTaskState(tid) = TASK_FINISHED, "jit.elf did not exit cleanly");
+    Assert(SchedGetTaskExitCode(tid) = 55, "jit.elf expected exit code 55");
+    Assert(SchedReapFinished() = 1, "SchedReapFinished did not reap jit.elf");
+    Assert(PmmGetFreeFrames() = freeBefore, "PMM leak after Phase 16B self-test");
+    Assert(HeapGetUsedBytes() = heapBefore, "Heap leak after Phase 16B self-test");
+
+    Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(srcName), 0, 8)), "Failed to remove jit.dels");
+    Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(outName), 0, 7)), "Failed to remove jit.elf");
+end RunPhase16BSelfTests;
+
+procedure RunPhase17SelfTests is
+var
+    dnsIp: array[4] of UInt8 := Default(array[4] of UInt8);
+    hostBuf: array[16] of UInt8 := Default(array[16] of UInt8);
+    encBuf: array[32] of UInt8 := Default(array[32] of UInt8);
+    encLen: Int32;
+    pkt: array[64] of UInt8 := Default(array[64] of UInt8);
+    parsedIp: array[4] of UInt8 := Default(array[4] of UInt8);
+    tcpBuf: array[20] of UInt8 := Default(array[20] of UInt8);
+    tcpHdr: ^TcpHeader;
+    csum: UInt16;
+begin
+    // 1. Subnet routing and DNS server config
+    Assert(NetIsSameSubnet(10, 0, 2, 2), "10.0.2.2 should be on local subnet");
+    Assert(not NetIsSameSubnet(1, 1, 1, 1), "1.1.1.1 must route via default gateway");
+    NetGetDnsServer(SpanFromArray(dnsIp));
+    Assert((dnsIp[0] = 10) and (dnsIp[1] = 0) and (dnsIp[2] = 2) and (dnsIp[3] = 3), "Expected DNS 10.0.2.3");
+
+    // 2. DNS layout, label encoding, and synthetic response parser (CNAME + compressed A)
+    Assert(DnsVerifyLayout(), "Invalid DnsHeader layout");
+    VfsFillTestName(SpanFromArray(hostBuf), "example.com");
+    unsafe
+        encLen := DnsEncodeName(SubSpan(SpanFromArray(hostBuf), 0, 11), AddrOf(@encBuf[0]), 32);
+    end unsafe;
+    Assert((encLen = 13) and (encBuf[0] = 7) and (encBuf[8] = 3) and (encBuf[12] = 0), "DnsEncodeName failed");
+
+    // Header (12 B): id=$5301, flags=$8180 (QR=1, RCODE=0), qd=1, an=2
+    pkt[0] := $53; pkt[1] := $01;
+    pkt[2] := $81; pkt[3] := $80;
+    pkt[4] := $00; pkt[5] := $01;
+    pkt[6] := $00; pkt[7] := $02;
+    // Question (offset 12): \x01a\x00 + QTYPE=1 + QCLASS=1 (7 B -> offset 19)
+    pkt[12] := 1; pkt[13] := 97; pkt[14] := 0;
+    pkt[15] := 0; pkt[16] := 1; pkt[17] := 0; pkt[18] := 1;
+    // Answer 1 (offset 19): CNAME ptr($C0,$0C), type=5, class=1, ttl=60, rdlen=2, data=\x01b\x00? -> use ptr $C0,$0C
+    pkt[19] := $C0; pkt[20] := $0C;
+    pkt[21] := 0; pkt[22] := 5; pkt[23] := 0; pkt[24] := 1;
+    pkt[25] := 0; pkt[26] := 0; pkt[27] := 0; pkt[28] := 60;
+    pkt[29] := 0; pkt[30] := 2; pkt[31] := $C0; pkt[32] := $0C;
+    // Answer 2 (offset 33): A ptr($C0,$0C), type=1, class=1, ttl=60, rdlen=4, IP=93.184.216.34
+    pkt[33] := $C0; pkt[34] := $0C;
+    pkt[35] := 0; pkt[36] := 1; pkt[37] := 0; pkt[38] := 1;
+    pkt[39] := 0; pkt[40] := 0; pkt[41] := 0; pkt[42] := 60;
+    pkt[43] := 0; pkt[44] := 4;
+    pkt[45] := 93; pkt[46] := 184; pkt[47] := 216; pkt[48] := 34;
+
+    unsafe
+        Assert(DnsParseResponse(AddrOf(@pkt[0]), 49, $5301, SpanFromArray(parsedIp)), "DnsParseResponse failed");
+    end unsafe;
+    Assert((parsedIp[0] = 93) and (parsedIp[1] = 184) and (parsedIp[2] = 216) and (parsedIp[3] = 34),
+           "DnsParseResponse returned wrong IPv4");
+
+    // 3. TCP header layout and RFC 793 pseudo-header checksum verification
+    Assert(TcpVerifyLayout(), "Invalid TcpHeader layout");
+    unsafe
+        tcpHdr := PtrFromAddr<TcpHeader>(AddrOf(@tcpBuf[0]));
+        tcpHdr^.srcPort := NetHtons(50001);
+        tcpHdr^.dstPort := NetHtons(80);
+        tcpHdr^.seqNum := NetHtonl($12345678);
+        tcpHdr^.ackNum := 0;
+        tcpHdr^.dataOff := $50;
+        tcpHdr^.flags := TCP_SYN;
+        tcpHdr^.window := NetHtons(8192);
+        tcpHdr^.checksum := 0;
+        tcpHdr^.urgentPtr := 0;
+        csum := NetPseudoChecksum16(10, 0, 2, 15, 93, 184, 216, 34, IP_PROTO_TCP, AddrOf(@tcpBuf[0]), 20);
+        tcpHdr^.checksum := csum;
+        Assert(NetPseudoChecksum16(10, 0, 2, 15, 93, 184, 216, 34, IP_PROTO_TCP, AddrOf(@tcpBuf[0]), 20) = 0,
+               "TCP pseudo-header checksum self-check failed");
+    end unsafe;
+end RunPhase17SelfTests;
+
+var
+    SmpWorkersDone: UInt32;
+
+extern c procedure SmpTestWorker(arg: USize) is
+var
+    i: Int32;
+    acc: UInt64;
+begin
+    acc := arg as UInt64;
+    for i := 1 to 20000 do
+        acc := acc + (i as UInt64);
+    end for;
+    if acc > 0 then
+        unsafe
+            AtomicFetchAdd<UInt32>(@SmpWorkersDone, 1);
+        end unsafe;
+    end if;
+end SmpTestWorker;
+
+procedure RunPhase18SelfTests is
+var
+    t0: UInt64;
+    guard: Int32;
+    freeBefore: USize;
+    w1: Int32;
+    w2: Int32;
+begin
+    // 1. Per-CPU IA32_GS_BASE check on BSP
+    Assert(ApicGetCurrentCpuIdx() = 0, "BSP IA32_GS_BASE cpuIdx must be 0");
+    Assert(ApicGetPerCpuAddr(0) <> 0, "BSP PerCpuBlock address is zero");
+
+    // 2. Enable IOAPIC routing (masks legacy 8259 PIC) and verify PIT IRQ 0 keeps ticking
+    Assert(ApicEnableIoApic(), "Failed to enable IOAPIC routing");
+    t0 := PitGetTicks();
+    guard := 0;
+    while ((PitGetTicks() - t0) < 3) and (guard < 500) do
+        HaltCpu();
+        guard := guard + 1;
+    end while;
+    Assert((PitGetTicks() - t0) >= 3, "PIT IRQ 0 stopped ticking after IOAPIC handoff");
+
+    // 3. Calibrate and start per-CPU Local APIC timers + release APs into SMP scheduling loop
+    ApicStartTimers();
+    guard := 0;
+    while ((ApicGetLapicTicks(0) < 3) or (ApicGetLapicTicks(1) < 3)) and (guard < 1000) do
+        HaltCpu();
+        guard := guard + 1;
+    end while;
+    Assert(ApicGetLapicTicks(0) >= 3, "BSP Local APIC timer did not fire");
+    Assert(ApicGetLapicTicks(1) >= 3, "AP #1 Local APIC timer did not fire");
+
+    // 4. Cross-core TLB shootdown IPI verification
+    ApicSendTlbShootdown(VGA_MEMORY as USize);
+    Assert(ApicGetIpiCount(1) >= 1, "AP #1 did not receive TLB shootdown IPI");
+
+    // 5. True multi-core SMP task dispatch on AP #1 with zero PMM frame leaks
+    freeBefore := PmmGetFreeFrames();
+    unsafe
+        AtomicStore<UInt32>(@SmpWorkersDone, 0);
+    end unsafe;
+    SchedSetPreempt(true);
+    w1 := TaskSpawnSmp(SmpTestWorker, 1);
+    w2 := TaskSpawnSmp(SmpTestWorker, 2);
+    Assert((w1 > 0) and (w2 > 0), "TaskSpawnSmp failed");
+
+    guard := 0;
+    while ((SchedGetTaskState(w1) <> TASK_FINISHED) or (SchedGetTaskState(w2) <> TASK_FINISHED)) and (guard < 600) do
+        HaltCpu();
+        guard := guard + 1;
+    end while;
+    SchedSetPreempt(false);
+
+    Assert((SchedGetTaskState(w1) = TASK_FINISHED) and (SchedGetTaskState(w2) = TASK_FINISHED),
+           "SMP worker tasks did not finish");
+    unsafe
+        Assert(AtomicLoad<UInt32>(@SmpWorkersDone) = 2, "Expected 2 SMP workers to complete");
+    end unsafe;
+    Assert(ApicGetCpuSchedRuns(1) >= 1, "AP #1 did not execute any SMP task");
+    Assert(SchedReapFinished() = 2, "SchedReapFinished did not reap 2 SMP workers");
+    Assert(PmmGetFreeFrames() = freeBefore, "PMM leak after Phase 18 SMP worker test");
+end RunPhase18SelfTests;
+
+procedure RunPhase19SelfTests is
+var
+    origFront: UInt32;
+    testCol: UInt32;
+    w0: Int32;
+    w1: Int32;
+    freeBefore: USize;
+    heapBefore: USize;
+    elfBuf: array[16] of UInt8 := Default(array[16] of UInt8);
+    tid: Int32;
+    guard: Int32;
+begin
+    // 1. Double-buffered RAM back-buffer isolation & FbPresent check
+    Assert(FbIsActive(), "Framebuffer must be active for Phase 19");
+    Assert(FbGetBackAddr() <> 0, "Double-buffer RAM allocation failed");
+    origFront := FbReadFrontPixel(638, 478);
+    testCol := $004ADE80;
+    if origFront = testCol then
+        testCol := $00FACC15;
+    end if;
+
+    FbSetDoubleBuffer(true);
+    Assert(FbIsDoubleBuffered(), "Double buffering did not activate");
+    FbPutPixel(638, 478, testCol);
+    Assert(FbGetPixel(638, 478) = testCol, "Back-buffer pixel readback mismatch");
+    Assert(FbReadFrontPixel(638, 478) = origFront, "Front VRAM changed before FbPresent");
+    FbPresent();
+    Assert(FbReadFrontPixel(638, 478) = testCol, "Front VRAM did not update after FbPresent");
+    FbPutPixel(638, 478, origFront);
+    FbPresent();
+    FbSetDoubleBuffer(false);
+
+    // 2. PS/2 Mouse 3-byte packet decoder check
+    Assert(MouseIsPresent(), "PS/2 mouse driver not initialized");
+    MouseSetPos(100, 100);
+    MouseFeedByte($09); // bit3 sync + left button
+    MouseFeedByte(20);  // dx = +20
+    MouseFeedByte(10);  // dy = +10 -> screen y -= 10
+    Assert((MouseGetX() = 120) and (MouseGetY() = 90) and (MouseGetButtons() = MOUSE_BTN_LEFT),
+           "PS/2 mouse positive packet decode failed");
+    MouseFeedByte($38); // bit3 sync + signX + signY
+    MouseFeedByte($F6); // dx = -10
+    MouseFeedByte($F6); // dy = -10 -> screen y += 10
+    Assert((MouseGetX() = 110) and (MouseGetY() = 100) and (MouseGetButtons() = 0),
+           "PS/2 mouse negative packet decode failed");
+    MouseSetPos(320, 240);
+
+    // 3. Window Compositor focus, titlebar drag, and frame render check
+    FbSetDoubleBuffer(true);
+    WmInit();
+    w0 := WmCreateWindow(40, 40, 260, 160, "Terminal", $0038BDF8);
+    w1 := WmCreateWindow(180, 100, 260, 160, "Monitor", $004ADE80);
+    Assert((WmGetWindowCount() = 2) and (WmGetFocusedWindow() = w1), "WM window creation/focus mismatch");
+
+    WmHandleMouseEvent(60, 48, MOUSE_BTN_LEFT);
+    Assert(WmGetFocusedWindow() = w0, "WM click did not focus bottom window");
+    WmHandleMouseEvent(110, 88, MOUSE_BTN_LEFT);
+    Assert((WmGetWindowX(w0) = 90) and (WmGetWindowY(w0) = 80), "WM titlebar drag mismatch");
+    WmHandleMouseEvent(110, 88, 0);
+    WmRenderFrame();
+    Assert(WmGetFrameCount() >= 1, "WM did not render frame");
+    FbSetDoubleBuffer(false);
+    ConsoleClear();
+
+    // 4. Ring 3 gfx_demo.elf exercising SYS_FB_INFO (16) and SYS_FB_BLIT (17)
+    freeBefore := PmmGetFreeFrames();
+    heapBefore := HeapGetUsedBytes();
+    VfsFillTestName(SpanFromArray(elfBuf), "gfx_demo.elf");
+
+    SchedSetPreempt(true);
+    tid := Elf64SpawnFromVfs(SubSpan(SpanFromArray(elfBuf), 0, 12));
+    Assert(tid > 0, "Failed to spawn gfx_demo.elf from VFS");
+
+    guard := 0;
+    while (SchedGetTaskState(tid) <> TASK_FINISHED) and (guard < 600) do
+        HaltCpu();
+        guard := guard + 1;
+    end while;
+    SchedSetPreempt(false);
+
+    Assert(SchedGetTaskState(tid) = TASK_FINISHED, "gfx_demo.elf did not exit cleanly");
+    Assert(SchedGetTaskExitCode(tid) = 0, "gfx_demo.elf returned non-zero exit code");
+    Assert(SyscallGetFbCount() >= 2, "SYS_FB_INFO / SYS_FB_BLIT counts missing");
+    Assert(FbReadFrontPixel(592, 432) = $0038BDF8, "Ring 3 SYS_FB_BLIT pixel missing in VRAM");
+    Assert(SchedReapFinished() = 1, "SchedReapFinished did not reap gfx_demo.elf");
+    Assert(PmmGetFreeFrames() = freeBefore, "PMM leak after gfx_demo.elf test");
+    Assert(HeapGetUsedBytes() = heapBefore, "Heap leak after gfx_demo.elf test");
+end RunPhase19SelfTests;
+
+var
+    BigFileBuf: array[6144] of UInt8;
+    BigReadBuf: array[6144] of UInt8;
+
+procedure RunPhase20SelfTests is
+var
+    dirBuf: array[16] of UInt8 := Default(array[16] of UInt8);
+    bigPath: array[24] of UInt8 := Default(array[24] of UInt8);
+    movPath: array[24] of UInt8 := Default(array[24] of UInt8);
+    verPath: array[24] of UInt8 := Default(array[24] of UInt8);
+    wcPath: array[24] of UInt8 := Default(array[24] of UInt8);
+    posPath: array[24] of UInt8 := Default(array[24] of UInt8);
+    cmdBuf: array[48] of UInt8 := Default(array[48] of UInt8);
+    elfBuf: array[24] of UInt8 := Default(array[24] of UInt8);
+    smallBuf: array[32] of UInt8 := Default(array[32] of UInt8);
+    dirIdx: Int32;
+    nodeIdx: Int32;
+    i: Int32;
+    got: USize;
+    hitsBefore: UInt64;
+    freeBefore: USize;
+    heapBefore: USize;
+    tid: Int32;
+    guard: Int32;
+begin
+    // 1. Verify SafiraFS v2 capabilities
+    Assert(DiskFsGetVersion() = 2, "Expected SafiraFS v2");
+    Assert(DiskFsGetMaxFileBytes() = 32768, "Expected 32 KB max file size in SafiraFS v2");
+
+    // 2. Create subdirectory "p20"
+    VfsFillTestName(SpanFromArray(dirBuf), "p20");
+    dirIdx := VfsCreateDir(SubSpan(SpanFromArray(dirBuf), 0, 3));
+    Assert((dirIdx >= 0) and VfsIsDir(dirIdx), "Failed to create directory p20");
+
+    // 3. Write & read back a 6 KB (> 4 KB multi-block) file across block boundary + verify cache hit
+    for i := 0 to 6143 do
+        BigFileBuf[i] := ((i * 7 + 13) and $FF) as UInt8;
+        BigReadBuf[i] := 0;
+    end for;
+    VfsFillTestName(SpanFromArray(bigPath), "p20/big.bin");
+    unsafe
+        nodeIdx := VfsCreateAndWrite(
+            SubSpan(SpanFromArray(bigPath), 0, 11),
+            PtrFromAddr<UInt8>(AddrOf(@BigFileBuf[0])),
+            6144
+        );
+    end unsafe;
+    Assert((nodeIdx >= 0) and (VfsGetNodeSize(nodeIdx) = 6144), "Failed to write 6 KB file p20/big.bin");
+
+    unsafe
+        got := VfsRead(nodeIdx, 0, PtrFromAddr<UInt8>(AddrOf(@BigReadBuf[0])), 6144);
+    end unsafe;
+    Assert(got = 6144, "Failed to read full 6 KB file");
+    Assert((BigReadBuf[0] = BigFileBuf[0]) and
+           (BigReadBuf[4095] = BigFileBuf[4095]) and
+           (BigReadBuf[4096] = BigFileBuf[4096]) and
+           (BigReadBuf[6143] = BigFileBuf[6143]),
+           "6 KB multi-block content mismatch");
+    // Re-read the last 2 KB (4 hot sectors in the 8-slot round-robin cache)
+    hitsBefore := DiskFsGetCacheHits();
+    unsafe
+        got := VfsRead(nodeIdx, 4096, PtrFromAddr<UInt8>(AddrOf(@BigReadBuf[0])), 2048);
+    end unsafe;
+    Assert((got = 2048) and (DiskFsGetCacheHits() > hitsBefore), "Expected SafiraFS v2 sector cache hit");
+
+    // 4. Rename p20/big.bin -> p20/moved.bin and remove it
+    VfsFillTestName(SpanFromArray(movPath), "p20/moved.bin");
+    Assert(VfsRename(SubSpan(SpanFromArray(bigPath), 0, 11), SubSpan(SpanFromArray(movPath), 0, 13)),
+           "VfsRename failed");
+    Assert(VfsFindBySpan(SubSpan(SpanFromArray(bigPath), 0, 11)) < 0, "Old name still present after rename");
+    Assert(VfsFindBySpan(SubSpan(SpanFromArray(movPath), 0, 13)) >= 0, "New name missing after rename");
+    Assert(not VfsRemoveBySpan(SubSpan(SpanFromArray(dirBuf), 0, 3)), "Non-empty dir must not be removable");
+    Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(movPath), 0, 13)), "Failed to remove p20/moved.bin");
+
+    // 5. Shell output redirection (>) and chained pipeline (| ... >)
+    VfsFillTestName(SpanFromArray(cmdBuf), "cat version.txt > p20/ver.txt");
+    Assert(ShellExecuteLine(SubSpan(SpanFromArray(cmdBuf), 0, 29)), "Shell '>' redirection failed");
+    VfsFillTestName(SpanFromArray(verPath), "p20/ver.txt");
+    nodeIdx := VfsFindBySpan(SubSpan(SpanFromArray(verPath), 0, 11));
+    Assert(nodeIdx >= 0, "p20/ver.txt not created by '>' redirection");
+    unsafe
+        got := VfsRead(nodeIdx, 0, PtrFromAddr<UInt8>(AddrOf(@smallBuf[0])), 32);
+    end unsafe;
+    Assert((got >= 10) and (smallBuf[0] = 115) and (smallBuf[6] = 45), "p20/ver.txt content mismatch");
+
+    VfsFillTestName(SpanFromArray(cmdBuf), "cat p20/ver.txt | wc > p20/wc.txt");
+    Assert(ShellExecuteLine(SubSpan(SpanFromArray(cmdBuf), 0, 33)), "Shell '|' pipeline failed");
+    VfsFillTestName(SpanFromArray(wcPath), "p20/wc.txt");
+    nodeIdx := VfsFindBySpan(SubSpan(SpanFromArray(wcPath), 0, 10));
+    Assert((nodeIdx >= 0) and (VfsGetNodeSize(nodeIdx) > 0) and (ShellGetLastWcBytes() >= 10),
+           "Shell pipeline 'cat | wc > p20/wc.txt' failed");
+    Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(verPath), 0, 11)), "Failed to remove p20/ver.txt");
+    Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(wcPath), 0, 10)), "Failed to remove p20/wc.txt");
+
+    // 6. Ring 3 posix_demo.elf (SYS_SBRK, SYS_OPEN, SYS_READ_FD, SYS_WRITE_FD, SYS_STAT, SYS_SPAWN, SYS_WAITPID)
+    freeBefore := PmmGetFreeFrames();
+    heapBefore := HeapGetUsedBytes();
+    VfsFillTestName(SpanFromArray(elfBuf), "posix_demo.elf");
+    SchedSetPreempt(true);
+    tid := Elf64SpawnFromVfs(SubSpan(SpanFromArray(elfBuf), 0, 14));
+    Assert(tid > 0, "Failed to spawn posix_demo.elf");
+    guard := 0;
+    while (SchedGetTaskState(tid) <> TASK_FINISHED) and (guard < 800) do
+        HaltCpu();
+        guard := guard + 1;
+    end while;
+    SchedSetPreempt(false);
+
+    Assert(SchedGetTaskState(tid) = TASK_FINISHED, "posix_demo.elf did not finish");
+    Assert(SchedGetTaskExitCode(tid) = 0, "posix_demo.elf returned non-zero exit code");
+    Assert(SyscallGetPosixCount() >= 5, "POSIX syscalls were not exercised");
+    Assert(SchedReapFinished() = 1, "SchedReapFinished did not reap posix_demo.elf");
+    Assert(PmmGetFreeFrames() = freeBefore, "PMM leak after posix_demo.elf (sbrk/spawn/waitpid)");
+    Assert(HeapGetUsedBytes() = heapBefore, "Heap leak after posix_demo.elf");
+
+    // Clean up p20/posix.txt and empty directory p20 so disk remains clean for Boot #2
+    VfsFillTestName(SpanFromArray(posPath), "p20/posix.txt");
+    Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(posPath), 0, 13)), "Failed to remove p20/posix.txt");
+    Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(dirBuf), 0, 3)), "Failed to remove empty directory p20");
+end RunPhase20SelfTests;
+
+var
+    VirtioTxBuf: array[512] of UInt8;
+    VirtioRxBuf: array[512] of UInt8;
+
+procedure RunPhase21SelfTests is
+var
+    i: Int32;
+    pat: CStr;
+    ioBefore: UInt64;
+    fpuBefore: UInt64;
+    freeBefore: USize;
+    heapBefore: USize;
+    elfBuf: array[16] of UInt8 := Default(array[16] of UInt8);
+    argA: array[4] of UInt8 := Default(array[4] of UInt8);
+    argB: array[4] of UInt8 := Default(array[4] of UInt8);
+    argT: array[8] of UInt8 := Default(array[8] of UInt8);
+    tA: Int32;
+    tB: Int32;
+    tTop: Int32;
+    guard: Int32;
+begin
+    // 1. VirtIO-Blk DMA sector write & readback
+    Assert(VirtioVerifyLayout(), "Invalid VirtIO packed layout");
+    Assert(VirtioBlkIsPresent(), "VirtIO-Blk PCI device not initialized");
+    Assert(VirtioBlkGetSectors() >= 128, "VirtIO-Blk disk smaller than 64 KB");
+
+    for i := 0 to 511 do
+        VirtioTxBuf[i] := 0;
+        VirtioRxBuf[i] := 0;
+    end for;
+    pat := "SAFIRA_VIRTIO_DMA_OK";
+    i := 0;
+    while pat[i] <> '\0' do
+        VirtioTxBuf[i] := pat[i] as UInt8;
+        i := i + 1;
+    end while;
+
+    ioBefore := VirtioBlkGetIoCount();
+    unsafe
+        Assert(VirtioBlkWriteSector(0, AddrOf(@VirtioTxBuf[0])), "VirtIO-Blk DMA write LBA 0 failed");
+        Assert(VirtioBlkReadSector(0, AddrOf(@VirtioRxBuf[0])), "VirtIO-Blk DMA read LBA 0 failed");
+    end unsafe;
+    Assert(VirtioBlkGetIoCount() >= (ioBefore + 2), "VirtIO-Blk DMA counter did not advance");
+    i := 0;
+    while pat[i] <> '\0' do
+        Assert(VirtioRxBuf[i] = VirtioTxBuf[i], "VirtIO-Blk DMA payload mismatch");
+        i := i + 1;
+    end while;
+
+    // 2. Concurrent Ring 3 FPU/SSE context switching (FXSAVE / FXRSTOR)
+    Assert(SchedIsFpuReady(), "FPU/SSE FXSAVE/FXRSTOR not ready");
+    fpuBefore := SchedGetFpuSwitches();
+    freeBefore := PmmGetFreeFrames();
+    heapBefore := HeapGetUsedBytes();
+
+    VfsFillTestName(SpanFromArray(elfBuf), "fpu_demo.elf");
+    argA[0] := 65; // 'A'
+    argB[0] := 66; // 'B'
+
+    SchedSetPreempt(true);
+    tA := Elf64SpawnFromVfsWithArgs(SubSpan(SpanFromArray(elfBuf), 0, 12), SubSpan(SpanFromArray(argA), 0, 1));
+    tB := Elf64SpawnFromVfsWithArgs(SubSpan(SpanFromArray(elfBuf), 0, 12), SubSpan(SpanFromArray(argB), 0, 1));
+    Assert((tA > 0) and (tB > 0), "Failed to spawn concurrent fpu_demo.elf tasks");
+
+    guard := 0;
+    while ((SchedGetTaskState(tA) <> TASK_FINISHED) or (SchedGetTaskState(tB) <> TASK_FINISHED)) and (guard < 800) do
+        HaltCpu();
+        guard := guard + 1;
+    end while;
+    SchedSetPreempt(false);
+
+    Assert((SchedGetTaskState(tA) = TASK_FINISHED) and (SchedGetTaskState(tB) = TASK_FINISHED),
+           "Concurrent fpu_demo.elf tasks did not finish");
+    Assert((SchedGetTaskExitCode(tA) = 0) and (SchedGetTaskExitCode(tB) = 0),
+           "fpu_demo.elf reported SSE/FPU error");
+    Assert(SchedGetFpuSwitches() > fpuBefore, "FXSAVE/FXRSTOR switch counter did not advance");
+    Assert(SchedReapFinished() = 2, "SchedReapFinished did not reap both fpu_demo.elf tasks");
+    Assert(PmmGetFreeFrames() = freeBefore, "PMM leak after fpu_demo.elf test");
+    Assert(HeapGetUsedBytes() = heapBefore, "Heap leak after fpu_demo.elf test");
+
+    // 3. Ring 3 system monitor (top.elf using SYS_SYSINFO)
+    VfsFillTestName(SpanFromArray(elfBuf), "top.elf");
+    VfsFillTestName(SpanFromArray(argT), "--test");
+    SchedSetPreempt(true);
+    tTop := Elf64SpawnFromVfsWithArgs(SubSpan(SpanFromArray(elfBuf), 0, 7), SubSpan(SpanFromArray(argT), 0, 6));
+    Assert(tTop > 0, "Failed to spawn top.elf");
+    guard := 0;
+    while (SchedGetTaskState(tTop) <> TASK_FINISHED) and (guard < 600) do
+        HaltCpu();
+        guard := guard + 1;
+    end while;
+    SchedSetPreempt(false);
+    Assert((SchedGetTaskState(tTop) = TASK_FINISHED) and (SchedGetTaskExitCode(tTop) = 0),
+           "top.elf failed");
+    Assert(SchedReapFinished() = 1, "SchedReapFinished did not reap top.elf");
+    Assert(PmmGetFreeFrames() = freeBefore, "PMM leak after top.elf test");
+    Assert(HeapGetUsedBytes() = heapBefore, "Heap leak after top.elf test");
+end RunPhase21SelfTests;
+
+procedure RunPhase22SelfTests is
+var
+    i: Int32;
+    hBuf: array[16] of UInt8 := Default(array[16] of UInt8);
+    oBuf: array[16] of UInt8 := Default(array[16] of UInt8);
+    nLen: Int32;
+begin
+    // 1. Console 200-line scrollback buffer test (screen-only, keeps serial clean)
+    for i := 0 to 34 do
+        ConsoleWriteLn("scrollback test line");
+    end for;
+    Assert(ConsoleGetHistoryLines() >= 35, "Scrollback buffer did not record >= 35 lines");
+    ConsoleScrollView(5);
+    Assert(ConsoleGetScrollOffset() = 5, "ConsoleScrollView(5) offset mismatch");
+    ConsoleScrollView(-2);
+    Assert(ConsoleGetScrollOffset() = 3, "ConsoleScrollView(-2) offset mismatch");
+    ConsoleWriteChar(' ');
+    Assert(ConsoleGetScrollOffset() = 0, "Console did not auto-snap to bottom on new output");
+    ConsoleClear();
+
+    // 2. Shell 16-entry command history test (deduplicates consecutive entries)
+    ShellHistoryClear();
+    VfsFillTestName(SpanFromArray(hBuf), "mem");
+    ShellHistoryPush(SubSpan(SpanFromArray(hBuf), 0, 3));
+    VfsFillTestName(SpanFromArray(hBuf), "uptime");
+    ShellHistoryPush(SubSpan(SpanFromArray(hBuf), 0, 6));
+    ShellHistoryPush(SubSpan(SpanFromArray(hBuf), 0, 6));
+    Assert(ShellHistoryGetCount() = 2, "Shell history did not deduplicate consecutive entry");
+
+    nLen := ShellHistoryGet(0, SpanFromArray(oBuf));
+    Assert((nLen = 6) and (oBuf[0] = 117) and (oBuf[5] = 101), "ShellHistoryGet(0) expected uptime");
+    nLen := ShellHistoryGet(1, SpanFromArray(oBuf));
+    Assert((nLen = 3) and (oBuf[0] = 109) and (oBuf[2] = 109), "ShellHistoryGet(1) expected mem");
+    ShellHistoryClear();
+end RunPhase22SelfTests;
+
+procedure RunPhase23SelfTests is
+var
+    w0: Int32;
+    w1: Int32;
+begin
+    FbSetDoubleBuffer(true);
+    WmInit();
+
+    // w0 starts at x=90 so the desktop shortcut column (x=12..69) stays uncovered
+    w0 := WmCreateWindow(90, 40, 260, 160, "Terminal", $0038BDF8);
+    w1 := WmCreateWindow(180, 100, 260, 160, "Monitor", $004ADE80);
+    Assert((WmGetWindowCount() = 2) and (WmGetVisibleWindowCount() = 2) and (WmGetFocusedWindow() = w1),
+           "WM v2 initial window/focus state mismatch");
+
+    // 1. Maximize and restore w1 via titlebar [] button
+    WmHandleMouseEvent(410, 110, MOUSE_BTN_LEFT);
+    WmHandleMouseEvent(410, 110, 0);
+    Assert(WmIsMaximized(w1), "WM v2 maximize button failed");
+    Assert((WmGetWindowX(w1) = 0) and (WmGetWindowY(w1) = 0) and
+           (WmGetWindowW(w1) = FB_WIDTH) and (WmGetWindowH(w1) = WM_DESKTOP_H),
+           "WM v2 maximized geometry mismatch");
+
+    WmHandleMouseEvent(610, 10, MOUSE_BTN_LEFT);
+    WmHandleMouseEvent(610, 10, 0);
+    Assert(not WmIsMaximized(w1), "WM v2 restore button failed");
+    Assert((WmGetWindowX(w1) = 180) and (WmGetWindowY(w1) = 100) and
+           (WmGetWindowW(w1) = 260) and (WmGetWindowH(w1) = 160),
+           "WM v2 restored geometry mismatch");
+
+    // 2. Minimize w1 via titlebar _ button and restore via taskbar tab
+    WmHandleMouseEvent(392, 110, MOUSE_BTN_LEFT);
+    WmHandleMouseEvent(392, 110, 0);
+    Assert(WmIsMinimized(w1) and (WmGetWindowCount() = 2) and
+           (WmGetVisibleWindowCount() = 1) and (WmGetFocusedWindow() = w0),
+           "WM v2 minimize button failed");
+
+    WmHandleMouseEvent(180, 466, MOUSE_BTN_LEFT);
+    WmHandleMouseEvent(180, 466, 0);
+    Assert((not WmIsMinimized(w1)) and (WmGetVisibleWindowCount() = 2) and
+           (WmGetFocusedWindow() = w1),
+           "WM v2 taskbar tab restore failed");
+
+    // 3. Close w1 via titlebar X button
+    WmHandleMouseEvent(428, 110, MOUSE_BTN_LEFT);
+    WmHandleMouseEvent(428, 110, 0);
+    Assert((not WmIsWindowOpen(w1)) and (WmGetWindowCount() = 1) and
+           (WmGetFocusedWindow() = w0),
+           "WM v2 close button failed");
+
+    // 4. Start Menu open + Shutdown / Reboot pending actions (without powering off QEMU)
+    WmHandleMouseEvent(24, 466, MOUSE_BTN_LEFT);
+    WmHandleMouseEvent(24, 466, 0);
+    Assert(WmIsStartMenuOpen(), "WM v2 Start button did not open Start Menu");
+
+    WmHandleMouseEvent(60, 438, MOUSE_BTN_LEFT);
+    WmHandleMouseEvent(60, 438, 0);
+    Assert((not WmIsStartMenuOpen()) and (WmGetPendingAction() = WM_ACT_SHUTDOWN),
+           "WM v2 Start Menu Shutdown action mismatch");
+    WmClearPendingAction();
+
+    WmHandleMouseEvent(24, 466, MOUSE_BTN_LEFT);
+    WmHandleMouseEvent(24, 466, 0);
+    Assert(WmIsStartMenuOpen(), "WM v2 Start Menu did not reopen");
+
+    WmHandleMouseEvent(60, 416, MOUSE_BTN_LEFT);
+    WmHandleMouseEvent(60, 416, 0);
+    Assert((not WmIsStartMenuOpen()) and (WmGetPendingAction() = WM_ACT_REBOOT),
+           "WM v2 Start Menu Reboot action mismatch");
+    WmClearPendingAction();
+
+    // 5. Desktop shortcut icon click launches About window
+    WmHandleMouseEvent(32, 154, MOUSE_BTN_LEFT);
+    WmHandleMouseEvent(32, 154, 0);
+    Assert((WmGetWindowCount() = 2) and (WmGetVisibleWindowCount() = 2) and
+           (WmGetFocusedWindow() <> w0),
+           "WM v2 desktop shortcut icon launch failed");
+
+    WmRenderFrame();
+    Assert(WmGetFrameCount() >= 1, "WM v2 did not render frame");
+    FbSetDoubleBuffer(false);
+    ConsoleClear();
+end RunPhase23SelfTests;
+
+procedure RunPhase24SelfTests is
+var
+    wTerm: Int32;
+    freeBefore: USize;
+    heapBefore: USize;
+begin
+    ShellRegisterGuiHooks();
+    FbSetDoubleBuffer(true);
+    WmInit();
+
+    wTerm := WmOpenApp(WM_APP_TERMINAL);
+    Assert((wTerm >= 0) and (WmGetFocusedWindow() = wTerm), "GUI Terminal failed to open/focus");
+
+    // 1. Direct command execution via ShellExecuteLine
+    WmTypeString("pwd\n");
+    Assert((WmTermGetCmdCount() = 1) and (WmTermGetHistCount() = 1) and WmTermContainsText("/"),
+           "GUI Terminal 'pwd' command failed");
+
+    // 2. Pipeline execution (cat | wc) inside GUI Terminal
+    WmTypeString("cat version.txt | wc\n");
+    Assert((WmTermGetCmdCount() = 2) and (WmTermGetHistCount() = 2) and WmTermContainsText("1 1 20"),
+           "GUI Terminal pipeline 'cat version.txt | wc' failed");
+
+    // 3. Ring 3 ELF64 execution & stdout capture inside GUI Terminal
+    freeBefore := PmmGetFreeFrames();
+    heapBefore := HeapGetUsedBytes();
+    SchedSetPreempt(true);
+    WmTypeString("exec fib.elf\n");
+    SchedSetPreempt(false);
+    Assert((WmTermGetCmdCount() = 3) and WmTermContainsText("fib(10)=55") and WmTermContainsText("exit=55"),
+           "GUI Terminal 'exec fib.elf' stdout capture failed");
+    Assert(PmmGetFreeFrames() = freeBefore, "PMM leak after GUI Terminal exec fib.elf");
+    Assert(HeapGetUsedBytes() = heapBefore, "Heap leak after GUI Terminal exec fib.elf");
+
+    // 4. Per-window command history recall (Up x3 -> 'pwd', Enter)
+    WmHandleKey(KEY_UP as Char);
+    WmHandleKey(KEY_UP as Char);
+    WmHandleKey(KEY_UP as Char);
+    WmHandleKey('\n');
+    Assert((WmTermGetCmdCount() = 4) and (WmTermGetHistCount() = 4),
+           "GUI Terminal history recall failed");
+
+    // 5. Output scrollback, clickable ^ / v scrollbar buttons, and PgUp / PgDn
+    WmTypeString("help\n");
+    Assert((WmTermGetLineCount() >= 25) and (WmTermGetScrollOffset() = 0),
+           "GUI Terminal 'help' did not fill scrollback buffer");
+
+    WmHandleMouseEvent(470, 50, MOUSE_BTN_LEFT);
+    WmHandleMouseEvent(470, 50, 0);
+    Assert(WmTermGetScrollOffset() >= 3, "GUI Terminal scrollbar Up button failed");
+
+    WmHandleMouseEvent(470, 260, MOUSE_BTN_LEFT);
+    WmHandleMouseEvent(470, 260, 0);
+    Assert(WmTermGetScrollOffset() = 0, "GUI Terminal scrollbar Down button failed");
+
+    WmHandleKey(KEY_PGUP as Char);
+    Assert(WmTermGetScrollOffset() >= 5, "GUI Terminal PageUp scroll failed");
+    WmHandleKey(KEY_PGDN as Char);
+    Assert(WmTermGetScrollOffset() = 0, "GUI Terminal PageDown scroll failed");
+
+    // 6. Clear command & frame render
+    WmTypeString("clear\n");
+    Assert(WmTermGetLineCount() = 0, "GUI Terminal 'clear' failed");
+
+    WmRenderFrame();
+    Assert(WmGetFrameCount() >= 1, "GUI Terminal frame render failed");
+    FbSetDoubleBuffer(false);
+    ConsoleClear();
+end RunPhase24SelfTests;
+
+procedure RunPhase25SelfTests is
+var
+    roName: array[16] of UInt8 := Default(array[16] of UInt8);
+    dirName: array[16] of UInt8 := Default(array[16] of UInt8);
+    fileName: array[24] of UInt8 := Default(array[24] of UInt8);
+    trashFile: array[32] of UInt8 := Default(array[32] of UInt8);
+    trashDir: array[16] of UInt8 := Default(array[16] of UInt8);
+    cwdOut: array[32] of UInt8 := Default(array[32] of UInt8);
+    cwdLen: Int32;
+    idx: Int32;
+begin
+    // 1. Read-only TarFS file must be refused by VfsMoveToTrash
+    VfsFillTestName(SpanFromArray(roName), "version.txt");
+    Assert(not VfsMoveToTrash(SubSpan(SpanFromArray(roName), 0, 11)),
+           "TarFS read-only file must not be movable to Trash");
+
+    FbSetDoubleBuffer(true);
+    WmInit();
+
+    // 2. Launch File Manager from desktop shortcut icon (Files)
+    WmHandleMouseEvent(32, 214, MOUSE_BTN_LEFT);
+    WmHandleMouseEvent(32, 214, 0);
+    Assert((WmGetWindowCount() = 1) and (WmGetFocusedWindow() >= 0),
+           "Files desktop shortcut did not open File Manager");
+
+    // 3. Create directory 'p25dir' via [+Dir] button and enter it with Enter
+    WmHandleMouseEvent(124, 48, MOUSE_BTN_LEFT);
+    WmHandleMouseEvent(124, 48, 0);
+    Assert(FilesGetMode() = FILES_MODE_NEWDIR, "File Manager [+Dir] mode failed");
+    WmTypeString("p25dir\n");
+    VfsFillTestName(SpanFromArray(dirName), "p25dir");
+    idx := VfsFindBySpan(SubSpan(SpanFromArray(dirName), 0, 6));
+    Assert((idx >= 0) and VfsIsDir(idx), "File Manager failed to create p25dir");
+
+    WmHandleKey('\n');
+    cwdLen := FilesGetCwd(SpanFromArray(cwdOut));
+    Assert((cwdLen = 6) and (cwdOut[0] = 112) and (cwdOut[5] = 114),
+           "File Manager did not enter p25dir");
+
+    // 4. Create file 'note.txt' inside p25dir via [+File] button
+    WmHandleMouseEvent(184, 48, MOUSE_BTN_LEFT);
+    WmHandleMouseEvent(184, 48, 0);
+    Assert(FilesGetMode() = FILES_MODE_NEWFILE, "File Manager [+File] mode failed");
+    WmTypeString("note.txt\n");
+    VfsFillTestName(SpanFromArray(fileName), "p25dir/note.txt");
+    Assert(VfsFindBySpan(SubSpan(SpanFromArray(fileName), 0, 15)) >= 0,
+           "File Manager failed to create p25dir/note.txt");
+
+    // 5. Soft-delete to /trash via [Del] button
+    WmHandleMouseEvent(304, 48, MOUSE_BTN_LEFT);
+    WmHandleMouseEvent(304, 48, 0);
+    VfsFillTestName(SpanFromArray(trashFile), "trash/p25dir~note.txt");
+    Assert(VfsFindBySpan(SubSpan(SpanFromArray(fileName), 0, 15)) < 0,
+           "Deleted file still present in original path");
+    Assert((VfsGetTrashCount() = 1) and (VfsFindBySpan(SubSpan(SpanFromArray(trashFile), 0, 21)) >= 0),
+           "File Manager [Del] did not move file to /trash");
+
+    // 6. Open Trash window via [Trash] button and restore file via [Restore]
+    WmHandleMouseEvent(359, 48, MOUSE_BTN_LEFT);
+    WmHandleMouseEvent(359, 48, 0);
+    Assert((WmGetWindowCount() = 2) and (TrashGetEntryCount() = 1),
+           "Trash window did not open with 1 item");
+
+    WmHandleMouseEvent(170, 106, MOUSE_BTN_LEFT);
+    WmHandleMouseEvent(170, 106, 0);
+    Assert((VfsGetTrashCount() = 0) and (TrashGetEntryCount() = 0) and
+           (VfsFindBySpan(SubSpan(SpanFromArray(fileName), 0, 15)) >= 0),
+           "Trash [Restore] button failed");
+
+    // 7. Move back to Trash and permanently clear via [Empty Trash]
+    Assert(VfsMoveToTrash(SubSpan(SpanFromArray(fileName), 0, 15)),
+           "VfsMoveToTrash failed on second delete");
+    TrashRefresh();
+    Assert(TrashGetEntryCount() = 1, "TrashRefresh did not find trashed item");
+
+    WmHandleMouseEvent(265, 106, MOUSE_BTN_LEFT);
+    WmHandleMouseEvent(265, 106, 0);
+    Assert((VfsGetTrashCount() = 0) and (TrashGetEntryCount() = 0) and
+           (VfsFindBySpan(SubSpan(SpanFromArray(fileName), 0, 15)) < 0),
+           "Trash [Empty Trash] button failed");
+
+    WmRenderFrame();
+    Assert(WmGetFrameCount() >= 1, "Phase 25 GUI frame render failed");
+
+    // Clean up temporary empty directories so disk.img stays spotless
+    VfsFillTestName(SpanFromArray(trashDir), "trash");
+    Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(dirName), 0, 6)), "Failed to remove empty p25dir");
+    Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(trashDir), 0, 5)), "Failed to remove empty trash dir");
+
+    FbSetDoubleBuffer(false);
+    ConsoleClear();
+end RunPhase25SelfTests;
+
+procedure RunPhase26SelfTests is
+var
+    srcName: array[16] of UInt8 := Default(array[16] of UInt8);
+    elfName: array[16] of UInt8 := Default(array[16] of UInt8);
+    freeBefore: USize;
+    heapBefore: USize;
+begin
+    ShellRegisterGuiHooks();
+    FbSetDoubleBuffer(true);
+    WmInit();
+
+    // 1. Launch DelSafe IDE from desktop shortcut icon (IDE)
+    WmHandleMouseEvent(32, 334, MOUSE_BTN_LEFT);
+    WmHandleMouseEvent(32, 334, 0);
+    Assert((WmGetWindowCount() = 1) and (WmGetFocusedWindow() >= 0),
+           "IDE desktop shortcut did not open DelSafe IDE");
+
+    // 2. Open demo.dels from TarFS via [Open] button
+    WmHandleMouseEvent(150, 44, MOUSE_BTN_LEFT);
+    WmHandleMouseEvent(150, 44, 0);
+    Assert(IdeGetMode() = IDE_MODE_OPEN, "IDE [Open] prompt mode failed");
+    WmTypeString("demo.dels\n");
+    Assert(IdeGetLineCount() >= 15, "IDE failed to load demo.dels");
+
+    // 3. Mouse-click cursor placement inside code editor (116 + 4*8 = 148)
+    WmHandleMouseEvent(148, 108, MOUSE_BTN_LEFT);
+    WmHandleMouseEvent(148, 108, 0);
+    Assert((IdeGetCurLine() = 2) and (IdeGetCurCol() = 4),
+           "IDE mouse cursor placement mismatch");
+
+    // 4. Create new starter template via [New] and save ide_app.dels via [Save]
+    WmHandleMouseEvent(100, 44, MOUSE_BTN_LEFT);
+    WmHandleMouseEvent(100, 44, 0);
+    Assert((IdeGetLineCount() >= 8) and IdeIsDirty(), "IDE [New] template failed");
+
+    WmHandleMouseEvent(206, 44, MOUSE_BTN_LEFT);
+    WmHandleMouseEvent(206, 44, 0);
+    VfsFillTestName(SpanFromArray(srcName), "ide_app.dels");
+    Assert((VfsFindBySpan(SubSpan(SpanFromArray(srcName), 0, 12)) >= 0) and (not IdeIsDirty()),
+           "IDE [Save] failed to write ide_app.dels");
+
+    // 5. Compile & Execute via [Build&Run] button (delscc.elf -> ide_app.elf -> Ring 3)
+    freeBefore := PmmGetFreeFrames();
+    heapBefore := HeapGetUsedBytes();
+    SchedSetPreempt(true);
+    WmHandleMouseEvent(406, 44, MOUSE_BTN_LEFT);
+    WmHandleMouseEvent(406, 44, 0);
+    SchedSetPreempt(false);
+
+    VfsFillTestName(SpanFromArray(elfName), "ide_app.elf");
+    Assert(VfsFindBySpan(SubSpan(SpanFromArray(elfName), 0, 11)) >= 0,
+           "IDE [Build&Run] did not produce ide_app.elf");
+    Assert(IdeOutputContains("[DELSCC] Compiled"),
+           "IDE output pane missing delscc.elf success message");
+    Assert(IdeOutputContains("[IDE] OK x=42") and IdeOutputContains("exit=42"),
+           "IDE output pane missing Ring 3 stdout or exit=42");
+    Assert(PmmGetFreeFrames() = freeBefore, "PMM leak after IDE Build&Run");
+    Assert(HeapGetUsedBytes() = heapBefore, "Heap leak after IDE Build&Run");
+
+    WmRenderFrame();
+    Assert(WmGetFrameCount() >= 1, "Phase 26 IDE frame render failed");
+
+    // Clean up temporary files so disk.img stays spotless for Boot #2
+    Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(srcName), 0, 12)), "Failed to remove ide_app.dels");
+    Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(elfName), 0, 11)), "Failed to remove ide_app.elf");
+
+    FbSetDoubleBuffer(false);
+    ConsoleClear();
+end RunPhase26SelfTests;
+
+procedure RunPhase27SelfTests is
+begin
+    ShellRegisterGuiHooks();
+    FbSetDoubleBuffer(true);
+    WmInit();
+
+    // 1. Launch Control Panel from desktop icon (Prefs)
+    WmHandleMouseEvent(32, 394, MOUSE_BTN_LEFT);
+    WmHandleMouseEvent(32, 394, 0);
+    Assert((WmGetWindowCount() = 1) and (SettingsGetActiveTab() = SETTINGS_TAB_APPEAR),
+           "Control Panel desktop icon did not open Appear tab");
+
+    // 2. Live themes (Emerald, Obsidian) and grid toggle
+    WmHandleMouseEvent(238, 112, MOUSE_BTN_LEFT);
+    WmHandleMouseEvent(238, 112, 0);
+    Assert(SettingsGetThemeId() = THEME_EMERALD, "Control Panel Emerald theme failed");
+
+    WmHandleMouseEvent(348, 112, MOUSE_BTN_LEFT);
+    WmHandleMouseEvent(348, 112, 0);
+    Assert(SettingsGetThemeId() = THEME_OBSIDIAN, "Control Panel Obsidian theme failed");
+
+    WmHandleMouseEvent(148, 150, MOUSE_BTN_LEFT);
+    WmHandleMouseEvent(148, 150, 0);
+    Assert(not SettingsIsGridEnabled(), "Control Panel grid toggle OFF failed");
+    WmRenderFrame();
+
+    // 3. Dynamic BGA resolution switch 640x480 -> 800x600 -> 640x480
+    WmHandleMouseEvent(268, 192, MOUSE_BTN_LEFT);
+    WmHandleMouseEvent(268, 192, 0);
+    Assert((FbGetWidth() = 800) and (FbGetHeight() = 600) and (FbGetPitch() = 3200),
+           "Control Panel switch to 800x600x32 failed");
+    WmRenderFrame();
+
+    WmHandleMouseEvent(148, 192, MOUSE_BTN_LEFT);
+    WmHandleMouseEvent(148, 192, 0);
+    Assert((FbGetWidth() = 640) and (FbGetHeight() = 480) and (FbGetPitch() = 2560),
+           "Control Panel switch back to 640x480x32 failed");
+
+    // Restore default Sapphire theme and grid ON
+    WmHandleMouseEvent(148, 112, MOUSE_BTN_LEFT);
+    WmHandleMouseEvent(148, 112, 0);
+    WmHandleMouseEvent(148, 150, MOUSE_BTN_LEFT);
+    WmHandleMouseEvent(148, 150, 0);
+    Assert((SettingsGetThemeId() = THEME_SAPPHIRE) and SettingsIsGridEnabled(),
+           "Control Panel restore Sapphire/grid failed");
+
+    // 4. Switch across System, Storage, Network, and Power tabs + render each
+    WmHandleMouseEvent(208, 68, MOUSE_BTN_LEFT);
+    WmHandleMouseEvent(208, 68, 0);
+    Assert(SettingsGetActiveTab() = SETTINGS_TAB_SYS, "Control Panel System tab failed");
+    WmRenderFrame();
+
+    WmHandleMouseEvent(298, 68, MOUSE_BTN_LEFT);
+    WmHandleMouseEvent(298, 68, 0);
+    Assert(SettingsGetActiveTab() = SETTINGS_TAB_DEV, "Control Panel Storage tab failed");
+    WmRenderFrame();
+
+    WmHandleMouseEvent(386, 68, MOUSE_BTN_LEFT);
+    WmHandleMouseEvent(386, 68, 0);
+    Assert(SettingsGetActiveTab() = SETTINGS_TAB_NET, "Control Panel Network tab failed");
+    WmRenderFrame();
+
+    WmHandleMouseEvent(468, 68, MOUSE_BTN_LEFT);
+    WmHandleMouseEvent(468, 68, 0);
+    Assert(SettingsGetActiveTab() = SETTINGS_TAB_POWER, "Control Panel Power tab failed");
+    WmRenderFrame();
+
+    // 5. Power tab Shutdown button sets WM_ACT_SHUTDOWN safely
+    WmHandleMouseEvent(328, 162, MOUSE_BTN_LEFT);
+    WmHandleMouseEvent(328, 162, 0);
+    Assert(WmGetPendingAction() = WM_ACT_SHUTDOWN,
+           "Control Panel Power Shutdown action mismatch");
+    WmClearPendingAction();
+
+    FbSetDoubleBuffer(false);
+    ConsoleClear();
+end RunPhase27SelfTests;
+
 export extern c procedure kmain(mbMagic: UInt32; mbInfoAddr: USize) is
 var
     vgaAddr: USize;
@@ -796,6 +1848,7 @@ begin
     SerialWriteLn("[INFO] VFS + InitRD (TarFS USTAR via Multiboot) mounted and verified.");
 
     PciInit();
+    VirtioInit();
     AtaInit();
     DiskFsMount();
     RunPhase13SelfTests();
@@ -881,14 +1934,54 @@ begin
     AcpiInit();
     ApicInit();
     FbInit();
+    MouseInit();
     RunPhase15SelfTests();
     SerialWriteLn("[INFO] ACPI (RSDP/RSDT/MADT) parsed: Local APIC, IOAPIC, and SMP CPUs discovered.");
     SerialWriteLn("[INFO] Local APIC + SMP multi-core boot (INIT-SIPI-SIPI) and SpinLock sync verified.");
     SerialWriteLn("[INFO] Linear framebuffer (BGA 640x480x32) and 8x16 bitmap font console active.");
 
+    RunPhase16ASelfTests();
+    SerialWriteLn("[INFO] Phase 16A (SYS_GET_ARGS, file/console syscalls, extended keys, and edit.elf) verified.");
+
+    RunPhase16BSelfTests();
+    SerialWriteLn("[INFO] Phase 16B (delscc.elf native Mini-DelSafe -> x86_64 ELF64 compiler) verified.");
+
+    RunPhase17SelfTests();
+    SerialWriteLn("[INFO] Phase 17 (Gateway routing, UDP, DNS 10.0.2.3, and TCP/HTTP client) verified.");
+
+    RunPhase18SelfTests();
+    SerialWriteLn("[INFO] Phase 18 (IOAPIC, GS_BASE, LAPIC timers, IPI/TLB shootdown, SMP sched) verified.");
+
+    RunPhase19SelfTests();
+    SerialWriteLn("[INFO] Phase 19 (PS/2 mouse, double-buffered FB, WM compositor, SYS_FB_INFO/BLIT) verified.");
+
+    RunPhase20SelfTests();
+    SerialWriteLn("[INFO] Phase 20 (SafiraFS v2 subdirs/>4KB/cache, POSIX FDs, sbrk/spawn/waitpid, |/>) verified.");
+
+    RunPhase21SelfTests();
+    SerialWriteLn("[INFO] Phase 21 (VirtIO-Blk DMA, AHCI probe, FXSAVE/FXRSTOR FPU/SSE, top.elf) verified.");
+
+    RunPhase22SelfTests();
+    SerialWriteLn("[INFO] Phase 22 (Console 200-line scrollback & 16-entry shell history) verified.");
+
+    RunPhase23SelfTests();
+    SerialWriteLn("[INFO] Phase 23 (WM v2: min/max/close, Start Menu, power controls, desktop icons) verified.");
+
+    RunPhase24SelfTests();
+    SerialWriteLn("[INFO] Phase 24 (GUI Terminal: ShellExecuteLine, |/>, Ring 3 capture, scroll & history) verified.");
+
+    RunPhase25SelfTests();
+    SerialWriteLn("[INFO] Phase 25 (GUI File Manager, /trash soft-delete, restore & empty-trash) verified.");
+
+    RunPhase26SelfTests();
+    SerialWriteLn("[INFO] Phase 26 (DelSafe Graphical IDE: syntax highlight, editor, delscc Build & Run) verified.");
+
+    RunPhase27SelfTests();
+    SerialWriteLn("[INFO] Phase 27 (Control Panel, live themes, dynamic 800x600x32 BGA) verified.");
+
     ConsoleSetColor(COLOR_LIGHT_CYAN, COLOR_BLUE);
     ConsoleWriteLn(" ==============================================================================");
-    ConsoleWriteLn("          KERNEL SAFIRA v1.5 (x86_64 Bare-Metal DelSafe -> FPC / C99)        ");
+    ConsoleWriteLn("          KERNEL SAFIRA v3.0 (x86_64 Bare-Metal DelSafe -> FPC / C99)        ");
     ConsoleWriteLn(" ==============================================================================");
     ConsoleWriteLn("");
 
@@ -931,7 +2024,7 @@ begin
     ConsoleSetColor(COLOR_WHITE, COLOR_BLUE);
     ConsoleWriteLn(" Kernel Safira running in Ring 0 with Interactive Shell (type 'help').");
 
-    SerialWriteLn("[INFO] Phase 15 initialization complete. Interactive shell running in dedicated task.");
+    SerialWriteLn("[INFO] Phase 27 (v3.0) initialization complete. Interactive shell running in dedicated task.");
 
     SchedSetPreempt(true);
     shellTid := TaskSpawn(ShellTaskMain, 0);

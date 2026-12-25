@@ -6,6 +6,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <stddef.h>
+#include "ports.h"
 #include "vmm.h"
 
 #ifndef DELSAFE_BITPACKED
@@ -93,5 +94,8 @@ uintptr_t AcpiGetLapicAddr(void);
 uintptr_t AcpiGetIoApicAddr(void);
 int32_t AcpiGetCpuCount(void);
 uint8_t AcpiGetCpuApicId(int32_t idx);
+uint32_t AcpiGetIrqGsi(uint8_t irq);
+uint16_t AcpiGetPm1aPort(void);
+__attribute__((noreturn)) void AcpiShutdown(void);
 
 #endif // DELSAFE_ACPI_H

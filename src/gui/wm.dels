@@ -1,0 +1,2324 @@
+module wm;
+
+interface
+
+import ports;
+import pit;
+import pmm;
+import acpi;
+import apic;
+import keyboard;
+import serial;
+import mouse;
+import fb;
+import console;
+import files;
+import ide;
+import settings;
+
+const
+    WM_MAX_WINDOWS  = 8;
+    WM_TITLEBAR_H   = 22;
+    WM_TASKBAR_H    = 26;
+    WM_DESKTOP_H    = 454;
+    WM_MAX_LINES    = 8;
+    WM_LINE_CHARS   = 40;
+    WM_TEXT_BYTES   = 320;
+
+    WM_APP_GENERIC  = 0;
+    WM_APP_TERMINAL = 1;
+    WM_APP_MONITOR  = 2;
+    WM_APP_ABOUT    = 3;
+    WM_APP_FILES    = 4;
+    WM_APP_TRASH    = 5;
+    WM_APP_IDE      = 6;
+    WM_APP_SETTINGS = 7;
+
+    WM_ACT_NONE     = 0;
+    WM_ACT_EXIT     = 1;
+    WM_ACT_REBOOT   = 2;
+    WM_ACT_SHUTDOWN = 3;
+
+    WM_TERM_MAX_LINES  = 64;
+    WM_TERM_COLS       = 76;
+    WM_TERM_CELLS      = 4864;
+    WM_TERM_INPUT_MAX  = 96;
+    WM_TERM_HIST_MAX   = 16;
+    WM_TERM_HIST_BYTES = 1536;
+
+type
+    WmShellHooks = packed record
+        execFn: extern c function(cmdAddr: USize; cmdLen: Int32; outAddr: USize; outCap: Int32) return Int32;
+    end record;
+
+    WmWindow = packed record
+        used: Bool;
+        visible: Bool;
+        minimized: Bool;
+        maximized: Bool;
+        appKind: UInt8;
+        x: Int32;
+        y: Int32;
+        w: Int32;
+        h: Int32;
+        savedX: Int32;
+        savedY: Int32;
+        savedW: Int32;
+        savedH: Int32;
+        zOrder: Int32;
+        titleLen: Int32;
+        cursorLine: Int32;
+        cursorCol: Int32;
+        bodyBg: UInt32;
+        accentRgb: UInt32;
+        title: array[32] of UInt8;
+        textBuf: array[320] of UInt8;
+    end record;
+
+procedure WmInit;
+function WmCreateWindow(x: Int32; y: Int32; w: Int32; h: Int32; title: CStr; accentRgb: UInt32) return Int32;
+procedure WmSetWindowLine(winId: Int32; lineIdx: Int32; text: CStr);
+procedure WmFocusWindow(winId: Int32);
+procedure WmMinimizeWindow(winId: Int32);
+procedure WmRestoreWindow(winId: Int32);
+procedure WmToggleMaximize(winId: Int32);
+procedure WmCloseWindow(winId: Int32);
+function WmOpenApp(appKind: UInt8) return Int32;
+function WmGetFocusedWindow return Int32;
+function WmGetWindowCount return Int32;
+function WmGetVisibleWindowCount return Int32;
+function WmGetWindowX(winId: Int32) return Int32;
+function WmGetWindowY(winId: Int32) return Int32;
+function WmGetWindowW(winId: Int32) return Int32;
+function WmGetWindowH(winId: Int32) return Int32;
+function WmIsWindowOpen(winId: Int32) return Bool;
+function WmIsMinimized(winId: Int32) return Bool;
+function WmIsMaximized(winId: Int32) return Bool;
+function WmIsStartMenuOpen return Bool;
+function WmGetPendingAction return Int32;
+procedure WmClearPendingAction;
+function WmGetFrameCount return UInt64;
+procedure WmHandleMouseEvent(mx: Int32; my: Int32; buttons: UInt8);
+procedure WmHandleKey(ch: Char);
+procedure WmTypeString(s: CStr);
+procedure WmSetShellExecutor(execFn: extern c function(cmdAddr: USize; cmdLen: Int32; outAddr: USize; outCap: Int32) return Int32);
+procedure WmTermClear;
+procedure WmTermScrollView(deltaLines: Int32);
+function WmTermGetLineCount return Int32;
+function WmTermGetScrollOffset return Int32;
+function WmTermGetHistCount return Int32;
+function WmTermGetCmdCount return UInt64;
+function WmTermContainsText(needle: CStr) return Bool;
+procedure WmRenderFrame;
+procedure WmRunInteractive;
+
+implementation
+
+const
+    WM_DESKTOP_BG    = $000B1B34;
+    WM_GRID_DOT      = $00162D4F;
+    WM_SHADOW_BG     = $00050B16;
+    WM_WIN_BODY_BG   = $000F172A;
+    WM_WIN_BORDER    = $00334155;
+    WM_TITLE_BG      = $001E293B;
+    WM_TITLE_ACT     = $001E3A5F;
+    WM_TASKBAR_BG    = $001E293B;
+    WM_TEXT_FG       = $00E2E8F0;
+    WM_TEXT_DIM      = $0094A3B8;
+    WM_ACCENT_CYAN   = $0038BDF8;
+    WM_ACCENT_GREEN  = $004ADE80;
+    WM_ACCENT_PURPLE = $00C084FC;
+    WM_CLOSE_RED     = $00EF4444;
+    WM_BTN_MIN       = $00D97706;
+    WM_BTN_MAX       = $002563EB;
+    WM_BTN_DARK      = $000F172A;
+    WM_MENU_BG       = $00162236;
+    WM_ICON_BG       = $00132744;
+
+    WM_START_X       = 4;
+    WM_START_W       = 64;
+    WM_TABS_X        = 74;
+    WM_TAB_W         = 76;
+    WM_TAB_STRIDE    = 80;
+    WM_MAX_TABS      = 5;
+
+    WM_MENU_X        = 4;
+    WM_MENU_W        = 168;
+    WM_MENU_ITEM_H   = 22;
+    WM_MENU_ITEMS    = 10;
+    WM_MENU_H        = 228;
+
+    WM_ICON_X        = 12;
+    WM_ICON_W        = 58;
+    WM_ICON_H        = 48;
+    WM_ICON_Y0       = 14;
+    WM_ICON_STRIDE   = 60;
+    WM_ICON_COUNT    = 7;
+
+var
+    WmWindows: array[8] of WmWindow;
+    WmFocusedId: Int32;
+    WmDragWinId: Int32;
+    WmDragOffX: Int32;
+    WmDragOffY: Int32;
+    WmPrevButtons: UInt8;
+    WmNextZ: Int32;
+    WmFrameCount: UInt64;
+    WmStartMenuOpen: Bool;
+    WmPendingAction: Int32;
+    WmShellCb: WmShellHooks;
+    WmHasShellCb: Bool;
+    WmTermBuf: array[4864] of UInt8;
+    WmTermLineLen: array[64] of Int32;
+    WmTermHead: Int32;
+    WmTermCount: Int32;
+    WmTermScroll: Int32;
+    WmTermInput: array[96] of UInt8;
+    WmTermInputLen: Int32;
+    WmTermHistBuf: array[1536] of UInt8;
+    WmTermHistLen: array[16] of Int32;
+    WmTermHistCount: Int32;
+    WmTermHistWrite: Int32;
+    WmTermHistNav: Int32;
+    WmTermOutBuf: array[4096] of UInt8;
+    WmTermCmdCount: UInt64;
+
+procedure WmSetShellExecutor(execFn: extern c function(cmdAddr: USize; cmdLen: Int32; outAddr: USize; outCap: Int32) return Int32) is
+begin
+    WmShellCb.execFn := execFn;
+    WmHasShellCb := true;
+end WmSetShellExecutor;
+
+procedure WmTermClear is
+begin
+    WmTermHead := 0;
+    WmTermCount := 0;
+    WmTermScroll := 0;
+end WmTermClear;
+
+function WmTermGetLineCount return Int32 is
+begin
+    return WmTermCount;
+end WmTermGetLineCount;
+
+function WmTermGetScrollOffset return Int32 is
+begin
+    return WmTermScroll;
+end WmTermGetScrollOffset;
+
+function WmTermGetHistCount return Int32 is
+begin
+    return WmTermHistCount;
+end WmTermGetHistCount;
+
+function WmTermGetCmdCount return UInt64 is
+begin
+    return WmTermCmdCount;
+end WmTermGetCmdCount;
+
+function WmTermVisibleOutRows return Int32 is
+var
+    i: Int32;
+    wh: Int32;
+    rows: Int32;
+begin
+    wh := 250;
+    i := 0;
+    while i < WM_MAX_WINDOWS do
+        if WmWindows[i].used and (WmWindows[i].appKind = WM_APP_TERMINAL) then
+            wh := WmWindows[i].h;
+            break;
+        end if;
+        i := i + 1;
+    end while;
+    rows := ((wh - WM_TITLEBAR_H - 8) div 16) - 1;
+    if rows < 1 then
+        rows := 1;
+    end if;
+    return rows;
+end WmTermVisibleOutRows;
+
+procedure WmTermScrollView(deltaLines: Int32) is
+var
+    visRows: Int32;
+    maxScroll: Int32;
+    nextScroll: Int32;
+begin
+    visRows := WmTermVisibleOutRows();
+    maxScroll := WmTermCount - visRows;
+    if maxScroll < 0 then
+        maxScroll := 0;
+    end if;
+    nextScroll := WmTermScroll + deltaLines;
+    if nextScroll < 0 then
+        nextScroll := 0;
+    end if;
+    if nextScroll > maxScroll then
+        nextScroll := maxScroll;
+    end if;
+    WmTermScroll := nextScroll;
+end WmTermScrollView;
+
+procedure WmTermPushLine(srcAddr: USize; len: Int32) is
+var
+    n: Int32;
+    base: Int32;
+    i: Int32;
+    p: ^UInt8;
+    b: UInt8;
+begin
+    n := len;
+    if n < 0 then n := 0; end if;
+    if n > WM_TERM_COLS then n := WM_TERM_COLS; end if;
+    base := WmTermHead * WM_TERM_COLS;
+    i := 0;
+    if (srcAddr <> 0) and (n > 0) then
+        unsafe
+            while i < n do
+                p := PtrFromAddr<UInt8>(srcAddr + (i as USize));
+                b := p^;
+                if (b >= 32) and (b <= 126) then
+                    WmTermBuf[base + i] := b;
+                else
+                    WmTermBuf[base + i] := 32;
+                end if;
+                i := i + 1;
+            end while;
+        end unsafe;
+    end if;
+    while i < WM_TERM_COLS do
+        WmTermBuf[base + i] := 32;
+        i := i + 1;
+    end while;
+    WmTermLineLen[WmTermHead] := n;
+    WmTermHead := (WmTermHead + 1) mod WM_TERM_MAX_LINES;
+    if WmTermCount < WM_TERM_MAX_LINES then
+        WmTermCount := WmTermCount + 1;
+    end if;
+end WmTermPushLine;
+
+procedure WmTermPushCStr(s: CStr) is
+var
+    lineTmp: array[76] of UInt8 := Default(array[76] of UInt8);
+    len: Int32;
+begin
+    if s = nil then
+        WmTermPushLine(0, 0);
+        return;
+    end if;
+    len := 0;
+    while (s[len] <> '\0') and (len < WM_TERM_COLS) do
+        lineTmp[len] := s[len] as UInt8;
+        len := len + 1;
+    end while;
+    unsafe
+        WmTermPushLine(AddrOf(@lineTmp[0]), len);
+    end unsafe;
+end WmTermPushCStr;
+
+procedure WmTermPushBytes(bufAddr: USize; len: Int32) is
+var
+    lineTmp: array[76] of UInt8 := Default(array[76] of UInt8);
+    lineLen: Int32;
+    i: Int32;
+    b: UInt8;
+    p: ^UInt8;
+    wrapCols: Int32;
+begin
+    wrapCols := 44;
+    lineLen := 0;
+    i := 0;
+    while i < len do
+        unsafe
+            p := PtrFromAddr<UInt8>(bufAddr + (i as USize));
+            b := p^;
+        end unsafe;
+        if b = 13 then
+            // ignore CR
+        else if b = 10 then
+            unsafe
+                WmTermPushLine(AddrOf(@lineTmp[0]), lineLen);
+            end unsafe;
+            lineLen := 0;
+        else
+            lineTmp[lineLen] := b;
+            lineLen := lineLen + 1;
+            if lineLen >= wrapCols then
+                unsafe
+                    WmTermPushLine(AddrOf(@lineTmp[0]), lineLen);
+                end unsafe;
+                lineLen := 0;
+            end if;
+        end if;
+        i := i + 1;
+    end while;
+    if lineLen > 0 then
+        unsafe
+            WmTermPushLine(AddrOf(@lineTmp[0]), lineLen);
+        end unsafe;
+    end if;
+end WmTermPushBytes;
+
+procedure WmTermHistPush(startIdx: Int32; len: Int32) is
+var
+    n: Int32;
+    lastIdx: Int32;
+    base: Int32;
+    i: Int32;
+    same: Bool;
+begin
+    n := len;
+    if n <= 0 then
+        return;
+    end if;
+    if n > (WM_TERM_INPUT_MAX - 1) then
+        n := WM_TERM_INPUT_MAX - 1;
+    end if;
+
+    if WmTermHistCount > 0 then
+        lastIdx := (WmTermHistWrite - 1 + WM_TERM_HIST_MAX) mod WM_TERM_HIST_MAX;
+        if WmTermHistLen[lastIdx] = n then
+            base := lastIdx * WM_TERM_INPUT_MAX;
+            same := true;
+            i := 0;
+            while i < n do
+                if WmTermHistBuf[base + i] <> WmTermInput[startIdx + i] then
+                    same := false;
+                    break;
+                end if;
+                i := i + 1;
+            end while;
+            if same then
+                return;
+            end if;
+        end if;
+    end if;
+
+    base := WmTermHistWrite * WM_TERM_INPUT_MAX;
+    i := 0;
+    while i < n do
+        WmTermHistBuf[base + i] := WmTermInput[startIdx + i];
+        i := i + 1;
+    end while;
+    WmTermHistLen[WmTermHistWrite] := n;
+    WmTermHistWrite := (WmTermHistWrite + 1) mod WM_TERM_HIST_MAX;
+    if WmTermHistCount < WM_TERM_HIST_MAX then
+        WmTermHistCount := WmTermHistCount + 1;
+    end if;
+end WmTermHistPush;
+
+procedure WmTermHistRecall(backOffset: Int32) is
+var
+    idx: Int32;
+    base: Int32;
+    n: Int32;
+    i: Int32;
+begin
+    if (backOffset < 0) or (backOffset >= WmTermHistCount) then
+        WmTermInputLen := 0;
+        return;
+    end if;
+    idx := (WmTermHistWrite - 1 - backOffset + WM_TERM_HIST_MAX) mod WM_TERM_HIST_MAX;
+    base := idx * WM_TERM_INPUT_MAX;
+    n := WmTermHistLen[idx];
+    if n > (WM_TERM_INPUT_MAX - 1) then
+        n := WM_TERM_INPUT_MAX - 1;
+    end if;
+    i := 0;
+    while i < n do
+        WmTermInput[i] := WmTermHistBuf[base + i];
+        i := i + 1;
+    end while;
+    WmTermInputLen := n;
+end WmTermHistRecall;
+
+function WmTermBufEqualsCStr(startIdx: Int32; len: Int32; lit: CStr) return Bool is
+var
+    litLen: Int32;
+    i: Int32;
+begin
+    litLen := 0;
+    while lit[litLen] <> '\0' do
+        litLen := litLen + 1;
+    end while;
+    if len <> litLen then
+        return false;
+    end if;
+    i := 0;
+    while i < litLen do
+        if WmTermInput[startIdx + i] <> (lit[i] as UInt8) then
+            return false;
+        end if;
+        i := i + 1;
+    end while;
+    return true;
+end WmTermBufEqualsCStr;
+
+procedure WmTermExecuteCurrent(winId: Int32) is
+var
+    echoBuf: array[76] of UInt8 := Default(array[76] of UInt8);
+    echoLen: Int32;
+    i: Int32;
+    trimStart: Int32;
+    trimEnd: Int32;
+    trimLen: Int32;
+    nOut: Int32;
+    prefix: CStr;
+begin
+    WmTermScroll := 0;
+
+    // Echo prompt + typed command line
+    prefix := "safira> ";
+    echoLen := 0;
+    while (prefix[echoLen] <> '\0') and (echoLen < WM_TERM_COLS) do
+        echoBuf[echoLen] := prefix[echoLen] as UInt8;
+        echoLen := echoLen + 1;
+    end while;
+    i := 0;
+    while (i < WmTermInputLen) and (echoLen < WM_TERM_COLS) do
+        echoBuf[echoLen] := WmTermInput[i];
+        echoLen := echoLen + 1;
+        i := i + 1;
+    end while;
+    unsafe
+        WmTermPushLine(AddrOf(@echoBuf[0]), echoLen);
+    end unsafe;
+
+    // Trim leading/trailing spaces
+    trimStart := 0;
+    trimEnd := WmTermInputLen;
+    while (trimStart < trimEnd) and (WmTermInput[trimStart] = 32) do
+        trimStart := trimStart + 1;
+    end while;
+    while (trimEnd > trimStart) and (WmTermInput[trimEnd - 1] = 32) do
+        trimEnd := trimEnd - 1;
+    end while;
+    trimLen := trimEnd - trimStart;
+
+    if trimLen > 0 then
+        WmTermHistPush(trimStart, trimLen);
+        WmTermHistNav := -1;
+        WmTermCmdCount := WmTermCmdCount + 1;
+
+        if WmTermBufEqualsCStr(trimStart, trimLen, "clear") then
+            WmTermClear();
+        else if WmTermBufEqualsCStr(trimStart, trimLen, "exit") then
+            WmCloseWindow(winId);
+        else if WmHasShellCb then
+            unsafe
+                nOut := WmShellCb.execFn(
+                    AddrOf(@WmTermInput[trimStart]),
+                    trimLen,
+                    AddrOf(@WmTermOutBuf[0]),
+                    4096
+                );
+                if nOut > 0 then
+                    WmTermPushBytes(AddrOf(@WmTermOutBuf[0]), nOut);
+                end if;
+            end unsafe;
+        else
+            WmTermPushCStr("Shell executor not registered.");
+        end if;
+    end if;
+
+    WmTermInputLen := 0;
+    WmTermHistNav := -1;
+end WmTermExecuteCurrent;
+
+function WmTermContainsText(needle: CStr) return Bool is
+var
+    nLen: Int32;
+    k: Int32;
+    slot: Int32;
+    oldest: Int32;
+    base: Int32;
+    lineLen: Int32;
+    pos: Int32;
+    j: Int32;
+    ok: Bool;
+begin
+    if needle = nil then
+        return false;
+    end if;
+    nLen := 0;
+    while needle[nLen] <> '\0' do
+        nLen := nLen + 1;
+    end while;
+    if nLen = 0 then
+        return true;
+    end if;
+
+    oldest := (WmTermHead - WmTermCount + WM_TERM_MAX_LINES) mod WM_TERM_MAX_LINES;
+    k := 0;
+    while k < WmTermCount do
+        slot := (oldest + k) mod WM_TERM_MAX_LINES;
+        lineLen := WmTermLineLen[slot];
+        if lineLen >= nLen then
+            base := slot * WM_TERM_COLS;
+            pos := 0;
+            while pos <= (lineLen - nLen) do
+                ok := true;
+                j := 0;
+                while j < nLen do
+                    if WmTermBuf[base + pos + j] <> (needle[j] as UInt8) then
+                        ok := false;
+                        break;
+                    end if;
+                    j := j + 1;
+                end while;
+                if ok then
+                    return true;
+                end if;
+                pos := pos + 1;
+            end while;
+        end if;
+        k := k + 1;
+    end while;
+    return false;
+end WmTermContainsText;
+
+procedure WmClearWindowText(winId: Int32) is
+var
+    i: Int32;
+begin
+    if (winId < 0) or (winId >= WM_MAX_WINDOWS) then
+        return;
+    end if;
+    i := 0;
+    while i < WM_TEXT_BYTES do
+        WmWindows[winId].textBuf[i] := 32;
+        i := i + 1;
+    end while;
+end WmClearWindowText;
+
+procedure WmInit is
+var
+    i: Int32;
+    j: Int32;
+begin
+    i := 0;
+    while i < WM_MAX_WINDOWS do
+        WmWindows[i].used := false;
+        WmWindows[i].visible := false;
+        WmWindows[i].minimized := false;
+        WmWindows[i].maximized := false;
+        WmWindows[i].appKind := WM_APP_GENERIC;
+        WmWindows[i].x := 0;
+        WmWindows[i].y := 0;
+        WmWindows[i].w := 240;
+        WmWindows[i].h := 140;
+        WmWindows[i].savedX := 0;
+        WmWindows[i].savedY := 0;
+        WmWindows[i].savedW := 240;
+        WmWindows[i].savedH := 140;
+        WmWindows[i].zOrder := 0;
+        WmWindows[i].titleLen := 0;
+        WmWindows[i].cursorLine := 0;
+        WmWindows[i].cursorCol := 0;
+        WmWindows[i].bodyBg := WM_WIN_BODY_BG;
+        WmWindows[i].accentRgb := WM_ACCENT_CYAN;
+        j := 0;
+        while j < 32 do
+            WmWindows[i].title[j] := 0;
+            j := j + 1;
+        end while;
+        WmClearWindowText(i);
+        i := i + 1;
+    end while;
+    WmFocusedId := -1;
+    WmDragWinId := -1;
+    WmDragOffX := 0;
+    WmDragOffY := 0;
+    WmPrevButtons := 0;
+    WmNextZ := 1;
+    WmFrameCount := 0;
+    WmStartMenuOpen := false;
+    WmPendingAction := WM_ACT_NONE;
+    WmTermClear();
+    WmTermInputLen := 0;
+    WmTermHistCount := 0;
+    WmTermHistWrite := 0;
+    WmTermHistNav := -1;
+    WmTermCmdCount := 0;
+    FilesInit();
+    IdeInit();
+    SettingsInit();
+end WmInit;
+
+function WmCurW return Int32 is
+var
+    w: Int32;
+begin
+    w := FbGetWidth() as Int32;
+    if w < 320 then return FB_WIDTH; end if;
+    return w;
+end WmCurW;
+
+function WmCurDesktopH return Int32 is
+var
+    h: Int32;
+begin
+    h := FbGetHeight() as Int32;
+    if h < 200 then return WM_DESKTOP_H; end if;
+    return h - WM_TASKBAR_H;
+end WmCurDesktopH;
+
+function WmCurMenuY return Int32 is
+begin
+    return WmCurDesktopH() - WM_MENU_H;
+end WmCurMenuY;
+
+procedure WmReclampAllWindows is
+var
+    i: Int32;
+    cw: Int32;
+    ch: Int32;
+begin
+    cw := WmCurW();
+    ch := WmCurDesktopH();
+    i := 0;
+    while i < WM_MAX_WINDOWS do
+        if WmWindows[i].used then
+            if WmWindows[i].maximized then
+                WmWindows[i].x := 0;
+                WmWindows[i].y := 0;
+                WmWindows[i].w := cw;
+                WmWindows[i].h := ch;
+            else
+                if WmWindows[i].w > cw then WmWindows[i].w := cw; end if;
+                if WmWindows[i].h > ch then WmWindows[i].h := ch; end if;
+                if WmWindows[i].x > (cw - WmWindows[i].w) then WmWindows[i].x := cw - WmWindows[i].w; end if;
+                if WmWindows[i].y > (ch - WmWindows[i].h) then WmWindows[i].y := ch - WmWindows[i].h; end if;
+                if WmWindows[i].x < 0 then WmWindows[i].x := 0; end if;
+                if WmWindows[i].y < 0 then WmWindows[i].y := 0; end if;
+            end if;
+        end if;
+        i := i + 1;
+    end while;
+end WmReclampAllWindows;
+
+procedure WmFocusWindow(winId: Int32) is
+begin
+    if (winId < 0) or (winId >= WM_MAX_WINDOWS) then
+        return;
+    end if;
+    if (not WmWindows[winId].used) or (not WmWindows[winId].visible) or WmWindows[winId].minimized then
+        return;
+    end if;
+    WmWindows[winId].zOrder := WmNextZ;
+    WmNextZ := WmNextZ + 1;
+    WmFocusedId := winId;
+end WmFocusWindow;
+
+procedure WmFocusTopVisible is
+var
+    i: Int32;
+    bestId: Int32;
+    bestZ: Int32;
+begin
+    bestId := -1;
+    bestZ := -1;
+    i := 0;
+    while i < WM_MAX_WINDOWS do
+        if WmWindows[i].used and WmWindows[i].visible and (not WmWindows[i].minimized) then
+            if WmWindows[i].zOrder >= bestZ then
+                bestZ := WmWindows[i].zOrder;
+                bestId := i;
+            end if;
+        end if;
+        i := i + 1;
+    end while;
+    WmFocusedId := bestId;
+end WmFocusTopVisible;
+
+procedure WmMinimizeWindow(winId: Int32) is
+begin
+    if (winId < 0) or (winId >= WM_MAX_WINDOWS) then
+        return;
+    end if;
+    if not WmWindows[winId].used then
+        return;
+    end if;
+    WmWindows[winId].minimized := true;
+    WmWindows[winId].visible := false;
+    if WmDragWinId = winId then
+        WmDragWinId := -1;
+    end if;
+    if WmFocusedId = winId then
+        WmFocusTopVisible();
+    end if;
+end WmMinimizeWindow;
+
+procedure WmRestoreWindow(winId: Int32) is
+begin
+    if (winId < 0) or (winId >= WM_MAX_WINDOWS) then
+        return;
+    end if;
+    if not WmWindows[winId].used then
+        return;
+    end if;
+    WmWindows[winId].minimized := false;
+    WmWindows[winId].visible := true;
+    WmFocusWindow(winId);
+end WmRestoreWindow;
+
+procedure WmToggleMaximize(winId: Int32) is
+begin
+    if (winId < 0) or (winId >= WM_MAX_WINDOWS) then
+        return;
+    end if;
+    if not WmWindows[winId].used then
+        return;
+    end if;
+    if WmDragWinId = winId then
+        WmDragWinId := -1;
+    end if;
+    if WmWindows[winId].maximized then
+        WmWindows[winId].maximized := false;
+        WmWindows[winId].x := WmWindows[winId].savedX;
+        WmWindows[winId].y := WmWindows[winId].savedY;
+        WmWindows[winId].w := WmWindows[winId].savedW;
+        WmWindows[winId].h := WmWindows[winId].savedH;
+    else
+        WmWindows[winId].savedX := WmWindows[winId].x;
+        WmWindows[winId].savedY := WmWindows[winId].y;
+        WmWindows[winId].savedW := WmWindows[winId].w;
+        WmWindows[winId].savedH := WmWindows[winId].h;
+        WmWindows[winId].maximized := true;
+        WmWindows[winId].x := 0;
+        WmWindows[winId].y := 0;
+        WmWindows[winId].w := WmCurW();
+        WmWindows[winId].h := WmCurDesktopH();
+    end if;
+    WmWindows[winId].minimized := false;
+    WmWindows[winId].visible := true;
+    WmFocusWindow(winId);
+end WmToggleMaximize;
+
+procedure WmCloseWindow(winId: Int32) is
+begin
+    if (winId < 0) or (winId >= WM_MAX_WINDOWS) then
+        return;
+    end if;
+    if not WmWindows[winId].used then
+        return;
+    end if;
+    WmWindows[winId].used := false;
+    WmWindows[winId].visible := false;
+    WmWindows[winId].minimized := false;
+    WmWindows[winId].maximized := false;
+    WmWindows[winId].appKind := WM_APP_GENERIC;
+    if WmDragWinId = winId then
+        WmDragWinId := -1;
+    end if;
+    if WmFocusedId = winId then
+        WmFocusTopVisible();
+    end if;
+end WmCloseWindow;
+
+function WmCreateWindow(x: Int32; y: Int32; w: Int32; h: Int32; title: CStr; accentRgb: UInt32) return Int32 is
+var
+    slot: Int32;
+    i: Int32;
+    tLen: Int32;
+    wx: Int32;
+    wy: Int32;
+    ww: Int32;
+    wh: Int32;
+begin
+    slot := -1;
+    i := 0;
+    while i < WM_MAX_WINDOWS do
+        if not WmWindows[i].used then
+            slot := i;
+            break;
+        end if;
+        i := i + 1;
+    end while;
+    if slot < 0 then
+        return -1;
+    end if;
+
+    ww := w;
+    wh := h;
+    if ww < 120 then ww := 120; end if;
+    if ww > WmCurW() then ww := WmCurW(); end if;
+    if wh < 60 then wh := 60; end if;
+    if wh > WmCurDesktopH() then wh := WmCurDesktopH(); end if;
+
+    wx := x;
+    wy := y;
+    if wx < 0 then wx := 0; end if;
+    if wx > (WmCurW() - ww) then wx := WmCurW() - ww; end if;
+    if wy < 0 then wy := 0; end if;
+    if wy > (WmCurDesktopH() - wh) then wy := WmCurDesktopH() - wh; end if;
+
+    WmWindows[slot].used := true;
+    WmWindows[slot].visible := true;
+    WmWindows[slot].minimized := false;
+    WmWindows[slot].maximized := false;
+    WmWindows[slot].appKind := WM_APP_GENERIC;
+    WmWindows[slot].x := wx;
+    WmWindows[slot].y := wy;
+    WmWindows[slot].w := ww;
+    WmWindows[slot].h := wh;
+    WmWindows[slot].savedX := wx;
+    WmWindows[slot].savedY := wy;
+    WmWindows[slot].savedW := ww;
+    WmWindows[slot].savedH := wh;
+    WmWindows[slot].cursorLine := 0;
+    WmWindows[slot].cursorCol := 0;
+    WmWindows[slot].bodyBg := WM_WIN_BODY_BG;
+    WmWindows[slot].accentRgb := accentRgb;
+
+    tLen := 0;
+    if title <> nil then
+        while (title[tLen] <> '\0') and (tLen < 31) do
+            WmWindows[slot].title[tLen] := title[tLen] as UInt8;
+            tLen := tLen + 1;
+        end while;
+    end if;
+    WmWindows[slot].title[tLen] := 0;
+    WmWindows[slot].titleLen := tLen;
+
+    WmClearWindowText(slot);
+    WmFocusWindow(slot);
+    return slot;
+end WmCreateWindow;
+
+procedure WmSetWindowLine(winId: Int32; lineIdx: Int32; text: CStr) is
+var
+    base: Int32;
+    i: Int32;
+    doneStr: Bool;
+begin
+    if (winId < 0) or (winId >= WM_MAX_WINDOWS) then
+        return;
+    end if;
+    if (lineIdx < 0) or (lineIdx >= WM_MAX_LINES) then
+        return;
+    end if;
+    base := lineIdx * WM_LINE_CHARS;
+    doneStr := (text = nil);
+    i := 0;
+    while i < WM_LINE_CHARS do
+        if (not doneStr) and (text[i] = '\0') then
+            doneStr := true;
+        end if;
+        if doneStr then
+            WmWindows[winId].textBuf[base + i] := 32;
+        else
+            WmWindows[winId].textBuf[base + i] := text[i] as UInt8;
+        end if;
+        i := i + 1;
+    end while;
+end WmSetWindowLine;
+
+function WmGetFocusedWindow return Int32 is
+begin
+    return WmFocusedId;
+end WmGetFocusedWindow;
+
+function WmGetWindowCount return Int32 is
+var
+    i: Int32;
+    cnt: Int32;
+begin
+    cnt := 0;
+    i := 0;
+    while i < WM_MAX_WINDOWS do
+        if WmWindows[i].used then
+            cnt := cnt + 1;
+        end if;
+        i := i + 1;
+    end while;
+    return cnt;
+end WmGetWindowCount;
+
+function WmGetVisibleWindowCount return Int32 is
+var
+    i: Int32;
+    cnt: Int32;
+begin
+    cnt := 0;
+    i := 0;
+    while i < WM_MAX_WINDOWS do
+        if WmWindows[i].used and WmWindows[i].visible and (not WmWindows[i].minimized) then
+            cnt := cnt + 1;
+        end if;
+        i := i + 1;
+    end while;
+    return cnt;
+end WmGetVisibleWindowCount;
+
+function WmGetWindowX(winId: Int32) return Int32 is
+begin
+    if (winId < 0) or (winId >= WM_MAX_WINDOWS) then
+        return -1;
+    end if;
+    return WmWindows[winId].x;
+end WmGetWindowX;
+
+function WmGetWindowY(winId: Int32) return Int32 is
+begin
+    if (winId < 0) or (winId >= WM_MAX_WINDOWS) then
+        return -1;
+    end if;
+    return WmWindows[winId].y;
+end WmGetWindowY;
+
+function WmGetWindowW(winId: Int32) return Int32 is
+begin
+    if (winId < 0) or (winId >= WM_MAX_WINDOWS) then
+        return -1;
+    end if;
+    return WmWindows[winId].w;
+end WmGetWindowW;
+
+function WmGetWindowH(winId: Int32) return Int32 is
+begin
+    if (winId < 0) or (winId >= WM_MAX_WINDOWS) then
+        return -1;
+    end if;
+    return WmWindows[winId].h;
+end WmGetWindowH;
+
+function WmIsWindowOpen(winId: Int32) return Bool is
+begin
+    if (winId < 0) or (winId >= WM_MAX_WINDOWS) then
+        return false;
+    end if;
+    return WmWindows[winId].used;
+end WmIsWindowOpen;
+
+function WmIsMinimized(winId: Int32) return Bool is
+begin
+    if (winId < 0) or (winId >= WM_MAX_WINDOWS) then
+        return false;
+    end if;
+    return WmWindows[winId].used and WmWindows[winId].minimized;
+end WmIsMinimized;
+
+function WmIsMaximized(winId: Int32) return Bool is
+begin
+    if (winId < 0) or (winId >= WM_MAX_WINDOWS) then
+        return false;
+    end if;
+    return WmWindows[winId].used and WmWindows[winId].maximized;
+end WmIsMaximized;
+
+function WmIsStartMenuOpen return Bool is
+begin
+    return WmStartMenuOpen;
+end WmIsStartMenuOpen;
+
+function WmGetPendingAction return Int32 is
+begin
+    return WmPendingAction;
+end WmGetPendingAction;
+
+procedure WmClearPendingAction is
+begin
+    WmPendingAction := WM_ACT_NONE;
+end WmClearPendingAction;
+
+function WmGetFrameCount return UInt64 is
+begin
+    return WmFrameCount;
+end WmGetFrameCount;
+
+function WmHitTest(mx: Int32; my: Int32) return Int32 is
+var
+    i: Int32;
+    bestId: Int32;
+    bestZ: Int32;
+    wx: Int32;
+    wy: Int32;
+    ww: Int32;
+    wh: Int32;
+begin
+    bestId := -1;
+    bestZ := -1;
+    i := 0;
+    while i < WM_MAX_WINDOWS do
+        if WmWindows[i].used and WmWindows[i].visible and (not WmWindows[i].minimized) then
+            wx := WmWindows[i].x;
+            wy := WmWindows[i].y;
+            ww := WmWindows[i].w;
+            wh := WmWindows[i].h;
+            if (mx >= wx) and (mx < (wx + ww)) and (my >= wy) and (my < (wy + wh)) then
+                if WmWindows[i].zOrder >= bestZ then
+                    bestZ := WmWindows[i].zOrder;
+                    bestId := i;
+                end if;
+            end if;
+        end if;
+        i := i + 1;
+    end while;
+    return bestId;
+end WmHitTest;
+
+procedure WmBufAppendChar(buf: Span<UInt8>; pos: ^Int32; c: Char) is
+var
+    p: Int32;
+begin
+    unsafe
+        p := pos^;
+    end unsafe;
+    if p < ((buf.len as Int32) - 1) then
+        buf[p] := c as UInt8;
+        p := p + 1;
+        buf[p] := 0;
+        unsafe
+            pos^ := p;
+        end unsafe;
+    end if;
+end WmBufAppendChar;
+
+procedure WmBufAppendStr(buf: Span<UInt8>; pos: ^Int32; s: CStr) is
+var
+    i: Int32;
+begin
+    i := 0;
+    while s[i] <> '\0' do
+        WmBufAppendChar(buf, pos, s[i]);
+        i := i + 1;
+    end while;
+end WmBufAppendStr;
+
+procedure WmBufAppendDec(buf: Span<UInt8>; pos: ^Int32; val: UInt64) is
+var
+    tmp: array[20] of Char := Default(array[20] of Char);
+    len: Int32;
+    n: UInt64;
+begin
+    if val = 0 then
+        WmBufAppendChar(buf, pos, '0');
+        return;
+    end if;
+    n := val;
+    len := 0;
+    while (n > 0) and (len < 20) do
+        tmp[len] := (48 + (n mod 10)) as Char;
+        n := n div 10;
+        len := len + 1;
+    end while;
+    while len > 0 do
+        len := len - 1;
+        WmBufAppendChar(buf, pos, tmp[len]);
+    end while;
+end WmBufAppendDec;
+
+procedure WmUpdateMonitorWindow(winId: Int32) is
+var
+    lineBuf: array[44] of UInt8 := Default(array[44] of UInt8);
+    pos: Int32;
+begin
+    pos := 0;
+    unsafe
+        WmBufAppendStr(SpanFromArray(lineBuf), @pos, "Online CPUs : ");
+        WmBufAppendDec(SpanFromArray(lineBuf), @pos, ApicGetOnlineCpuCount() as UInt64);
+        WmSetWindowLine(winId, 0, @lineBuf[0] as CStr);
+    end unsafe;
+
+    pos := 0;
+    unsafe
+        WmBufAppendStr(SpanFromArray(lineBuf), @pos, "Free RAM    : ");
+        WmBufAppendDec(SpanFromArray(lineBuf), @pos, (PmmGetFreeFrames() as UInt64) * 4);
+        WmBufAppendStr(SpanFromArray(lineBuf), @pos, " KB");
+        WmSetWindowLine(winId, 1, @lineBuf[0] as CStr);
+    end unsafe;
+
+    pos := 0;
+    unsafe
+        WmBufAppendStr(SpanFromArray(lineBuf), @pos, "Uptime      : ");
+        WmBufAppendDec(SpanFromArray(lineBuf), @pos, PitGetTicks() div 100);
+        WmBufAppendStr(SpanFromArray(lineBuf), @pos, " s");
+        WmSetWindowLine(winId, 2, @lineBuf[0] as CStr);
+    end unsafe;
+
+    pos := 0;
+    unsafe
+        WmBufAppendStr(SpanFromArray(lineBuf), @pos, "Mouse X,Y   : ");
+        WmBufAppendDec(SpanFromArray(lineBuf), @pos, MouseGetX() as UInt64);
+        WmBufAppendStr(SpanFromArray(lineBuf), @pos, ",");
+        WmBufAppendDec(SpanFromArray(lineBuf), @pos, MouseGetY() as UInt64);
+        WmSetWindowLine(winId, 3, @lineBuf[0] as CStr);
+    end unsafe;
+
+    pos := 0;
+    unsafe
+        WmBufAppendStr(SpanFromArray(lineBuf), @pos, "Mouse Pkts  : ");
+        WmBufAppendDec(SpanFromArray(lineBuf), @pos, MouseGetPacketCount());
+        WmSetWindowLine(winId, 4, @lineBuf[0] as CStr);
+    end unsafe;
+
+    pos := 0;
+    unsafe
+        WmBufAppendStr(SpanFromArray(lineBuf), @pos, "Frames      : ");
+        WmBufAppendDec(SpanFromArray(lineBuf), @pos, WmFrameCount);
+        WmSetWindowLine(winId, 5, @lineBuf[0] as CStr);
+    end unsafe;
+end WmUpdateMonitorWindow;
+
+function WmOpenApp(appKind: UInt8) return Int32 is
+var
+    i: Int32;
+    slot: Int32;
+begin
+    i := 0;
+    while i < WM_MAX_WINDOWS do
+        if WmWindows[i].used and (WmWindows[i].appKind = appKind) then
+            WmRestoreWindow(i);
+            return i;
+        end if;
+        i := i + 1;
+    end while;
+
+    slot := -1;
+    if appKind = WM_APP_TERMINAL then
+        slot := WmCreateWindow(84, 20, 396, 250, "Safira Terminal", WM_ACCENT_CYAN);
+        if slot >= 0 then
+            WmWindows[slot].appKind := WM_APP_TERMINAL;
+            if (WmTermCount = 0) and (WmTermCmdCount = 0) then
+                WmTermPushCStr("Safira GUI Terminal v2.3 (type 'help')");
+                WmTermPushCStr("Keys: Up/Down=hist | PgUp/PgDn=scroll");
+            end if;
+        end if;
+    else if appKind = WM_APP_MONITOR then
+        slot := WmCreateWindow(240, 168, 340, 196, "System Monitor", WM_ACCENT_GREEN);
+        if slot >= 0 then
+            WmWindows[slot].appKind := WM_APP_MONITOR;
+            WmUpdateMonitorWindow(slot);
+        end if;
+    else if appKind = WM_APP_ABOUT then
+        slot := WmCreateWindow(140, 88, 360, 184, "About Safira", WM_ACCENT_PURPLE);
+        if slot >= 0 then
+            WmWindows[slot].appKind := WM_APP_ABOUT;
+            WmSetWindowLine(slot, 0, "Kernel Safira v3.0 (x86_64)");
+            WmSetWindowLine(slot, 1, "DelSafe v0.7.0 -> FPC / C99");
+            WmSetWindowLine(slot, 2, "Control Panel + Themes + 800x600");
+            WmSetWindowLine(slot, 3, "DelSafe IDE + Files + Trash");
+            WmSetWindowLine(slot, 4, "GUI Terminal + SMP + VirtIO");
+            WmSetWindowLine(slot, 6, "Press Esc or click X to close.");
+        end if;
+    else if appKind = WM_APP_FILES then
+        slot := WmCreateWindow(64, 16, 440, 310, "File Manager", $00F59E0B);
+        if slot >= 0 then
+            WmWindows[slot].appKind := WM_APP_FILES;
+            FilesRefresh();
+        end if;
+    else if appKind = WM_APP_TRASH then
+        slot := WmCreateWindow(130, 74, 380, 240, "Trash", WM_CLOSE_RED);
+        if slot >= 0 then
+            WmWindows[slot].appKind := WM_APP_TRASH;
+            TrashRefresh();
+        end if;
+    else if appKind = WM_APP_IDE then
+        slot := WmCreateWindow(76, 12, 548, 416, "DelSafe IDE", WM_ACCENT_CYAN);
+        if slot >= 0 then
+            WmWindows[slot].appKind := WM_APP_IDE;
+        end if;
+    else if appKind = WM_APP_SETTINGS then
+        slot := WmCreateWindow(88, 36, 464, 344, "Control Panel", SettingsGetAccentRgb());
+        if slot >= 0 then
+            WmWindows[slot].appKind := WM_APP_SETTINGS;
+        end if;
+    end if;
+
+    return slot;
+end WmOpenApp;
+
+procedure WmRunFilesPendingCmd is
+var
+    cmdBuf: array[80] of UInt8 := Default(array[80] of UInt8);
+    cmdLen: Int32;
+    i: Int32;
+begin
+    cmdLen := FilesGetPendingCmd(SpanFromArray(cmdBuf));
+    if cmdLen <= 0 then
+        return;
+    end if;
+    WmOpenApp(WM_APP_TERMINAL);
+    i := 0;
+    while i < cmdLen do
+        WmHandleKey(cmdBuf[i] as Char);
+        i := i + 1;
+    end while;
+    WmHandleKey('\n');
+end WmRunFilesPendingCmd;
+
+procedure WmOpenFilesPendingInIde is
+var
+    pathBuf: array[80] of UInt8 := Default(array[80] of UInt8);
+    pathLen: Int32;
+begin
+    pathLen := FilesGetPendingCmd(SpanFromArray(pathBuf));
+    if pathLen <= 0 then
+        return;
+    end if;
+    WmOpenApp(WM_APP_IDE);
+    IdeLoadFile(SubSpan(SpanFromArray(pathBuf), 0, pathLen));
+end WmOpenFilesPendingInIde;
+
+procedure WmHandleIdeAction(act: Int32) is
+var
+    cmdBuf: array[96] of UInt8 := Default(array[96] of UInt8);
+    cmdLen: Int32;
+    nOut: Int32;
+begin
+    if act = IDE_ACT_NONE then
+        return;
+    end if;
+    if not WmHasShellCb then
+        IdeClearOutput();
+        return;
+    end if;
+
+    if (act = IDE_ACT_COMPILE) or (act = IDE_ACT_BUILD_RUN) then
+        cmdLen := IdeBuildCompileCmd(SpanFromArray(cmdBuf));
+        if cmdLen > 0 then
+            unsafe
+                nOut := WmShellCb.execFn(
+                    AddrOf(@cmdBuf[0]),
+                    cmdLen,
+                    AddrOf(@WmTermOutBuf[0]),
+                    4096
+                );
+                if nOut > 0 then
+                    IdeAppendOutput(AddrOf(@WmTermOutBuf[0]), nOut);
+                end if;
+            end unsafe;
+        end if;
+        if act = IDE_ACT_BUILD_RUN then
+            if IdeOutputContains("[DELSCC] Compiled") then
+                cmdLen := IdeBuildRunCmd(SpanFromArray(cmdBuf));
+                if cmdLen > 0 then
+                    unsafe
+                        nOut := WmShellCb.execFn(
+                            AddrOf(@cmdBuf[0]),
+                            cmdLen,
+                            AddrOf(@WmTermOutBuf[0]),
+                            4096
+                        );
+                        if nOut > 0 then
+                            IdeAppendOutput(AddrOf(@WmTermOutBuf[0]), nOut);
+                        end if;
+                    end unsafe;
+                end if;
+            end if;
+        end if;
+    else if act = IDE_ACT_RUN then
+        cmdLen := IdeBuildRunCmd(SpanFromArray(cmdBuf));
+        if cmdLen > 0 then
+            unsafe
+                nOut := WmShellCb.execFn(
+                    AddrOf(@cmdBuf[0]),
+                    cmdLen,
+                    AddrOf(@WmTermOutBuf[0]),
+                    4096
+                );
+                if nOut > 0 then
+                    IdeAppendOutput(AddrOf(@WmTermOutBuf[0]), nOut);
+                end if;
+            end unsafe;
+        end if;
+    end if;
+end WmHandleIdeAction;
+
+procedure WmHandleSettingsAction(act: Int32) is
+var
+    cmdBuf: array[24] of UInt8 := Default(array[24] of UInt8);
+    cLen: Int32;
+    s: CStr;
+begin
+    if act = SETTINGS_ACT_NONE then
+        return;
+    end if;
+    if act = SETTINGS_ACT_RES_CHANGED then
+        WmReclampAllWindows();
+    else if act = SETTINGS_ACT_REBOOT then
+        WmPendingAction := WM_ACT_REBOOT;
+    else if act = SETTINGS_ACT_SHUTDOWN then
+        WmPendingAction := WM_ACT_SHUTDOWN;
+    else if act = SETTINGS_ACT_EXIT then
+        WmPendingAction := WM_ACT_EXIT;
+    else if (act = SETTINGS_ACT_SMP_STRESS) and WmHasShellCb then
+        s := "stress";
+        cLen := 0;
+        while s[cLen] <> '\0' do
+            cmdBuf[cLen] := s[cLen] as UInt8;
+            cLen := cLen + 1;
+        end while;
+        unsafe
+            WmShellCb.execFn(AddrOf(@cmdBuf[0]), cLen, AddrOf(@WmTermOutBuf[0]), 4096);
+        end unsafe;
+    else if (act = SETTINGS_ACT_PING_GW) and WmHasShellCb then
+        s := "ping 10.0.2.2";
+        cLen := 0;
+        while s[cLen] <> '\0' do
+            cmdBuf[cLen] := s[cLen] as UInt8;
+            cLen := cLen + 1;
+        end while;
+        unsafe
+            WmShellCb.execFn(AddrOf(@cmdBuf[0]), cLen, AddrOf(@WmTermOutBuf[0]), 4096);
+        end unsafe;
+    end if;
+end WmHandleSettingsAction;
+
+procedure WmDispatchStartMenuItem(idx: Int32) is
+begin
+    if idx = 0 then
+        WmOpenApp(WM_APP_TERMINAL);
+    else if idx = 1 then
+        WmOpenApp(WM_APP_IDE);
+    else if idx = 2 then
+        WmOpenApp(WM_APP_FILES);
+    else if idx = 3 then
+        WmOpenApp(WM_APP_TRASH);
+    else if idx = 4 then
+        WmOpenApp(WM_APP_SETTINGS);
+    else if idx = 5 then
+        WmOpenApp(WM_APP_MONITOR);
+    else if idx = 6 then
+        WmOpenApp(WM_APP_ABOUT);
+    else if idx = 7 then
+        WmPendingAction := WM_ACT_EXIT;
+    else if idx = 8 then
+        WmPendingAction := WM_ACT_REBOOT;
+    else if idx = 9 then
+        WmPendingAction := WM_ACT_SHUTDOWN;
+    end if;
+end WmDispatchStartMenuItem;
+
+procedure WmHandleMouseEvent(mx: Int32; my: Int32; buttons: UInt8) is
+var
+    leftNow: Bool;
+    leftPrev: Bool;
+    hit: Int32;
+    i: Int32;
+    tabIdx: Int32;
+    tabX: Int32;
+    menuIdx: Int32;
+    iconY: Int32;
+    wx: Int32;
+    wy: Int32;
+    ww: Int32;
+    wh: Int32;
+    bxClose: Int32;
+    bxMax: Int32;
+    bxMin: Int32;
+    byTop: Int32;
+    byBot: Int32;
+    nx: Int32;
+    ny: Int32;
+begin
+    leftNow := (buttons and MOUSE_BTN_LEFT) <> 0;
+    leftPrev := (WmPrevButtons and MOUSE_BTN_LEFT) <> 0;
+
+    if leftNow and (not leftPrev) then
+        if WmStartMenuOpen then
+            if (my >= WmCurDesktopH()) and (mx >= WM_START_X) and (mx < (WM_START_X + WM_START_W)) then
+                WmStartMenuOpen := false;
+            else if (mx >= WM_MENU_X) and (mx < (WM_MENU_X + WM_MENU_W)) and (my >= WmCurMenuY()) and (my < WmCurDesktopH()) then
+                WmStartMenuOpen := false;
+                if my >= (WmCurMenuY() + 4) then
+                    menuIdx := (my - (WmCurMenuY() + 4)) div WM_MENU_ITEM_H;
+                    if (menuIdx >= 0) and (menuIdx < WM_MENU_ITEMS) then
+                        WmDispatchStartMenuItem(menuIdx);
+                    end if;
+                end if;
+            else
+                WmStartMenuOpen := false;
+            end if;
+        else if my >= WmCurDesktopH() then
+            if (mx >= WM_START_X) and (mx < (WM_START_X + WM_START_W)) then
+                WmStartMenuOpen := true;
+            else
+                tabIdx := 0;
+                i := 0;
+                while (i < WM_MAX_WINDOWS) and (tabIdx < WM_MAX_TABS) do
+                    if WmWindows[i].used then
+                        tabX := WM_TABS_X + (tabIdx * WM_TAB_STRIDE);
+                        if (mx >= tabX) and (mx < (tabX + WM_TAB_W)) then
+                            if WmWindows[i].minimized then
+                                WmRestoreWindow(i);
+                            else if i = WmFocusedId then
+                                WmMinimizeWindow(i);
+                            else
+                                WmFocusWindow(i);
+                            end if;
+                            break;
+                        end if;
+                        tabIdx := tabIdx + 1;
+                    end if;
+                    i := i + 1;
+                end while;
+            end if;
+        else
+            hit := WmHitTest(mx, my);
+            if hit >= 0 then
+                WmFocusWindow(hit);
+                wx := WmWindows[hit].x;
+                wy := WmWindows[hit].y;
+                ww := WmWindows[hit].w;
+                if my < (wy + WM_TITLEBAR_H) then
+                    bxClose := wx + ww - 18;
+                    bxMax := wx + ww - 36;
+                    bxMin := wx + ww - 54;
+                    byTop := wy + 4;
+                    byBot := wy + 18;
+                    if (my >= byTop) and (my < byBot) then
+                        if (mx >= bxClose) and (mx < (bxClose + 14)) then
+                            WmCloseWindow(hit);
+                        else if (mx >= bxMax) and (mx < (bxMax + 14)) then
+                            WmToggleMaximize(hit);
+                        else if (mx >= bxMin) and (mx < (bxMin + 14)) then
+                            WmMinimizeWindow(hit);
+                        else if not WmWindows[hit].maximized then
+                            WmDragWinId := hit;
+                            WmDragOffX := mx - wx;
+                            WmDragOffY := my - wy;
+                        end if;
+                    else if not WmWindows[hit].maximized then
+                        WmDragWinId := hit;
+                        WmDragOffX := mx - wx;
+                        WmDragOffY := my - wy;
+                    end if;
+                else if WmWindows[hit].appKind = WM_APP_TERMINAL then
+                    // Clickable vertical scrollbar on the right side of the GUI Terminal
+                    wh := WmWindows[hit].h;
+                    if (mx >= (wx + ww - 16)) and (mx < (wx + ww - 2)) then
+                        if (my >= (wy + WM_TITLEBAR_H + 2)) and (my < (wy + WM_TITLEBAR_H + 18)) then
+                            WmTermScrollView(3);
+                        else if (my >= (wy + wh - 18)) and (my < (wy + wh - 2)) then
+                            WmTermScrollView(-3);
+                        end if;
+                    end if;
+                else if WmWindows[hit].appKind = WM_APP_FILES then
+                    wh := WmWindows[hit].h;
+                    menuIdx := FilesHandleClick(wx, wy, ww, wh, mx, my);
+                    if menuIdx = FILES_ACT_OPEN_TRASH then
+                        WmOpenApp(WM_APP_TRASH);
+                    else if menuIdx = FILES_ACT_RUN_CMD then
+                        WmRunFilesPendingCmd();
+                    else if menuIdx = FILES_ACT_OPEN_IDE then
+                        WmOpenFilesPendingInIde();
+                    end if;
+                else if WmWindows[hit].appKind = WM_APP_TRASH then
+                    wh := WmWindows[hit].h;
+                    TrashHandleClick(wx, wy, ww, wh, mx, my);
+                else if WmWindows[hit].appKind = WM_APP_IDE then
+                    wh := WmWindows[hit].h;
+                    menuIdx := IdeHandleClick(wx, wy, ww, wh, mx, my);
+                    if menuIdx <> IDE_ACT_NONE then
+                        WmHandleIdeAction(menuIdx);
+                    end if;
+                else if WmWindows[hit].appKind = WM_APP_SETTINGS then
+                    wh := WmWindows[hit].h;
+                    menuIdx := SettingsHandleClick(wx, wy, ww, wh, mx, my);
+                    if menuIdx <> SETTINGS_ACT_NONE then
+                        WmHandleSettingsAction(menuIdx);
+                    end if;
+                end if;
+            else
+                // Desktop shortcut icons (only hit when no window covers cursor)
+                i := 0;
+                while i < WM_ICON_COUNT do
+                    iconY := WM_ICON_Y0 + (i * WM_ICON_STRIDE);
+                    if (mx >= WM_ICON_X) and (mx < (WM_ICON_X + WM_ICON_W)) and (my >= iconY) and (my < (iconY + WM_ICON_H)) then
+                        if i = 0 then
+                            WmOpenApp(WM_APP_TERMINAL);
+                        else if i = 1 then
+                            WmOpenApp(WM_APP_MONITOR);
+                        else if i = 2 then
+                            WmOpenApp(WM_APP_ABOUT);
+                        else if i = 3 then
+                            WmOpenApp(WM_APP_FILES);
+                        else if i = 4 then
+                            WmOpenApp(WM_APP_TRASH);
+                        else if i = 5 then
+                            WmOpenApp(WM_APP_IDE);
+                        else if i = 6 then
+                            WmOpenApp(WM_APP_SETTINGS);
+                        end if;
+                        break;
+                    end if;
+                    i := i + 1;
+                end while;
+            end if;
+        end if;
+    else if leftNow and (WmDragWinId >= 0) then
+        if not WmWindows[WmDragWinId].maximized then
+            ww := WmWindows[WmDragWinId].w;
+            wh := WmWindows[WmDragWinId].h;
+            nx := mx - WmDragOffX;
+            ny := my - WmDragOffY;
+            if nx < 0 then nx := 0; end if;
+            if nx > (WmCurW() - ww) then nx := WmCurW() - ww; end if;
+            if ny < 0 then ny := 0; end if;
+            if ny > (WmCurDesktopH() - wh) then ny := WmCurDesktopH() - wh; end if;
+            WmWindows[WmDragWinId].x := nx;
+            WmWindows[WmDragWinId].y := ny;
+        end if;
+    else if not leftNow then
+        WmDragWinId := -1;
+    end if;
+
+    WmPrevButtons := buttons;
+end WmHandleMouseEvent;
+
+procedure WmHandleKey(ch: Char) is
+var
+    i: Int32;
+    cand: Int32;
+    fid: Int32;
+    line: Int32;
+    col: Int32;
+    maxCols: Int32;
+    code: UInt8;
+begin
+    if ch = '\t' then
+        if WmFocusedId < 0 then
+            return;
+        end if;
+        i := 1;
+        while i < WM_MAX_WINDOWS do
+            cand := (WmFocusedId + i) mod WM_MAX_WINDOWS;
+            if WmWindows[cand].used and WmWindows[cand].visible and (not WmWindows[cand].minimized) then
+                WmFocusWindow(cand);
+                return;
+            end if;
+            i := i + 1;
+        end while;
+        return;
+    end if;
+
+    fid := WmFocusedId;
+    if (fid < 0) or (fid >= WM_MAX_WINDOWS) then
+        return;
+    end if;
+    if (not WmWindows[fid].used) or WmWindows[fid].minimized then
+        return;
+    end if;
+
+    code := ch as UInt8;
+    if WmWindows[fid].appKind = WM_APP_FILES then
+        cand := FilesHandleKey(ch);
+        if cand = FILES_ACT_OPEN_TRASH then
+            WmOpenApp(WM_APP_TRASH);
+        else if cand = FILES_ACT_RUN_CMD then
+            WmRunFilesPendingCmd();
+        else if cand = FILES_ACT_OPEN_IDE then
+            WmOpenFilesPendingInIde();
+        end if;
+        return;
+    else if WmWindows[fid].appKind = WM_APP_TRASH then
+        TrashHandleKey(ch);
+        return;
+    else if WmWindows[fid].appKind = WM_APP_IDE then
+        cand := IdeHandleKey(ch);
+        if cand <> IDE_ACT_NONE then
+            WmHandleIdeAction(cand);
+        end if;
+        return;
+    else if WmWindows[fid].appKind = WM_APP_TERMINAL then
+        if code = KEY_PGUP then
+            WmTermScrollView(5);
+        else if code = KEY_PGDN then
+            WmTermScrollView(-5);
+        else if code = KEY_SHIFT_UP then
+            WmTermScrollView(1);
+        else if code = KEY_SHIFT_DN then
+            WmTermScrollView(-1);
+        else if code = KEY_UP then
+            if WmTermScroll > 0 then
+                WmTermScroll := 0;
+            end if;
+            if (WmTermHistNav + 1) < WmTermHistCount then
+                WmTermHistNav := WmTermHistNav + 1;
+                WmTermHistRecall(WmTermHistNav);
+            end if;
+        else if code = KEY_DOWN then
+            if WmTermHistNav >= 0 then
+                WmTermHistNav := WmTermHistNav - 1;
+                WmTermHistRecall(WmTermHistNav);
+            end if;
+        else if (ch = '\n') or (ch = '\r') then
+            WmTermExecuteCurrent(fid);
+        else if (ch = '\b') or (code = 127) then
+            WmTermHistNav := -1;
+            WmTermScroll := 0;
+            if WmTermInputLen > 0 then
+                WmTermInputLen := WmTermInputLen - 1;
+            end if;
+        else if (code >= 32) and (code <= 126) then
+            WmTermHistNav := -1;
+            WmTermScroll := 0;
+            if WmTermInputLen < (WM_TERM_INPUT_MAX - 1) then
+                WmTermInput[WmTermInputLen] := code;
+                WmTermInputLen := WmTermInputLen + 1;
+            end if;
+        end if;
+        return;
+    end if;
+
+    line := WmWindows[fid].cursorLine;
+    col := WmWindows[fid].cursorCol;
+    maxCols := (WmWindows[fid].w - 16) div 8;
+    if maxCols > WM_LINE_CHARS then maxCols := WM_LINE_CHARS; end if;
+    if maxCols < 1 then maxCols := 1; end if;
+
+    if (ch = '\n') or (ch = '\r') then
+        line := line + 1;
+        if line >= WM_MAX_LINES then
+            line := 0;
+        end if;
+        col := 0;
+    else if (ch = '\b') or (code = 127) then
+        if col > 0 then
+            col := col - 1;
+            WmWindows[fid].textBuf[(line * WM_LINE_CHARS) + col] := 32;
+        end if;
+    else if (code >= 32) and (code <= 126) then
+        if col < maxCols then
+            WmWindows[fid].textBuf[(line * WM_LINE_CHARS) + col] := code;
+            col := col + 1;
+        end if;
+    end if;
+
+    WmWindows[fid].cursorLine := line;
+    WmWindows[fid].cursorCol := col;
+end WmHandleKey;
+
+procedure WmTypeString(s: CStr) is
+var
+    i: Int32;
+begin
+    if s = nil then
+        return;
+    end if;
+    i := 0;
+    while s[i] <> '\0' do
+        WmHandleKey(s[i]);
+        i := i + 1;
+    end while;
+end WmTypeString;
+
+procedure WmDrawIconBadge(x: Int32; y: Int32; accent: UInt32; label: CStr; glyph: Char) is
+var
+    gx: Int32;
+    lx: Int32;
+    len: Int32;
+begin
+    FbFillRect(x, y, WM_ICON_W, WM_ICON_H, WM_ICON_BG);
+    FbDrawRectBorder(x, y, WM_ICON_W, WM_ICON_H, accent);
+    gx := x + 17;
+    FbFillRect(gx, y + 6, 24, 20, WM_WIN_BODY_BG);
+    FbDrawRectBorder(gx, y + 6, 24, 20, accent);
+    FbDrawChar(gx + 8, y + 8, glyph, accent, WM_WIN_BODY_BG);
+
+    len := 0;
+    while (label[len] <> '\0') and (len < 7) do
+        len := len + 1;
+    end while;
+    lx := x + ((WM_ICON_W - (len * 8)) div 2);
+    FbDrawText(lx, y + 29, label, WM_TEXT_FG, WM_ICON_BG);
+end WmDrawIconBadge;
+
+procedure WmRenderDesktopIcons is
+begin
+    WmDrawIconBadge(WM_ICON_X, WM_ICON_Y0, WM_ACCENT_CYAN, "Term", '>');
+    WmDrawIconBadge(WM_ICON_X, WM_ICON_Y0 + WM_ICON_STRIDE, WM_ACCENT_GREEN, "Monitor", '#');
+    WmDrawIconBadge(WM_ICON_X, WM_ICON_Y0 + (WM_ICON_STRIDE * 2), WM_ACCENT_PURPLE, "About", 'i');
+    WmDrawIconBadge(WM_ICON_X, WM_ICON_Y0 + (WM_ICON_STRIDE * 3), $00F59E0B, "Files", 'F');
+    WmDrawIconBadge(WM_ICON_X, WM_ICON_Y0 + (WM_ICON_STRIDE * 4), WM_CLOSE_RED, "Trash", 'T');
+    WmDrawIconBadge(WM_ICON_X, WM_ICON_Y0 + (WM_ICON_STRIDE * 5), WM_ACCENT_CYAN, "IDE", 'D');
+    WmDrawIconBadge(WM_ICON_X, WM_ICON_Y0 + (WM_ICON_STRIDE * 6), SettingsGetAccentRgb(), "Prefs", 'S');
+end WmRenderDesktopIcons;
+
+procedure WmRenderTitlebarButtons(wx: Int32; wy: Int32; ww: Int32; isMax: Bool) is
+var
+    by: Int32;
+    bxMin: Int32;
+    bxMax: Int32;
+    bxClose: Int32;
+    k: Int32;
+begin
+    by := wy + 4;
+    bxClose := wx + ww - 18;
+    bxMax := wx + ww - 36;
+    bxMin := wx + ww - 54;
+
+    // Minimize button (_)
+    FbFillRect(bxMin, by, 14, 14, WM_BTN_MIN);
+    FbDrawRectBorder(bxMin, by, 14, 14, WM_BTN_DARK);
+    FbFillRect(bxMin + 3, by + 9, 8, 2, WM_TEXT_FG);
+
+    // Maximize / Restore button ([])
+    FbFillRect(bxMax, by, 14, 14, WM_BTN_MAX);
+    FbDrawRectBorder(bxMax, by, 14, 14, WM_BTN_DARK);
+    if isMax then
+        FbDrawRectBorder(bxMax + 4, by + 2, 7, 7, WM_TEXT_FG);
+        FbFillRect(bxMax + 2, by + 5, 7, 7, WM_BTN_MAX);
+        FbDrawRectBorder(bxMax + 2, by + 5, 7, 7, WM_TEXT_FG);
+    else
+        FbDrawRectBorder(bxMax + 3, by + 3, 8, 8, WM_TEXT_FG);
+        FbFillRect(bxMax + 3, by + 3, 8, 2, WM_TEXT_FG);
+    end if;
+
+    // Close button (X)
+    FbFillRect(bxClose, by, 14, 14, WM_CLOSE_RED);
+    FbDrawRectBorder(bxClose, by, 14, 14, WM_BTN_DARK);
+    k := 0;
+    while k < 6 do
+        FbPutPixel(bxClose + 4 + k, by + 4 + k, WM_TEXT_FG);
+        FbPutPixel(bxClose + 9 - k, by + 4 + k, WM_TEXT_FG);
+        k := k + 1;
+    end while;
+end WmRenderTitlebarButtons;
+
+procedure WmRenderTerminalBody(winId: Int32; wx: Int32; wy: Int32; ww: Int32; wh: Int32) is
+var
+    bodyBg: UInt32;
+    outRows: Int32;
+    visCols: Int32;
+    endIdx: Int32;
+    startIdx: Int32;
+    row: Int32;
+    lineIdx: Int32;
+    oldest: Int32;
+    slot: Int32;
+    base: Int32;
+    lineLen: Int32;
+    col: Int32;
+    px: Int32;
+    py: Int32;
+    fg: UInt32;
+    isPrompt: Bool;
+    promptY: Int32;
+    inputCols: Int32;
+    inStart: Int32;
+    curX: Int32;
+    sbX: Int32;
+    sbTop: Int32;
+    sbBot: Int32;
+    trackY: Int32;
+    trackH: Int32;
+    maxScroll: Int32;
+    thumbH: Int32;
+    thumbY: Int32;
+    chByte: UInt8;
+begin
+    bodyBg := WmWindows[winId].bodyBg;
+    outRows := ((wh - WM_TITLEBAR_H - 8) div 16) - 1;
+    if outRows < 1 then outRows := 1; end if;
+    visCols := (ww - 26) div 8;
+    if visCols > WM_TERM_COLS then visCols := WM_TERM_COLS; end if;
+    if visCols < 1 then visCols := 1; end if;
+
+    endIdx := WmTermCount - WmTermScroll;
+    if endIdx < 0 then endIdx := 0; end if;
+    startIdx := endIdx - outRows;
+    if startIdx < 0 then startIdx := 0; end if;
+
+    oldest := (WmTermHead - WmTermCount + WM_TERM_MAX_LINES) mod WM_TERM_MAX_LINES;
+    row := 0;
+    while (startIdx + row) < endIdx do
+        lineIdx := startIdx + row;
+        slot := (oldest + lineIdx) mod WM_TERM_MAX_LINES;
+        base := slot * WM_TERM_COLS;
+        lineLen := WmTermLineLen[slot];
+        if lineLen > visCols then lineLen := visCols; end if;
+        isPrompt := (lineLen >= 8) and
+                    (WmTermBuf[base + 0] = 115) and (WmTermBuf[base + 1] = 97) and
+                    (WmTermBuf[base + 6] = 62) and (WmTermBuf[base + 7] = 32);
+        if isPrompt then
+            fg := WM_ACCENT_CYAN;
+        else
+            fg := WM_TEXT_FG;
+        end if;
+        py := wy + WM_TITLEBAR_H + 4 + (row * 16);
+        col := 0;
+        while col < lineLen do
+            chByte := WmTermBuf[base + col];
+            if (chByte >= 32) and (chByte <= 126) then
+                FbDrawChar(wx + 6 + (col * 8), py, chByte as Char, fg, bodyBg);
+            end if;
+            col := col + 1;
+        end while;
+        row := row + 1;
+    end while;
+
+    // Input prompt row at the bottom
+    promptY := wy + WM_TITLEBAR_H + 4 + (outRows * 16);
+    FbFillRect(wx + 1, promptY - 1, ww - 18, 17, WM_MENU_BG);
+    FbDrawText(wx + 6, promptY, "safira> ", WM_ACCENT_GREEN, WM_MENU_BG);
+
+    inputCols := visCols - 8;
+    if inputCols < 1 then inputCols := 1; end if;
+    inStart := 0;
+    if WmTermInputLen > inputCols then
+        inStart := WmTermInputLen - inputCols;
+    end if;
+    col := 0;
+    while (inStart + col) < WmTermInputLen do
+        px := wx + 6 + ((8 + col) * 8);
+        FbDrawChar(px, promptY, WmTermInput[inStart + col] as Char, WM_TEXT_FG, WM_MENU_BG);
+        col := col + 1;
+    end while;
+
+    if (winId = WmFocusedId) and (col < inputCols) then
+        curX := wx + 6 + ((8 + col) * 8);
+        FbFillRect(curX, promptY + 12, 7, 2, WM_ACCENT_CYAN);
+    end if;
+
+    if WmTermScroll > 0 then
+        FbDrawText(wx + ww - 84, promptY, "[SCROLL]", $00FACC15, WM_MENU_BG);
+    end if;
+
+    // Vertical scrollbar with clickable ^ and v buttons
+    sbX := wx + ww - 16;
+    sbTop := wy + WM_TITLEBAR_H + 2;
+    sbBot := wy + wh - 2;
+    FbFillRect(sbX, sbTop, 14, sbBot - sbTop, WM_TITLE_BG);
+    FbDrawRectBorder(sbX, sbTop, 14, sbBot - sbTop, WM_WIN_BORDER);
+
+    // Up button (^)
+    FbFillRect(sbX + 1, sbTop + 1, 12, 14, WM_TITLE_ACT);
+    FbDrawChar(sbX + 3, sbTop, '^', WM_ACCENT_CYAN, WM_TITLE_ACT);
+
+    // Down button (v)
+    FbFillRect(sbX + 1, sbBot - 15, 12, 14, WM_TITLE_ACT);
+    FbDrawChar(sbX + 3, sbBot - 16, 'v', WM_ACCENT_CYAN, WM_TITLE_ACT);
+
+    // Proportional thumb
+    trackY := sbTop + 17;
+    trackH := (sbBot - 17) - trackY;
+    if trackH > 10 then
+        maxScroll := WmTermCount - outRows;
+        if maxScroll <= 0 then
+            thumbH := trackH;
+            thumbY := trackY;
+        else
+            thumbH := (trackH * outRows) div WmTermCount;
+            if thumbH < 12 then thumbH := 12; end if;
+            thumbY := trackY + (((trackH - thumbH) * (maxScroll - WmTermScroll)) div maxScroll);
+        end if;
+        FbFillRect(sbX + 3, thumbY, 8, thumbH, WM_ACCENT_CYAN);
+    end if;
+end WmRenderTerminalBody;
+
+procedure WmRenderWindow(winId: Int32) is
+var
+    wx: Int32;
+    wy: Int32;
+    ww: Int32;
+    wh: Int32;
+    focused: Bool;
+    borderCol: UInt32;
+    titleBg: UInt32;
+    i: Int32;
+    line: Int32;
+    col: Int32;
+    px: Int32;
+    py: Int32;
+    maxCols: Int32;
+    chByte: UInt8;
+    tLen: Int32;
+begin
+    wx := WmWindows[winId].x;
+    wy := WmWindows[winId].y;
+    ww := WmWindows[winId].w;
+    wh := WmWindows[winId].h;
+    focused := (winId = WmFocusedId);
+
+    if focused then
+        borderCol := WmWindows[winId].accentRgb;
+        titleBg := SettingsGetTitleActBg();
+    else
+        borderCol := WM_WIN_BORDER;
+        titleBg := WM_TITLE_BG;
+    end if;
+
+    // Drop shadow (skipped when maximized)
+    if not WmWindows[winId].maximized then
+        FbFillRect(wx + 4, wy + 4, ww, wh, WM_SHADOW_BG);
+    end if;
+    // Window body and titlebar
+    FbFillRect(wx, wy, ww, WM_TITLEBAR_H, titleBg);
+    FbFillRect(wx, wy + WM_TITLEBAR_H, ww, wh - WM_TITLEBAR_H, SettingsGetWinBodyBg());
+    FbDrawRectBorder(wx, wy, ww, wh, borderCol);
+    // Accent underline below titlebar
+    FbFillRect(wx + 1, wy + WM_TITLEBAR_H - 1, ww - 2, 1, borderCol);
+    // Interactive _, [], X titlebar buttons
+    WmRenderTitlebarButtons(wx, wy, ww, WmWindows[winId].maximized);
+
+    // Title text (clipped before titlebar buttons)
+    tLen := WmWindows[winId].titleLen;
+    i := 0;
+    while (i < tLen) and ((8 + (i * 8) + 58) < ww) do
+        FbDrawChar(wx + 8 + (i * 8), wy + 3, WmWindows[winId].title[i] as Char, WM_TEXT_FG, titleBg);
+        i := i + 1;
+    end while;
+
+    // Window body content
+    if WmWindows[winId].appKind = WM_APP_TERMINAL then
+        WmRenderTerminalBody(winId, wx, wy, ww, wh);
+        return;
+    else if WmWindows[winId].appKind = WM_APP_FILES then
+        FilesRender(wx, wy, ww, wh, focused);
+        return;
+    else if WmWindows[winId].appKind = WM_APP_TRASH then
+        TrashRender(wx, wy, ww, wh, focused);
+        return;
+    else if WmWindows[winId].appKind = WM_APP_IDE then
+        IdeRender(wx, wy, ww, wh, focused);
+        return;
+    else if WmWindows[winId].appKind = WM_APP_SETTINGS then
+        SettingsRender(wx, wy, ww, wh, focused);
+        return;
+    end if;
+
+    // Window body text lines
+    maxCols := (ww - 16) div 8;
+    if maxCols > WM_LINE_CHARS then maxCols := WM_LINE_CHARS; end if;
+    line := 0;
+    while line < WM_MAX_LINES do
+        py := wy + WM_TITLEBAR_H + 6 + (line * 18);
+        if (py + 16) > (wy + wh - 4) then
+            break;
+        end if;
+        col := 0;
+        while col < maxCols do
+            px := wx + 8 + (col * 8);
+            chByte := WmWindows[winId].textBuf[(line * WM_LINE_CHARS) + col];
+            if (chByte >= 32) and (chByte <= 126) then
+                FbDrawChar(px, py, chByte as Char, WM_TEXT_FG, WmWindows[winId].bodyBg);
+            end if;
+            col := col + 1;
+        end while;
+        line := line + 1;
+    end while;
+end WmRenderWindow;
+
+procedure WmRenderTaskbar is
+var
+    i: Int32;
+    tabIdx: Int32;
+    tabX: Int32;
+    tabBg: UInt32;
+    tabBorder: UInt32;
+    tabFg: UInt32;
+    startBg: UInt32;
+    startBorder: UInt32;
+    j: Int32;
+    maxTitle: Int32;
+    tx: Int32;
+    statBuf: array[48] of UInt8 := Default(array[48] of UInt8);
+    statPos: Int32;
+    secs: UInt64;
+    cpus: UInt64;
+    freeKb: UInt64;
+    statX: Int32;
+    deskH: Int32;
+    curW: Int32;
+    tbBg: UInt32;
+    accCol: UInt32;
+begin
+    deskH := WmCurDesktopH();
+    curW := WmCurW();
+    tbBg := SettingsGetTaskbarBg();
+    accCol := SettingsGetAccentRgb();
+
+    FbFillRect(0, deskH, curW, WM_TASKBAR_H, tbBg);
+    FbFillRect(0, deskH, curW, 1, accCol);
+
+    // Start button ("Safira")
+    if WmStartMenuOpen then
+        startBg := SettingsGetTitleActBg();
+        startBorder := accCol;
+    else
+        startBg := SettingsGetWinBodyBg();
+        startBorder := accCol;
+    end if;
+    FbFillRect(WM_START_X, deskH + 3, WM_START_W, 20, startBg);
+    FbDrawRectBorder(WM_START_X, deskH + 3, WM_START_W, 20, startBorder);
+    FbDrawText(WM_START_X + 8, deskH + 5, "Safira", accCol, startBg);
+
+    // Compact window selector tabs (shows open and minimized windows)
+    tabIdx := 0;
+    i := 0;
+    while (i < WM_MAX_WINDOWS) and (tabIdx < WM_MAX_TABS) do
+        if WmWindows[i].used then
+            tabX := WM_TABS_X + (tabIdx * WM_TAB_STRIDE);
+            if WmWindows[i].minimized then
+                tabBg := WM_SHADOW_BG;
+                tabBorder := WM_WIN_BORDER;
+                tabFg := WM_TEXT_DIM;
+            else if i = WmFocusedId then
+                tabBg := SettingsGetTitleActBg();
+                tabBorder := WmWindows[i].accentRgb;
+                tabFg := WM_TEXT_FG;
+            else
+                tabBg := SettingsGetWinBodyBg();
+                tabBorder := WM_WIN_BORDER;
+                tabFg := WM_TEXT_FG;
+            end if;
+            FbFillRect(tabX, deskH + 4, WM_TAB_W, 18, tabBg);
+            FbDrawRectBorder(tabX, deskH + 4, WM_TAB_W, 18, tabBorder);
+
+            tx := tabX + 5;
+            maxTitle := 8;
+            if WmWindows[i].minimized then
+                FbDrawChar(tx, deskH + 5, '_', WM_BTN_MIN, tabBg);
+                tx := tx + 8;
+                maxTitle := 7;
+            end if;
+            j := 0;
+            while (j < WmWindows[i].titleLen) and (j < maxTitle) do
+                FbDrawChar(tx + (j * 8), deskH + 5, WmWindows[i].title[j] as Char, tabFg, tabBg);
+                j := j + 1;
+            end while;
+            tabIdx := tabIdx + 1;
+        end if;
+        i := i + 1;
+    end while;
+
+    // Status telemetry on right side
+    statPos := 0;
+    secs := PitGetTicks() div 100;
+    cpus := ApicGetOnlineCpuCount() as UInt64;
+    freeKb := (PmmGetFreeFrames() as UInt64) * 4;
+    unsafe
+        WmBufAppendStr(SpanFromArray(statBuf), @statPos, "UP:");
+        WmBufAppendDec(SpanFromArray(statBuf), @statPos, secs);
+        WmBufAppendStr(SpanFromArray(statBuf), @statPos, "s CPU:");
+        WmBufAppendDec(SpanFromArray(statBuf), @statPos, cpus);
+        WmBufAppendStr(SpanFromArray(statBuf), @statPos, " ");
+        WmBufAppendDec(SpanFromArray(statBuf), @statPos, freeKb);
+        WmBufAppendStr(SpanFromArray(statBuf), @statPos, "K");
+    end unsafe;
+
+    statX := curW - (statPos * 8) - 8;
+    i := 0;
+    while i < statPos do
+        FbDrawChar(statX + (i * 8), deskH + 5, statBuf[i] as Char, WM_TEXT_DIM, tbBg);
+        i := i + 1;
+    end while;
+end WmRenderTaskbar;
+
+procedure WmDrawStartMenuRow(idx: Int32; label: CStr; fgRgb: UInt32) is
+var
+    ry: Int32;
+begin
+    ry := WmCurMenuY() + 4 + (idx * WM_MENU_ITEM_H);
+    FbDrawText(WM_MENU_X + 10, ry + 3, label, fgRgb, WM_MENU_BG);
+end WmDrawStartMenuRow;
+
+procedure WmRenderStartMenu is
+var
+    my: Int32;
+    accCol: UInt32;
+begin
+    my := WmCurMenuY();
+    accCol := SettingsGetAccentRgb();
+    FbFillRect(WM_MENU_X + 4, my + 4, WM_MENU_W, WM_MENU_H, WM_SHADOW_BG);
+    FbFillRect(WM_MENU_X, my, WM_MENU_W, WM_MENU_H, WM_MENU_BG);
+    FbDrawRectBorder(WM_MENU_X, my, WM_MENU_W, WM_MENU_H, accCol);
+
+    WmDrawStartMenuRow(0, "Safira Terminal", WM_TEXT_FG);
+    WmDrawStartMenuRow(1, "DelSafe IDE", accCol);
+    WmDrawStartMenuRow(2, "File Manager", $00F59E0B);
+    WmDrawStartMenuRow(3, "Recycle Bin", WM_CLOSE_RED);
+    WmDrawStartMenuRow(4, "Control Panel", accCol);
+    WmDrawStartMenuRow(5, "System Monitor", WM_ACCENT_GREEN);
+    WmDrawStartMenuRow(6, "About Safira", WM_ACCENT_PURPLE);
+
+    // Separator before power / session controls
+    FbFillRect(WM_MENU_X + 6, my + 4 + (7 * WM_MENU_ITEM_H) - 1, WM_MENU_W - 12, 1, WM_WIN_BORDER);
+
+    WmDrawStartMenuRow(7, "Exit to Shell", WM_TEXT_DIM);
+    WmDrawStartMenuRow(8, "Reboot System", WM_BTN_MIN);
+    WmDrawStartMenuRow(9, "Shutdown (ACPI)", WM_CLOSE_RED);
+end WmRenderStartMenu;
+
+procedure WmRenderFrame is
+var
+    gx: Int32;
+    gy: Int32;
+    curW: Int32;
+    deskH: Int32;
+    dotCol: UInt32;
+    drawn: array[8] of Bool := Default(array[8] of Bool);
+    step: Int32;
+    i: Int32;
+    minId: Int32;
+    minZ: Int32;
+begin
+    if not FbIsActive() then
+        return;
+    end if;
+
+    curW := WmCurW();
+    deskH := WmCurDesktopH();
+    dotCol := SettingsGetGridDot();
+
+    // Desktop background with optional 32px grid dots (live theme)
+    FbFillRect(0, 0, curW, deskH, SettingsGetDesktopBg());
+    if SettingsIsGridEnabled() then
+        gy := 16;
+        while gy < deskH do
+            gx := 16;
+            while gx < curW do
+                FbPutPixel(gx, gy, dotCol);
+                gx := gx + 32;
+            end while;
+            gy := gy + 32;
+        end while;
+    end if;
+
+    WmRenderDesktopIcons();
+
+    // Render visible windows in ascending zOrder
+    step := 0;
+    while step < WM_MAX_WINDOWS do
+        minId := -1;
+        minZ := $7FFFFFFF;
+        i := 0;
+        while i < WM_MAX_WINDOWS do
+            if WmWindows[i].used and WmWindows[i].visible and (not WmWindows[i].minimized) and (not drawn[i]) then
+                if WmWindows[i].zOrder < minZ then
+                    minZ := WmWindows[i].zOrder;
+                    minId := i;
+                end if;
+            end if;
+            i := i + 1;
+        end while;
+        if minId < 0 then
+            break;
+        end if;
+        drawn[minId] := true;
+        WmRenderWindow(minId);
+        step := step + 1;
+    end while;
+
+    WmRenderTaskbar();
+    if WmStartMenuOpen then
+        WmRenderStartMenu();
+    end if;
+    FbDrawCursorSprite(MouseGetX(), MouseGetY());
+    FbPresent();
+    WmFrameCount := WmFrameCount + 1;
+end WmRenderFrame;
+
+procedure WmRefreshMonitors is
+var
+    i: Int32;
+begin
+    i := 0;
+    while i < WM_MAX_WINDOWS do
+        if WmWindows[i].used and (WmWindows[i].appKind = WM_APP_MONITOR) then
+            WmUpdateMonitorWindow(i);
+        end if;
+        i := i + 1;
+    end while;
+end WmRefreshMonitors;
+
+procedure WmRunInteractive is
+var
+    prevDb: Bool;
+    wTerm: Int32;
+    dirty: Bool;
+    ch: Char;
+    hasKey: Bool;
+    lastRefresh: UInt64;
+    nowTick: UInt64;
+    act: Int32;
+begin
+    if not FbIsActive() then
+        return;
+    end if;
+
+    prevDb := FbIsDoubleBuffered();
+    FbSetDoubleBuffer(true);
+    WmInit();
+
+    wTerm := WmOpenApp(WM_APP_TERMINAL);
+    WmOpenApp(WM_APP_MONITOR);
+    WmFocusWindow(wTerm);
+
+    ch := '\0';
+    lastRefresh := PitGetTicks();
+    WmRenderFrame();
+
+    while true do
+        dirty := false;
+        if MouseConsumeDirty() then
+            WmHandleMouseEvent(MouseGetX(), MouseGetY(), MouseGetButtons());
+            dirty := true;
+        end if;
+
+        act := WmPendingAction;
+        if act <> WM_ACT_NONE then
+            WmPendingAction := WM_ACT_NONE;
+            if act = WM_ACT_EXIT then
+                break;
+            else if act = WM_ACT_REBOOT then
+                OutPortB($64, $FE);
+                HaltForever();
+            else if act = WM_ACT_SHUTDOWN then
+                AcpiShutdown();
+            end if;
+        end if;
+
+        hasKey := KeyboardTryReadChar(@ch);
+        if not hasKey then
+            hasKey := SerialTryReadChar(@ch);
+        end if;
+        if hasKey then
+            if (ch as UInt8) = 17 then
+                break;
+            else if (ch as UInt8) = 27 then
+                if WmStartMenuOpen then
+                    WmStartMenuOpen := false;
+                    dirty := true;
+                else if (WmFocusedId >= 0) and (WmWindows[WmFocusedId].appKind = WM_APP_FILES) and (FilesGetMode() <> FILES_MODE_BROWSE) then
+                    WmHandleKey(ch);
+                    dirty := true;
+                else if (WmFocusedId >= 0) and (WmWindows[WmFocusedId].appKind = WM_APP_IDE) and (IdeGetMode() <> IDE_MODE_EDIT) then
+                    WmHandleKey(ch);
+                    dirty := true;
+                else
+                    break;
+                end if;
+            else
+                WmHandleKey(ch);
+                dirty := true;
+            end if;
+        end if;
+
+        nowTick := PitGetTicks();
+        if (nowTick - lastRefresh) >= 15 then
+            WmRefreshMonitors();
+            lastRefresh := nowTick;
+            dirty := true;
+        end if;
+
+        if dirty then
+            WmRefreshMonitors();
+            WmRenderFrame();
+        else
+            HaltCpu();
+        end if;
+    end while;
+
+    if FbGetWidth() <> 640 then
+        FbSetMode(640, 480);
+        MouseSetBounds(640, 480);
+    end if;
+    FbSetDoubleBuffer(prevDb);
+    ConsoleClear();
+end WmRunInteractive;
+
+end wm.

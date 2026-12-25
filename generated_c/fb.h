@@ -8,6 +8,7 @@
 #include <stddef.h>
 #include "ports.h"
 #include "pci.h"
+#include "pmm.h"
 #include "vmm.h"
 
 #ifndef DELSAFE_BITPACKED
@@ -38,9 +39,15 @@ static const int32_t FB_HEIGHT = 480;
 static const int32_t FB_BPP = 32;
 static const int32_t FB_PITCH = 2560;
 static const int32_t FB_PAGES = 300;
+static const int32_t FB_SIZE_QWORDS = 153600;
+static const int32_t FB_MAX_WIDTH = 800;
+static const int32_t FB_MAX_HEIGHT = 600;
+static const int32_t FB_MAX_PAGES = 469;
 static const int32_t FB_HEADER_HEIGHT = 24;
 static const int32_t FB_COLS = 80;
 static const int32_t FB_ROWS = 28;
+static const int32_t FB_SB_LINES = 200;
+static const int32_t FB_SB_CELLS = 16000;
 static const int32_t FB_BG_SAPPHIRE = 0x000A192F;
 static const int32_t FB_HEADER_BG = 0x001E3A5F;
 static const int32_t FB_ACCENT_CYAN = 0x0038BDF8;
@@ -48,16 +55,30 @@ static const int32_t FB_ACCENT_CYAN = 0x0038BDF8;
 void FbInit(void);
 bool FbIsActive(void);
 uintptr_t FbGetBaseAddr(void);
+uintptr_t FbGetBackAddr(void);
+bool FbIsDoubleBuffered(void);
+void FbSetDoubleBuffer(bool enabled);
+void FbPresent(void);
+uint32_t FbReadFrontPixel(int32_t x, int32_t y);
 uint32_t FbGetWidth(void);
 uint32_t FbGetHeight(void);
 uint32_t FbGetBpp(void);
 uint32_t FbGetPitch(void);
+bool FbSetMode(int32_t w, int32_t h);
 uintptr_t FbGetFontSize(void);
 void FbPutPixel(int32_t x, int32_t y, uint32_t rgb);
 uint32_t FbGetPixel(int32_t x, int32_t y);
 void FbFillRect(int32_t x, int32_t y, int32_t w, int32_t h, uint32_t rgb);
+void FbDrawRectBorder(int32_t x, int32_t y, int32_t w, int32_t h, uint32_t rgb);
 void FbDrawChar(int32_t px, int32_t py, char c, uint32_t fgRgb, uint32_t bgRgb);
+void FbDrawText(int32_t px, int32_t py, const char* s, uint32_t fgRgb, uint32_t bgRgb);
+void FbDrawCursorSprite(int32_t mx, int32_t my);
+void FbBlitRect(int32_t dstX, int32_t dstY, int32_t w, int32_t h, uintptr_t srcPixelsAddr);
 void FbConsoleClear(uint8_t bgIdx);
+void FbConsoleSetCursor(int32_t col, int32_t row);
 void FbConsoleWriteChar(char c, uint8_t fgIdx, uint8_t bgIdx);
+void FbConsoleScrollView(int32_t deltaLines);
+int32_t FbConsoleGetScrollOffset(void);
+int32_t FbConsoleGetHistoryLines(void);
 
 #endif // DELSAFE_FB_H

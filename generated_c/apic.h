@@ -8,6 +8,8 @@
 #include <stddef.h>
 #include "ports.h"
 #include "spinlock.h"
+#include "gdt.h"
+#include "pic.h"
 #include "pit.h"
 #include "pmm.h"
 #include "vmm.h"
@@ -39,23 +41,62 @@
 #endif
 #endif
 
+static const int32_t APIC_MAX_CPUS = 4;
 static const int32_t AP_TRAMPOLINE_PHYS = 0x8000;
 static const int32_t AP_MAILBOX_PHYS = 0x8F00;
 static const int32_t AP_STACK_PAGES = 4;
 static const int32_t AP_STACK_SIZE = 16384;
 static const int32_t SMP_ITERS_PER_CPU = 1000;
+static const int32_t MSR_IA32_GS_BASE = 0xC0000101;
 static const int32_t LAPIC_REG_ID = 0x0020;
 static const int32_t LAPIC_REG_TPR = 0x0080;
+static const int32_t LAPIC_REG_EOI = 0x00B0;
 static const int32_t LAPIC_REG_SVR = 0x00F0;
 static const int32_t LAPIC_REG_ICR_LO = 0x0300;
 static const int32_t LAPIC_REG_ICR_HI = 0x0310;
+static const int32_t LAPIC_REG_LVT_TMR = 0x0320;
+static const int32_t LAPIC_REG_TMR_INIT = 0x0380;
+static const int32_t LAPIC_REG_TMR_CURR = 0x0390;
+static const int32_t LAPIC_REG_TMR_DIV = 0x03E0;
 static const int32_t LAPIC_SVR_ENABLE = 0x000001FF;
 static const int32_t ICR_INIT_ASSERT = 0x0000C500;
 static const int32_t ICR_INIT_DEASSERT = 0x00008500;
 static const int32_t ICR_SIPI_VEC08 = 0x00004608;
+static const int32_t APIC_VEC_TIMER = 64;
+static const int32_t APIC_VEC_IPI = 65;
+static const int32_t APIC_VEC_SPURIOUS = 255;
+
+typedef struct TPerCpuBlock TPerCpuBlock;
+typedef TPerCpuBlock* PTPerCpuBlock;
+struct __attribute__((packed)) TPerCpuBlock {
+    uint32_t cpuIdx;
+    uint32_t apicId;
+    uint64_t lapicTicks;
+    uint64_t ipiCount;
+    uint64_t schedRuns;
+};
+
+static inline TPerCpuBlock PerCpuBlock(uint32_t a_cpuIdx, uint32_t a_apicId, uint64_t a_lapicTicks, uint64_t a_ipiCount, uint64_t a_schedRuns) { return (TPerCpuBlock){ .cpuIdx = a_cpuIdx, .apicId = a_apicId, .lapicTicks = a_lapicTicks, .ipiCount = a_ipiCount, .schedRuns = a_schedRuns }; }
 
 void ApicInit(void);
+void ApicSetIdtPtr(uintptr_t ptrAddr);
 bool ApicIsEnabled(void);
+bool ApicIsIoApicActive(void);
+bool ApicEnableIoApic(void);
+void ApicStartTimers(void);
+void ApicSendEoi(void);
+void ApicOnTimerTick(uint32_t cpuIdx);
+void ApicOnIpi(uint32_t cpuIdx);
+void ApicSendIpi(uint32_t targetCpuIdx, uint8_t vec);
+void ApicSendTlbShootdown(uintptr_t virtAddr);
+void ApicRecordSchedRun(uint32_t cpuIdx);
+uint32_t ApicGetCurrentCpuIdx(void);
+uintptr_t ApicGetPerCpuAddr(uint32_t cpuIdx);
+uint64_t ApicGetLapicTicks(uint32_t cpuIdx);
+uint64_t ApicGetIpiCount(uint32_t cpuIdx);
+uint64_t ApicGetCpuSchedRuns(uint32_t cpuIdx);
+uint32_t ApicGetCpuApicId(uint32_t cpuIdx);
+uint64_t ApicGetIdleSeq(uint32_t cpuIdx);
 uint8_t ApicGetBspId(void);
 uintptr_t ApicGetLapicAddr(void);
 uintptr_t ApicGetIoApicAddr(void);

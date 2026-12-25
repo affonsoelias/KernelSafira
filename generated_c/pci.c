@@ -129,7 +129,7 @@ bool PciEnableBusMaster(int32_t idx) {
         return false;
     }
     cmdReg = PciConfigRead32(PciDevices[idx].bus, PciDevices[idx].slot, PciDevices[idx].func, 0x04);
-    cmdReg = (cmdReg | 0x06);
+    cmdReg = (cmdReg | 0x07);
     PciConfigWrite32(PciDevices[idx].bus, PciDevices[idx].slot, PciDevices[idx].func, 0x04, cmdReg);
     return true;
     return result;

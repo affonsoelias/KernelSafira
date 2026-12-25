@@ -19,8 +19,10 @@ static uintptr_t AcpiMadtPhys;
 static uintptr_t AcpiLapicPhys;
 static uintptr_t AcpiIoApicPhys;
 static uint8_t AcpiIoApicId;
+static uint16_t AcpiPm1aCntPort;
 static int32_t AcpiCpuCount;
 static uint8_t AcpiCpuApicIds[16];
+static uint32_t AcpiIrqToGsi[16];
 
 static uint8_t AcpiReadU8(uintptr_t addr);
 static uint16_t AcpiReadU16(uintptr_t addr);
@@ -48,6 +50,8 @@ void AcpiInit(void) {
     uint32_t entryCount;
     uint32_t i;
     uintptr_t tblPhys;
+    uint32_t fadtLen;
+    int32_t j;
     AcpiPresent = false;
     AcpiRsdpPhys = 0;
     AcpiRsdtPhys = 0;
@@ -55,7 +59,11 @@ void AcpiInit(void) {
     AcpiLapicPhys = 0;
     AcpiIoApicPhys = 0;
     AcpiIoApicId = 0;
+    AcpiPm1aCntPort = 0;
     AcpiCpuCount = 0;
+    for (j = 0; j <= 15; j++) {
+        AcpiIrqToGsi[j] = ((uint32_t)(j));
+    }
     rsdp = 0;
     ebdaSeg = 0;
     if (VmmMapPage(0, 0, VMM_PRESENT)) {
@@ -98,7 +106,14 @@ void AcpiInit(void) {
             AcpiEnsureMapped(tblPhys, 36);
             if (AcpiMatchSig4(tblPhys, 0x41, 0x50, 0x49, 0x43)) {
                 AcpiParseMadt(tblPhys);
-                break;
+            } else {
+                if (AcpiMatchSig4(tblPhys, 0x46, 0x41, 0x43, 0x50)) {
+                    fadtLen = AcpiReadU32((tblPhys + 4));
+                    if ((fadtLen >= 68)) {
+                        AcpiEnsureMapped(tblPhys, 68);
+                        AcpiPm1aCntPort = ((uint16_t)(AcpiReadU32((tblPhys + 64))));
+                    }
+                }
             }
         }
         i = (i + 1);
@@ -155,6 +170,32 @@ uint8_t AcpiGetCpuApicId(int32_t idx) {
     }
     return AcpiCpuApicIds[idx];
     return result;
+}
+
+uint32_t AcpiGetIrqGsi(uint8_t irq) {
+    uint32_t result = {0};
+    if ((irq >= 16)) {
+        return ((uint32_t)(irq));
+    }
+    return AcpiIrqToGsi[irq];
+    return result;
+}
+
+uint16_t AcpiGetPm1aPort(void) {
+    uint16_t result = {0};
+    return AcpiPm1aCntPort;
+    return result;
+}
+
+__attribute__((noreturn)) void AcpiShutdown(void) {
+    DisableInterrupts();
+    OutPortW(0x0604, 0x2000);
+    if ((AcpiPm1aCntPort != 0)) {
+        OutPortW(AcpiPm1aCntPort, 0x2000);
+    }
+    OutPortW(0xB004, 0x2000);
+    OutPortW(0x4004, 0x3400);
+    HaltForever();
 }
 
 static uint8_t AcpiReadU8(uintptr_t addr) {
@@ -286,6 +327,9 @@ static void AcpiParseMadt(uintptr_t madtAddr) {
     uint8_t recLen;
     uint8_t apicId;
     uint32_t flags;
+    uint8_t isoBus;
+    uint8_t isoSrc;
+    uint32_t isoGsi;
     AcpiEnsureMapped(madtAddr, 44);
     madtLen = AcpiReadU32((madtAddr + 4));
     if ((madtLen < 44)) {
@@ -317,8 +361,17 @@ static void AcpiParseMadt(uintptr_t madtAddr) {
                 AcpiIoApicId = AcpiReadU8(((madtAddr + ((uintptr_t)(off))) + 2));
                 AcpiIoApicPhys = ((uintptr_t)(AcpiReadU32(((madtAddr + ((uintptr_t)(off))) + 4))));
             } else {
-                if (((entryType == 5) && (recLen >= 12))) {
-                    AcpiLapicPhys = ((uintptr_t)(AcpiReadU64(((madtAddr + ((uintptr_t)(off))) + 4))));
+                if (((entryType == 2) && (recLen >= 10))) {
+                    isoBus = AcpiReadU8(((madtAddr + ((uintptr_t)(off))) + 2));
+                    isoSrc = AcpiReadU8(((madtAddr + ((uintptr_t)(off))) + 3));
+                    isoGsi = AcpiReadU32(((madtAddr + ((uintptr_t)(off))) + 4));
+                    if (((isoBus == 0) && (isoSrc < 16))) {
+                        AcpiIrqToGsi[isoSrc] = isoGsi;
+                    }
+                } else {
+                    if (((entryType == 5) && (recLen >= 12))) {
+                        AcpiLapicPhys = ((uintptr_t)(AcpiReadU64(((madtAddr + ((uintptr_t)(off))) + 4))));
+                    }
                 }
             }
         }

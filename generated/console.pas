@@ -35,6 +35,12 @@ procedure ConsoleClear();
 procedure ConsoleEnableCursor(const cursorStart: UInt8; const cursorEnd: UInt8);
 procedure ConsoleDisableCursor();
 procedure ConsoleSetCursor(const x: Int32; const y: Int32);
+procedure ConsoleMoveCursor(const x: Int32; const y: Int32);
+function ConsoleGetCols(): Int32;
+function ConsoleGetRows(): Int32;
+procedure ConsoleScrollView(const deltaLines: Int32);
+function ConsoleGetScrollOffset(): Int32;
+function ConsoleGetHistoryLines(): Int32;
 procedure ConsoleSetColor(const foreground: UInt8; const background: UInt8);
 procedure ConsoleWriteChar(const c: Char);
 procedure ConsoleWriteStr(const s: PChar);
@@ -125,10 +131,87 @@ begin
   UpdateHardwareCursor();
 end;
 
+procedure ConsoleMoveCursor(const x: Int32; const y: Int32);
+var
+  cx: Int32;
+  cy: Int32;
+begin
+  if FbIsActive() then
+  begin
+    FbConsoleSetCursor(x, y);
+    Exit;
+  end;
+  cx := x;
+  cy := y;
+  if (cx < 0) then
+  begin
+    cx := 0;
+  end;
+  if (cx >= VGA_WIDTH) then
+  begin
+    cx := (VGA_WIDTH - 1);
+  end;
+  if (cy < 0) then
+  begin
+    cy := 0;
+  end;
+  if (cy >= VGA_HEIGHT) then
+  begin
+    cy := (VGA_HEIGHT - 1);
+  end;
+  CursorX := cx;
+  CursorY := cy;
+  UpdateHardwareCursor();
+end;
+
+function ConsoleGetCols(): Int32;
+begin
+  if FbIsActive() then
+  begin
+    Exit(FB_COLS);
+  end;
+  Exit(VGA_WIDTH);
+end;
+
+function ConsoleGetRows(): Int32;
+begin
+  if FbIsActive() then
+  begin
+    Exit(FB_ROWS);
+  end;
+  Exit(VGA_HEIGHT);
+end;
+
+procedure ConsoleScrollView(const deltaLines: Int32);
+begin
+  if FbIsActive() then
+  begin
+    FbConsoleScrollView(deltaLines);
+  end;
+end;
+
+function ConsoleGetScrollOffset(): Int32;
+begin
+  if FbIsActive() then
+  begin
+    Exit(FbConsoleGetScrollOffset());
+  end;
+  Exit(0);
+end;
+
+function ConsoleGetHistoryLines(): Int32;
+begin
+  if FbIsActive() then
+  begin
+    Exit(FbConsoleGetHistoryLines());
+  end;
+  Exit(VGA_HEIGHT);
+end;
+
 procedure ConsoleSetColor(const foreground: UInt8; const background: UInt8);
 begin
-  if not ((foreground <= 15)) then DelSafePanic(PChar('Pre-condition (require) violation in ConsoleSetColor'#0), PChar('console'#0), 44);
-  if not ((background <= 15)) then DelSafePanic(PChar('Pre-condition (require) violation in ConsoleSetColor'#0), PChar('console'#0), 45);
+  if not ((foreground <= 15)) then DelSafePanic(PChar('Pre-condition (require) violation in ConsoleSetColor'#0), PChar('console'#0), 50);
+  if not ((background <= 15)) then DelSafePanic(PChar('Pre-condition (require) violation in ConsoleSetColor'#0), PChar('console'#0), 51);
   CurrentFg := (foreground and $0F);
   CurrentBg := (background and $07);
   CurrentColor := UInt8((CurrentFg or (CurrentBg shl 4)));

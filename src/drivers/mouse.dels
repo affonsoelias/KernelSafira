@@ -1,0 +1,307 @@
+module mouse;
+
+interface
+
+import ports;
+import spinlock;
+
+const
+    MOUSE_DATA_PORT   = $0060;
+    MOUSE_STATUS_PORT = $0064;
+    MOUSE_SCREEN_W    = 640;
+    MOUSE_SCREEN_H    = 480;
+    MOUSE_BTN_LEFT    = 1;
+    MOUSE_BTN_RIGHT   = 2;
+    MOUSE_BTN_MIDDLE  = 4;
+
+procedure MouseInit;
+procedure MouseOnIrq;
+procedure MouseFeedByte(b: UInt8);
+function MouseIsPresent return Bool;
+function MouseGetX return Int32;
+function MouseGetY return Int32;
+function MouseGetButtons return UInt8;
+function MouseGetPacketCount return UInt64;
+function MouseConsumeDirty return Bool;
+procedure MouseSetPos(x: Int32; y: Int32);
+procedure MouseSetBounds(w: Int32; h: Int32);
+
+implementation
+
+var
+    MousePresent: Bool;
+    MouseX: Int32;
+    MouseY: Int32;
+    MouseMaxW: Int32;
+    MouseMaxH: Int32;
+    MouseButtons: UInt8;
+    MouseCycle: UInt8;
+    MousePacket: array[3] of UInt8;
+    MousePacketCount: UInt64;
+    MouseDirty: Bool;
+    MouseLock: SpinLock;
+
+function MouseLockPtr return ^SpinLock is
+var
+    p: ^SpinLock;
+begin
+    unsafe
+        p := PtrFromAddr<SpinLock>(AddrOf(@MouseLock));
+    end unsafe;
+    return p;
+end MouseLockPtr;
+
+procedure MouseWaitInput is
+var
+    guard: Int32;
+begin
+    guard := 0;
+    while ((InPortB(MOUSE_STATUS_PORT) and $02) <> 0) and (guard < 100000) do
+        guard := guard + 1;
+    end while;
+end MouseWaitInput;
+
+procedure MouseWaitOutput is
+var
+    guard: Int32;
+begin
+    guard := 0;
+    while ((InPortB(MOUSE_STATUS_PORT) and $01) = 0) and (guard < 100000) do
+        guard := guard + 1;
+    end while;
+end MouseWaitOutput;
+
+procedure MouseWriteCmd(cmd: UInt8) is
+begin
+    MouseWaitInput();
+    OutPortB(MOUSE_STATUS_PORT, $D4);
+    MouseWaitInput();
+    OutPortB(MOUSE_DATA_PORT, cmd);
+end MouseWriteCmd;
+
+function MouseReadByte return UInt8 is
+begin
+    MouseWaitOutput();
+    return InPortB(MOUSE_DATA_PORT);
+end MouseReadByte;
+
+procedure MouseInit is
+var
+    status: UInt8;
+    ack: UInt8;
+    i: Int32;
+begin
+    MousePresent := false;
+    MouseMaxW := MOUSE_SCREEN_W;
+    MouseMaxH := MOUSE_SCREEN_H;
+    MouseX := MouseMaxW div 2;
+    MouseY := MouseMaxH div 2;
+    MouseButtons := 0;
+    MouseCycle := 0;
+    MousePacket[0] := 0;
+    MousePacket[1] := 0;
+    MousePacket[2] := 0;
+    MousePacketCount := 0;
+    MouseDirty := false;
+    SpinLockInit(MouseLockPtr());
+
+    // Enable auxiliary PS/2 device (mouse)
+    MouseWaitInput();
+    OutPortB(MOUSE_STATUS_PORT, $A8);
+
+    // Enable IRQ 12 (bit 1) and clear AUX clock disable (bit 5) in controller status
+    MouseWaitInput();
+    OutPortB(MOUSE_STATUS_PORT, $20);
+    status := MouseReadByte();
+    status := ((status or $02) and (not $20)) as UInt8;
+    MouseWaitInput();
+    OutPortB(MOUSE_STATUS_PORT, $60);
+    MouseWaitInput();
+    OutPortB(MOUSE_DATA_PORT, status);
+
+    // Set default mouse settings ($F6) and read ACK
+    MouseWriteCmd($F6);
+    ack := MouseReadByte();
+    if ack = $00 then
+        // Ignore unexpected zero ACK on emulators
+    end if;
+
+    // Enable packet streaming / data reporting ($F4) and read ACK
+    MouseWriteCmd($F4);
+    ack := MouseReadByte();
+    if ack = $00 then
+        // Ignore unexpected zero ACK on emulators
+    end if;
+
+    // Drain up to 16 residual bytes from 8042 output buffer
+    i := 0;
+    while ((InPortB(MOUSE_STATUS_PORT) and $01) <> 0) and (i < 16) do
+        ack := InPortB(MOUSE_DATA_PORT);
+        i := i + 1;
+    end while;
+
+    MousePresent := true;
+end MouseInit;
+
+procedure MouseFeedByte(b: UInt8) is
+var
+    flags: USize;
+    b0: UInt8;
+    dx: Int32;
+    dy: Int32;
+    nx: Int32;
+    ny: Int32;
+begin
+    flags := SpinLockAcquireIrqSave(MouseLockPtr());
+    if MouseCycle = 0 then
+        // Bit 3 of byte 0 must be 1 for packet synchronization
+        if (b and $08) <> 0 then
+            MousePacket[0] := b;
+            MouseCycle := 1;
+        end if;
+    else if MouseCycle = 1 then
+        MousePacket[1] := b;
+        MouseCycle := 2;
+    else
+        MousePacket[2] := b;
+        MouseCycle := 0;
+        b0 := MousePacket[0];
+        // Drop packets with X/Y overflow bits ($C0)
+        if (b0 and $C0) = 0 then
+            dx := MousePacket[1] as Int32;
+            if (b0 and $10) <> 0 then
+                dx := dx - 256;
+            end if;
+            dy := MousePacket[2] as Int32;
+            if (b0 and $20) <> 0 then
+                dy := dy - 256;
+            end if;
+
+            nx := MouseX + dx;
+            ny := MouseY - dy;
+            if nx < 0 then nx := 0; end if;
+            if nx >= MouseMaxW then nx := MouseMaxW - 1; end if;
+            if ny < 0 then ny := 0; end if;
+            if ny >= MouseMaxH then ny := MouseMaxH - 1; end if;
+
+            MouseX := nx;
+            MouseY := ny;
+            MouseButtons := (b0 and $07) as UInt8;
+            MousePacketCount := MousePacketCount + 1;
+            MouseDirty := true;
+        end if;
+    end if;
+    SpinLockReleaseIrqRestore(MouseLockPtr(), flags);
+end MouseFeedByte;
+
+procedure MouseOnIrq is
+var
+    st: UInt8;
+    b: UInt8;
+begin
+    st := InPortB(MOUSE_STATUS_PORT);
+    if ((st and $01) <> 0) and ((st and $20) <> 0) then
+        b := InPortB(MOUSE_DATA_PORT);
+        MouseFeedByte(b);
+    end if;
+end MouseOnIrq;
+
+function MouseIsPresent return Bool is
+begin
+    return MousePresent;
+end MouseIsPresent;
+
+function MouseGetX return Int32 is
+var
+    flags: USize;
+    res: Int32;
+begin
+    flags := SpinLockAcquireIrqSave(MouseLockPtr());
+    res := MouseX;
+    SpinLockReleaseIrqRestore(MouseLockPtr(), flags);
+    return res;
+end MouseGetX;
+
+function MouseGetY return Int32 is
+var
+    flags: USize;
+    res: Int32;
+begin
+    flags := SpinLockAcquireIrqSave(MouseLockPtr());
+    res := MouseY;
+    SpinLockReleaseIrqRestore(MouseLockPtr(), flags);
+    return res;
+end MouseGetY;
+
+function MouseGetButtons return UInt8 is
+var
+    flags: USize;
+    res: UInt8;
+begin
+    flags := SpinLockAcquireIrqSave(MouseLockPtr());
+    res := MouseButtons;
+    SpinLockReleaseIrqRestore(MouseLockPtr(), flags);
+    return res;
+end MouseGetButtons;
+
+function MouseGetPacketCount return UInt64 is
+var
+    flags: USize;
+    res: UInt64;
+begin
+    flags := SpinLockAcquireIrqSave(MouseLockPtr());
+    res := MousePacketCount;
+    SpinLockReleaseIrqRestore(MouseLockPtr(), flags);
+    return res;
+end MouseGetPacketCount;
+
+function MouseConsumeDirty return Bool is
+var
+    flags: USize;
+    res: Bool;
+begin
+    flags := SpinLockAcquireIrqSave(MouseLockPtr());
+    res := MouseDirty;
+    MouseDirty := false;
+    SpinLockReleaseIrqRestore(MouseLockPtr(), flags);
+    return res;
+end MouseConsumeDirty;
+
+procedure MouseSetPos(x: Int32; y: Int32) is
+var
+    flags: USize;
+    nx: Int32;
+    ny: Int32;
+begin
+    nx := x;
+    ny := y;
+    if nx < 0 then nx := 0; end if;
+    if nx >= MouseMaxW then nx := MouseMaxW - 1; end if;
+    if ny < 0 then ny := 0; end if;
+    if ny >= MouseMaxH then ny := MouseMaxH - 1; end if;
+
+    flags := SpinLockAcquireIrqSave(MouseLockPtr());
+    MouseX := nx;
+    MouseY := ny;
+    MouseCycle := 0;
+    MouseButtons := 0;
+    MouseDirty := false;
+    SpinLockReleaseIrqRestore(MouseLockPtr(), flags);
+end MouseSetPos;
+
+procedure MouseSetBounds(w: Int32; h: Int32) is
+var
+    flags: USize;
+begin
+    if (w < 64) or (h < 64) then
+        return;
+    end if;
+    flags := SpinLockAcquireIrqSave(MouseLockPtr());
+    MouseMaxW := w;
+    MouseMaxH := h;
+    if MouseX >= w then MouseX := w - 1; end if;
+    if MouseY >= h then MouseY := h - 1; end if;
+    SpinLockReleaseIrqRestore(MouseLockPtr(), flags);
+end MouseSetBounds;
+
+end mouse.

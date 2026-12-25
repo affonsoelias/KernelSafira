@@ -6,9 +6,11 @@ import ports;
 import pic;
 import pit;
 import keyboard;
+import mouse;
 import serial;
 import console;
 import vmm;
+import apic;
 import sched;
 import syscall;
 
@@ -61,6 +63,9 @@ implementation
 extern asm "idt_load" procedure IdtLoad(ptrAddr: USize);
 extern asm "isr_get_stub" function IsrGetStub(vec: UInt32) return USize;
 extern asm "isr_get_syscall_stub" function IsrGetSyscallStub return USize;
+extern asm "isr_get_apic_timer_stub" function IsrGetApicTimerStub return USize;
+extern asm "isr_get_ipi_stub" function IsrGetIpiStub return USize;
+extern asm "isr_get_spurious_stub" function IsrGetSpuriousStub return USize;
 
 var
     @align(16)
@@ -93,12 +98,18 @@ begin
         IdtSetGate(i as UInt8, stubAddr, $0008, $8E);
     end for;
 
+    // Vectors 64 (LAPIC timer), 65 (IPI reschedule / TLB shootdown), 255 (spurious)
+    IdtSetGate(64, IsrGetApicTimerStub(), $0008, $8E);
+    IdtSetGate(65, IsrGetIpiStub(), $0008, $8E);
+    IdtSetGate(255, IsrGetSpuriousStub(), $0008, $8E);
+
     // Vector 128 (int 0x80): Syscall gate with DPL=3 ($EE) accessible from Ring 3
     IdtSetGate(128, IsrGetSyscallStub(), $0008, $EE);
 
     IdtPtr.limit := 4095;
     IdtPtr.base := AddrOf(@IdtEntries[0]) as UInt64;
     IdtLoad(AddrOf(@IdtPtr));
+    ApicSetIdtPtr(AddrOf(@IdtPtr));
 end IdtInit;
 
 export extern c function IsrDispatch(frame: ^InterruptFrame) return USize is
@@ -108,6 +119,7 @@ var
     ripAddr: UInt64;
     faultAddr: USize;
     nextRsp: USize;
+    cpuIdx: UInt32;
 begin
     unsafe
         nextRsp := frame as USize;
@@ -169,17 +181,44 @@ begin
         HaltForever();
     else if vec = 32 then
         PitOnTick();
-        PicSendEoi(0);
+        if ApicIsIoApicActive() then
+            ApicSendEoi();
+        else
+            PicSendEoi(0);
+        end if;
         nextRsp := SchedOnTimerTick(nextRsp);
     else if vec = 33 then
         KeyboardOnIrq();
-        PicSendEoi(1);
+        if ApicIsIoApicActive() then
+            ApicSendEoi();
+        else
+            PicSendEoi(1);
+        end if;
+    else if vec = 44 then
+        MouseOnIrq();
+        if ApicIsIoApicActive() then
+            ApicSendEoi();
+        else
+            PicSendEoi(12);
+        end if;
     else if vec < 48 then
         PicSendEoi((vec - 32) as UInt8);
     else if vec = 48 then
         nextRsp := SchedOnYield(nextRsp);
+    else if vec = 64 then
+        cpuIdx := ApicGetCurrentCpuIdx();
+        ApicOnTimerTick(cpuIdx);
+        ApicSendEoi();
+        nextRsp := SchedOnApicTimerTick(cpuIdx, nextRsp);
+    else if vec = 65 then
+        cpuIdx := ApicGetCurrentCpuIdx();
+        ApicOnIpi(cpuIdx);
+        ApicSendEoi();
+        nextRsp := SchedOnIpi(cpuIdx, nextRsp);
     else if vec = 128 then
         nextRsp := SyscallDispatch(nextRsp);
+    else if vec = 255 then
+        // Spurious APIC interrupt: do not send EOI
     end if;
 
     return nextRsp;

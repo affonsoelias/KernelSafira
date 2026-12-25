@@ -7,7 +7,7 @@ unit acpi;
 interface
 
 uses
-  vmm;
+  ports, vmm;
 
 const
   ACPI_MAX_CPUS = 16;
@@ -51,6 +51,9 @@ function AcpiGetLapicAddr(): PtrUInt;
 function AcpiGetIoApicAddr(): PtrUInt;
 function AcpiGetCpuCount(): Int32;
 function AcpiGetCpuApicId(const idx: Int32): UInt8;
+function AcpiGetIrqGsi(const irq: UInt8): UInt32;
+function AcpiGetPm1aPort(): UInt16;
+procedure AcpiShutdown(); noreturn;
 
 implementation
 
@@ -62,8 +65,10 @@ var
   AcpiLapicPhys: PtrUInt;
   AcpiIoApicPhys: PtrUInt;
   AcpiIoApicId: UInt8;
+  AcpiPm1aCntPort: UInt16;
   AcpiCpuCount: Int32;
   AcpiCpuApicIds: array[0..15] of UInt8;
+  AcpiIrqToGsi: array[0..15] of UInt32;
 
 function AcpiReadU8(const addr: PtrUInt): UInt8; forward;
 function AcpiReadU16(const addr: PtrUInt): UInt16; forward;
@@ -91,6 +96,8 @@ var
   entryCount: UInt32;
   i: UInt32;
   tblPhys: PtrUInt;
+  fadtLen: UInt32;
+  j: Int32;
 begin
   AcpiPresent := false;
   AcpiRsdpPhys := 0;
@@ -99,7 +106,12 @@ begin
   AcpiLapicPhys := 0;
   AcpiIoApicPhys := 0;
   AcpiIoApicId := 0;
+  AcpiPm1aCntPort := 0;
   AcpiCpuCount := 0;
+  for j := 0 to 15 do
+  begin
+    AcpiIrqToGsi[j] := UInt32(j);
+  end;
   rsdp := 0;
   ebdaSeg := 0;
   if VmmMapPage(0, 0, VMM_PRESENT) then
@@ -153,7 +165,18 @@ begin
       if AcpiMatchSig4(tblPhys, $41, $50, $49, $43) then
       begin
         AcpiParseMadt(tblPhys);
-        break;
+      end
+      else
+      begin
+        if AcpiMatchSig4(tblPhys, $46, $41, $43, $50) then
+        begin
+          fadtLen := AcpiReadU32((tblPhys + 4));
+          if (fadtLen >= 68) then
+          begin
+            AcpiEnsureMapped(tblPhys, 68);
+            AcpiPm1aCntPort := UInt16(AcpiReadU32((tblPhys + 64)));
+          end;
+        end;
       end;
     end;
     i := (i + 1);
@@ -203,6 +226,33 @@ begin
     Exit(0);
   end;
   Exit(AcpiCpuApicIds[idx]);
+end;
+
+function AcpiGetIrqGsi(const irq: UInt8): UInt32;
+begin
+  if (irq >= 16) then
+  begin
+    Exit(UInt32(irq));
+  end;
+  Exit(AcpiIrqToGsi[irq]);
+end;
+
+function AcpiGetPm1aPort(): UInt16;
+begin
+  Exit(AcpiPm1aCntPort);
+end;
+
+procedure AcpiShutdown(); noreturn;
+begin
+  DisableInterrupts();
+  OutPortW($0604, $2000);
+  if (AcpiPm1aCntPort <> 0) then
+  begin
+    OutPortW(AcpiPm1aCntPort, $2000);
+  end;
+  OutPortW($B004, $2000);
+  OutPortW($4004, $3400);
+  HaltForever();
 end;
 
 function AcpiReadU8(const addr: PtrUInt): UInt8;
@@ -350,6 +400,9 @@ var
   recLen: UInt8;
   apicId: UInt8;
   flags: UInt32;
+  isoBus: UInt8;
+  isoSrc: UInt8;
+  isoGsi: UInt32;
 begin
   AcpiEnsureMapped(madtAddr, 44);
   madtLen := AcpiReadU32((madtAddr + 4));
@@ -393,9 +446,22 @@ begin
       end
       else
       begin
-        if ((entryType = 5) and (recLen >= 12)) then
+        if ((entryType = 2) and (recLen >= 10)) then
         begin
-          AcpiLapicPhys := PtrUInt(AcpiReadU64(((madtAddr + PtrUInt(off)) + 4)));
+          isoBus := AcpiReadU8(((madtAddr + PtrUInt(off)) + 2));
+          isoSrc := AcpiReadU8(((madtAddr + PtrUInt(off)) + 3));
+          isoGsi := AcpiReadU32(((madtAddr + PtrUInt(off)) + 4));
+          if ((isoBus = 0) and (isoSrc < 16)) then
+          begin
+            AcpiIrqToGsi[isoSrc] := isoGsi;
+          end;
+        end
+        else
+        begin
+          if ((entryType = 5) and (recLen >= 12)) then
+          begin
+            AcpiLapicPhys := PtrUInt(AcpiReadU64(((madtAddr + PtrUInt(off)) + 4)));
+          end;
         end;
       end;
     end;

@@ -17,6 +17,8 @@
 #endif
 #endif
 
+static const int32_t GDT_MAX_CPUS = 4;
+
 typedef struct TGdtEntry TGdtEntry;
 typedef TGdtEntry* PTGdtEntry;
 typedef struct TGdtPointer TGdtPointer;
@@ -62,7 +64,9 @@ struct __attribute__((packed)) TTss64 {
 static inline TTss64 Tss64(uint32_t a_reserved0, uint64_t a_rsp0, uint64_t a_rsp1, uint64_t a_rsp2, uint64_t a_reserved1, uint64_t a_ist1, uint64_t a_ist2, uint64_t a_ist3, uint64_t a_ist4, uint64_t a_ist5, uint64_t a_ist6, uint64_t a_ist7, uint64_t a_reserved2, uint16_t a_reserved3, uint16_t a_iomapBase) { return (TTss64){ .reserved0 = a_reserved0, .rsp0 = a_rsp0, .rsp1 = a_rsp1, .rsp2 = a_rsp2, .reserved1 = a_reserved1, .ist1 = a_ist1, .ist2 = a_ist2, .ist3 = a_ist3, .ist4 = a_ist4, .ist5 = a_ist5, .ist6 = a_ist6, .ist7 = a_ist7, .reserved2 = a_reserved2, .reserved3 = a_reserved3, .iomapBase = a_iomapBase }; }
 
 void GdtInit(void);
+void GdtLoadForCpu(uint32_t cpuIdx);
 void GdtSetKernelStack(uintptr_t rsp0);
+void GdtSetKernelStackForCpu(uint32_t cpuIdx, uintptr_t rsp0);
 uintptr_t GdtGetKernelStack(void);
 bool GdtVerifyTssLayout(void);
 

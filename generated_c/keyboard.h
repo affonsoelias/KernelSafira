@@ -21,6 +21,16 @@
 
 static const int32_t KBD_DATA_PORT = 0x0060;
 static const int32_t KBD_BUFFER_SIZE = 128;
+static const int32_t KEY_UP = 128;
+static const int32_t KEY_DOWN = 129;
+static const int32_t KEY_LEFT = 130;
+static const int32_t KEY_RIGHT = 131;
+static const int32_t KEY_HOME = 132;
+static const int32_t KEY_END = 133;
+static const int32_t KEY_PGUP = 134;
+static const int32_t KEY_PGDN = 135;
+static const int32_t KEY_SHIFT_UP = 136;
+static const int32_t KEY_SHIFT_DN = 137;
 
 void KeyboardInit(void);
 void KeyboardOnIrq(void);

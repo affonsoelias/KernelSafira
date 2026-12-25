@@ -12,25 +12,44 @@
 #endif
 #endif
 
-static const char* const FB_HEADER_TITLE = "KERNEL SAFIRA v1.5 | x86_64 SMP + Linear Framebuffer (640x480x32)";
+static const char* const FB_HEADER_TITLE = "KERNEL SAFIRA v3.0 | x86_64 Desktop OS + DelSafe IDE + SMP";
 
 static bool FbActive;
 static uintptr_t FbBaseAddr;
+static uintptr_t FbBackAddr;
+static bool FbDoubleBuffer;
+static int32_t FbCurWidth;
+static int32_t FbCurHeight;
+static int32_t FbCurPitch;
+static uintptr_t FbCurQwords;
 static uintptr_t FbFontAddr;
 static int32_t FbCursorCol;
 static int32_t FbCursorRow;
 static uint32_t FbLastBgRgb;
+static uint8_t FbSbChar[16000];
+static uint8_t FbSbFg[16000];
+static uint8_t FbSbBg[16000];
+static int32_t FbSbHeadLine;
+static int32_t FbSbTotalLines;
+static int32_t FbSbScrollOffset;
 
+static uintptr_t FbTargetAddr(void);
 static void BgaWriteReg(uint16_t reg, uint16_t val);
 static uint16_t BgaReadReg(uint16_t reg);
 static uint32_t FbPaletteRgb(uint8_t colorIdx);
 static void FbDrawHeaderBar(void);
 static void FbDrawCursorAt(int32_t col, int32_t row, uint32_t rgb);
 static void FbScrollUp(uint32_t bgRgb);
+static void FbSbClearLine(int32_t ringLine, uint8_t fgIdx, uint8_t bgIdx);
+static int32_t FbSbLiveRingLine(int32_t screenRow);
+static void FbDrawScrollBadge(void);
+static void FbRenderViewport(void);
 
 extern uintptr_t Font8x16Addr(void) __asm__("font8x16_addr");
 
 extern uintptr_t Font8x16Size(void) __asm__("font8x16_size");
+
+extern void FbMemcpy64(uintptr_t dstAddr, uintptr_t srcAddr, uintptr_t qwordCount) __asm__("fb_memcpy64");
 
 void FbInit(void) {
     int32_t pciIdx;
@@ -41,6 +60,12 @@ void FbInit(void) {
     uintptr_t pageIdx;
     FbActive = false;
     FbBaseAddr = 0;
+    FbBackAddr = 0;
+    FbDoubleBuffer = false;
+    FbCurWidth = FB_WIDTH;
+    FbCurHeight = FB_HEIGHT;
+    FbCurPitch = FB_PITCH;
+    FbCurQwords = FB_SIZE_QWORDS;
     FbFontAddr = Font8x16Addr();
     FbCursorCol = 0;
     FbCursorRow = 0;
@@ -64,7 +89,7 @@ void FbInit(void) {
         return;
     }
     pageIdx = 0;
-    while ((pageIdx < FB_PAGES)) {
+    while ((pageIdx < FB_MAX_PAGES)) {
         if ((VmmVirtToPhys((fbPhys + (pageIdx << 12))) == 0)) {
             if ((!VmmMapPage((fbPhys + (pageIdx << 12)), (fbPhys + (pageIdx << 12)), (VMM_PRESENT | VMM_WRITABLE)))) {
                 return;
@@ -83,6 +108,8 @@ void FbInit(void) {
     BgaWriteReg(BGA_REG_ENABLE, (BGA_ENABLED | BGA_LFB_ENABLED));
     FbBaseAddr = fbPhys;
     FbActive = true;
+    FbBackAddr = PmmAllocContiguous(FB_MAX_PAGES);
+    FbDoubleBuffer = false;
     FbConsoleClear(1);
 }
 
@@ -98,15 +125,64 @@ uintptr_t FbGetBaseAddr(void) {
     return result;
 }
 
+uintptr_t FbGetBackAddr(void) {
+    uintptr_t result = {0};
+    return FbBackAddr;
+    return result;
+}
+
+bool FbIsDoubleBuffered(void) {
+    bool result = {0};
+    return FbDoubleBuffer;
+    return result;
+}
+
+void FbSetDoubleBuffer(bool enabled) {
+    bool want;
+    if ((!FbActive)) {
+        FbDoubleBuffer = false;
+        return;
+    }
+    want = (enabled && (FbBackAddr != 0));
+    if ((want && (!FbDoubleBuffer))) {
+        FbMemcpy64(FbBackAddr, FbBaseAddr, FbCurQwords);
+    }
+    FbDoubleBuffer = want;
+}
+
+void FbPresent(void) {
+    if ((FbActive && (FbBackAddr != 0))) {
+        FbMemcpy64(FbBaseAddr, FbBackAddr, FbCurQwords);
+    }
+}
+
+uint32_t FbReadFrontPixel(int32_t x, int32_t y) {
+    uint32_t result = {0};
+    uintptr_t offset;
+    uint32_t* p = NULL;
+    uint32_t res;
+    if ((((((!FbActive) || (x < 0)) || (x >= FbCurWidth)) || (y < 0)) || (y >= FbCurHeight))) {
+        return 0;
+    }
+    offset = ((((uintptr_t)(y)) * ((uintptr_t)(FbCurPitch))) + (((uintptr_t)(x)) << 2));
+    // unsafe block
+    {
+        p = ((uint32_t*)(uintptr_t)((FbBaseAddr + offset)));
+        res = (*(volatile uint32_t*)(p));
+    }
+    return res;
+    return result;
+}
+
 uint32_t FbGetWidth(void) {
     uint32_t result = {0};
-    return FB_WIDTH;
+    return ((uint32_t)(FbCurWidth));
     return result;
 }
 
 uint32_t FbGetHeight(void) {
     uint32_t result = {0};
-    return FB_HEIGHT;
+    return ((uint32_t)(FbCurHeight));
     return result;
 }
 
@@ -118,7 +194,34 @@ uint32_t FbGetBpp(void) {
 
 uint32_t FbGetPitch(void) {
     uint32_t result = {0};
-    return FB_PITCH;
+    return ((uint32_t)(FbCurPitch));
+    return result;
+}
+
+bool FbSetMode(int32_t w, int32_t h) {
+    bool result = {0};
+    uintptr_t qwords;
+    if ((!FbActive)) {
+        return false;
+    }
+    if ((((w != 640) || (h != 480)) && ((w != 800) || (h != 600)))) {
+        return false;
+    }
+    qwords = ((((uintptr_t)(w)) * ((uintptr_t)(h))) >> 1);
+    BgaWriteReg(BGA_REG_ENABLE, 0);
+    BgaWriteReg(BGA_REG_XRES, ((uint16_t)(w)));
+    BgaWriteReg(BGA_REG_YRES, ((uint16_t)(h)));
+    BgaWriteReg(BGA_REG_BPP, FB_BPP);
+    BgaWriteReg(BGA_REG_VIRT_W, ((uint16_t)(w)));
+    BgaWriteReg(BGA_REG_VIRT_H, ((uint16_t)(h)));
+    BgaWriteReg(BGA_REG_X_OFFSET, 0);
+    BgaWriteReg(BGA_REG_Y_OFFSET, 0);
+    BgaWriteReg(BGA_REG_ENABLE, (BGA_ENABLED | BGA_LFB_ENABLED));
+    FbCurWidth = w;
+    FbCurHeight = h;
+    FbCurPitch = (w * 4);
+    FbCurQwords = qwords;
+    return true;
     return result;
 }
 
@@ -131,13 +234,13 @@ uintptr_t FbGetFontSize(void) {
 void FbPutPixel(int32_t x, int32_t y, uint32_t rgb) {
     uintptr_t offset;
     uint32_t* p = NULL;
-    if ((((((!FbActive) || (x < 0)) || (x >= FB_WIDTH)) || (y < 0)) || (y >= FB_HEIGHT))) {
+    if ((((((!FbActive) || (x < 0)) || (x >= FbCurWidth)) || (y < 0)) || (y >= FbCurHeight))) {
         return;
     }
-    offset = ((((uintptr_t)(y)) * ((uintptr_t)(FB_PITCH))) + (((uintptr_t)(x)) << 2));
+    offset = ((((uintptr_t)(y)) * ((uintptr_t)(FbCurPitch))) + (((uintptr_t)(x)) << 2));
     // unsafe block
     {
-        p = ((uint32_t*)(uintptr_t)((FbBaseAddr + offset)));
+        p = ((uint32_t*)(uintptr_t)((FbTargetAddr() + offset)));
         ((*(volatile uint32_t*)(p)) = (rgb));
     }
 }
@@ -147,13 +250,13 @@ uint32_t FbGetPixel(int32_t x, int32_t y) {
     uintptr_t offset;
     uint32_t* p = NULL;
     uint32_t res;
-    if ((((((!FbActive) || (x < 0)) || (x >= FB_WIDTH)) || (y < 0)) || (y >= FB_HEIGHT))) {
+    if ((((((!FbActive) || (x < 0)) || (x >= FbCurWidth)) || (y < 0)) || (y >= FbCurHeight))) {
         return 0;
     }
-    offset = ((((uintptr_t)(y)) * ((uintptr_t)(FB_PITCH))) + (((uintptr_t)(x)) << 2));
+    offset = ((((uintptr_t)(y)) * ((uintptr_t)(FbCurPitch))) + (((uintptr_t)(x)) << 2));
     // unsafe block
     {
-        p = ((uint32_t*)(uintptr_t)((FbBaseAddr + offset)));
+        p = ((uint32_t*)(uintptr_t)((FbTargetAddr() + offset)));
         res = (*(volatile uint32_t*)(p));
     }
     return res;
@@ -176,11 +279,11 @@ void FbFillRect(int32_t x, int32_t y, int32_t w, int32_t h, uint32_t rgb) {
     startY = y;
     endX = (x + w);
     endY = (y + h);
-    if ((endX > FB_WIDTH)) {
-        endX = FB_WIDTH;
+    if ((endX > FbCurWidth)) {
+        endX = FbCurWidth;
     }
-    if ((endY > FB_HEIGHT)) {
-        endY = FB_HEIGHT;
+    if ((endY > FbCurHeight)) {
+        endY = FbCurHeight;
     }
     if ((startX < 0)) {
         startX = 0;
@@ -190,7 +293,7 @@ void FbFillRect(int32_t x, int32_t y, int32_t w, int32_t h, uint32_t rgb) {
     }
     row = startY;
     while ((row < endY)) {
-        rowAddr = (FbBaseAddr + (((uintptr_t)(row)) * ((uintptr_t)(FB_PITCH))));
+        rowAddr = (FbTargetAddr() + (((uintptr_t)(row)) * ((uintptr_t)(FbCurPitch))));
         col = startX;
         while ((col < endX)) {
             // unsafe block
@@ -202,6 +305,16 @@ void FbFillRect(int32_t x, int32_t y, int32_t w, int32_t h, uint32_t rgb) {
         }
         row = (row + 1);
     }
+}
+
+void FbDrawRectBorder(int32_t x, int32_t y, int32_t w, int32_t h, uint32_t rgb) {
+    if ((((!FbActive) || (w <= 0)) || (h <= 0))) {
+        return;
+    }
+    FbFillRect(x, y, w, 1, rgb);
+    FbFillRect(x, ((y + h) - 1), w, 1, rgb);
+    FbFillRect(x, y, 1, h, rgb);
+    FbFillRect(((x + w) - 1), y, 1, h, rgb);
 }
 
 void FbDrawChar(int32_t px, int32_t py, char c, uint32_t fgRgb, uint32_t bgRgb) {
@@ -243,10 +356,129 @@ void FbDrawChar(int32_t px, int32_t py, char c, uint32_t fgRgb, uint32_t bgRgb) 
     }
 }
 
-void FbConsoleClear(uint8_t bgIdx) {
-    uint32_t bgRgb;
+void FbDrawText(int32_t px, int32_t py, const char* s, uint32_t fgRgb, uint32_t bgRgb) {
+    int32_t i;
+    int32_t cx;
+    if (((!FbActive) || (s == NULL))) {
+        return;
+    }
+    i = 0;
+    cx = px;
+    while (((s[i] != '\0') && ((cx + 8) <= FbCurWidth))) {
+        if ((cx >= 0)) {
+            FbDrawChar(cx, py, s[i], fgRgb, bgRgb);
+        }
+        cx = (cx + 8);
+        i = (i + 1);
+    }
+}
+
+void FbDrawCursorSprite(int32_t mx, int32_t my) {
+    uint16_t rows[14] = {0};
+    uint16_t border[14] = {0};
+    int32_t r;
+    int32_t c;
+    uint16_t bitMask;
     if ((!FbActive)) {
         return;
+    }
+    border[0] = 0x0200;
+    rows[0] = 0x0000;
+    border[1] = 0x0300;
+    rows[1] = 0x0000;
+    border[2] = 0x0280;
+    rows[2] = 0x0100;
+    border[3] = 0x0240;
+    rows[3] = 0x0180;
+    border[4] = 0x0220;
+    rows[4] = 0x01C0;
+    border[5] = 0x0210;
+    rows[5] = 0x01E0;
+    border[6] = 0x0208;
+    rows[6] = 0x01F0;
+    border[7] = 0x0204;
+    rows[7] = 0x01F8;
+    border[8] = 0x0202;
+    rows[8] = 0x01FC;
+    border[9] = 0x023E;
+    rows[9] = 0x01C0;
+    border[10] = 0x02D0;
+    rows[10] = 0x0120;
+    border[11] = 0x0310;
+    rows[11] = 0x0020;
+    border[12] = 0x0028;
+    rows[12] = 0x0010;
+    border[13] = 0x0038;
+    rows[13] = 0x0000;
+    r = 0;
+    while ((r < 14)) {
+        c = 0;
+        while ((c < 10)) {
+            bitMask = ((uint16_t)((0x0200 >> c)));
+            if (((rows[r] & bitMask) != 0)) {
+                FbPutPixel((mx + c), (my + r), 0x00F8FAFC);
+            } else {
+                if (((border[r] & bitMask) != 0)) {
+                    FbPutPixel((mx + c), (my + r), 0x00090E1A);
+                }
+            }
+            c = (c + 1);
+        }
+        r = (r + 1);
+    }
+}
+
+void FbBlitRect(int32_t dstX, int32_t dstY, int32_t w, int32_t h, uintptr_t srcPixelsAddr) {
+    int32_t row;
+    int32_t col;
+    int32_t sx;
+    int32_t sy;
+    uintptr_t srcAddr;
+    uintptr_t dstRowAddr;
+    uint32_t* sp = NULL;
+    uint32_t* dp = NULL;
+    uint32_t pxVal;
+    if (((((!FbActive) || (srcPixelsAddr == 0)) || (w <= 0)) || (h <= 0))) {
+        return;
+    }
+    row = 0;
+    while ((row < h)) {
+        sy = (dstY + row);
+        if (((sy >= 0) && (sy < FbCurHeight))) {
+            dstRowAddr = (FbTargetAddr() + (((uintptr_t)(sy)) * ((uintptr_t)(FbCurPitch))));
+            col = 0;
+            while ((col < w)) {
+                sx = (dstX + col);
+                if (((sx >= 0) && (sx < FbCurWidth))) {
+                    srcAddr = (srcPixelsAddr + (((uintptr_t)(((row * w) + col))) << 2));
+                    // unsafe block
+                    {
+                        sp = ((uint32_t*)(uintptr_t)(srcAddr));
+                        pxVal = (*(sp));
+                        dp = ((uint32_t*)(uintptr_t)((dstRowAddr + (((uintptr_t)(sx)) << 2))));
+                        ((*(volatile uint32_t*)(dp)) = (pxVal));
+                    }
+                }
+                col = (col + 1);
+            }
+        }
+        row = (row + 1);
+    }
+}
+
+void FbConsoleClear(uint8_t bgIdx) {
+    uint32_t bgRgb;
+    int32_t r;
+    if ((!FbActive)) {
+        return;
+    }
+    FbSbHeadLine = 0;
+    FbSbTotalLines = FB_ROWS;
+    FbSbScrollOffset = 0;
+    r = 0;
+    while ((r < FB_ROWS)) {
+        FbSbClearLine(r, 15, bgIdx);
+        r = (r + 1);
     }
     bgRgb = FbPaletteRgb(bgIdx);
     FbLastBgRgb = bgRgb;
@@ -257,13 +489,44 @@ void FbConsoleClear(uint8_t bgIdx) {
     FbDrawCursorAt(FbCursorCol, FbCursorRow, FB_ACCENT_CYAN);
 }
 
+void FbConsoleSetCursor(int32_t col, int32_t row) {
+    int32_t c;
+    int32_t r;
+    if ((!FbActive)) {
+        return;
+    }
+    FbDrawCursorAt(FbCursorCol, FbCursorRow, FbLastBgRgb);
+    c = col;
+    r = row;
+    if ((c < 0)) {
+        c = 0;
+    }
+    if ((c >= FB_COLS)) {
+        c = (FB_COLS - 1);
+    }
+    if ((r < 0)) {
+        r = 0;
+    }
+    if ((r >= FB_ROWS)) {
+        r = (FB_ROWS - 1);
+    }
+    FbCursorCol = c;
+    FbCursorRow = r;
+    FbDrawCursorAt(FbCursorCol, FbCursorRow, FB_ACCENT_CYAN);
+}
+
 void FbConsoleWriteChar(char c, uint8_t fgIdx, uint8_t bgIdx) {
     uint32_t fgRgb;
     uint32_t bgRgb;
     int32_t px;
     int32_t py;
+    int32_t cellIdx;
     if ((!FbActive)) {
         return;
+    }
+    if ((FbSbScrollOffset > 0)) {
+        FbSbScrollOffset = 0;
+        FbRenderViewport();
     }
     fgRgb = FbPaletteRgb(fgIdx);
     bgRgb = FbPaletteRgb(bgIdx);
@@ -286,11 +549,19 @@ void FbConsoleWriteChar(char c, uint8_t fgIdx, uint8_t bgIdx) {
                 if ((c == '\x08')) {
                     if ((FbCursorCol > 0)) {
                         FbCursorCol = (FbCursorCol - 1);
+                        cellIdx = ((FbSbLiveRingLine(FbCursorRow) * FB_COLS) + FbCursorCol);
+                        FbSbChar[cellIdx] = 32;
+                        FbSbFg[cellIdx] = fgIdx;
+                        FbSbBg[cellIdx] = bgIdx;
                         px = (FbCursorCol * 8);
                         py = (FB_HEADER_HEIGHT + (FbCursorRow * 16));
                         FbDrawChar(px, py, ' ', fgRgb, bgRgb);
                     }
                 } else {
+                    cellIdx = ((FbSbLiveRingLine(FbCursorRow) * FB_COLS) + FbCursorCol);
+                    FbSbChar[cellIdx] = ((uint8_t)(c));
+                    FbSbFg[cellIdx] = fgIdx;
+                    FbSbBg[cellIdx] = bgIdx;
                     px = (FbCursorCol * 8);
                     py = (FB_HEADER_HEIGHT + (FbCursorRow * 16));
                     FbDrawChar(px, py, c, fgRgb, bgRgb);
@@ -304,10 +575,60 @@ void FbConsoleWriteChar(char c, uint8_t fgIdx, uint8_t bgIdx) {
         }
     }
     if ((FbCursorRow >= FB_ROWS)) {
+        if ((FbSbTotalLines < FB_SB_LINES)) {
+            FbSbTotalLines = (FbSbTotalLines + 1);
+        } else {
+            FbSbHeadLine = ((FbSbHeadLine + 1) % FB_SB_LINES);
+        }
+        FbSbClearLine(FbSbLiveRingLine((FB_ROWS - 1)), fgIdx, bgIdx);
         FbScrollUp(bgRgb);
         FbCursorRow = (FB_ROWS - 1);
     }
     FbDrawCursorAt(FbCursorCol, FbCursorRow, FB_ACCENT_CYAN);
+}
+
+void FbConsoleScrollView(int32_t deltaLines) {
+    int32_t maxOff;
+    int32_t newOff;
+    if ((!FbActive)) {
+        return;
+    }
+    maxOff = (FbSbTotalLines - FB_ROWS);
+    if ((maxOff < 0)) {
+        maxOff = 0;
+    }
+    newOff = (FbSbScrollOffset + deltaLines);
+    if ((newOff < 0)) {
+        newOff = 0;
+    }
+    if ((newOff > maxOff)) {
+        newOff = maxOff;
+    }
+    if ((newOff != FbSbScrollOffset)) {
+        FbSbScrollOffset = newOff;
+        FbRenderViewport();
+    }
+}
+
+int32_t FbConsoleGetScrollOffset(void) {
+    int32_t result = {0};
+    return FbSbScrollOffset;
+    return result;
+}
+
+int32_t FbConsoleGetHistoryLines(void) {
+    int32_t result = {0};
+    return FbSbTotalLines;
+    return result;
+}
+
+static uintptr_t FbTargetAddr(void) {
+    uintptr_t result = {0};
+    if ((FbDoubleBuffer && (FbBackAddr != 0))) {
+        return FbBackAddr;
+    }
+    return FbBaseAddr;
+    return result;
 }
 
 static void BgaWriteReg(uint16_t reg, uint16_t val) {
@@ -422,7 +743,7 @@ static void FbScrollUp(uint32_t bgRgb) {
     uint64_t* sPtr = NULL;
     uint64_t* dPtr = NULL;
     int32_t clearStart;
-    dstAddr = (FbBaseAddr + (((uintptr_t)(FB_HEADER_HEIGHT)) * ((uintptr_t)(FB_PITCH))));
+    dstAddr = (FbTargetAddr() + (((uintptr_t)(FB_HEADER_HEIGHT)) * ((uintptr_t)(FB_PITCH))));
     srcAddr = (dstAddr + (((uintptr_t)(16)) * ((uintptr_t)(FB_PITCH))));
     copyQwords = (((uintptr_t)(((FB_ROWS - 1) * 16))) * ((uintptr_t)((FB_PITCH / 8))));
     // unsafe block
@@ -437,5 +758,118 @@ static void FbScrollUp(uint32_t bgRgb) {
     }
     clearStart = (FB_HEADER_HEIGHT + ((FB_ROWS - 1) * 16));
     FbFillRect(0, clearStart, FB_WIDTH, (FB_HEIGHT - clearStart), bgRgb);
+}
+
+static void FbSbClearLine(int32_t ringLine, uint8_t fgIdx, uint8_t bgIdx) {
+    int32_t base;
+    int32_t c;
+    base = (ringLine * FB_COLS);
+    c = 0;
+    while ((c < FB_COLS)) {
+        FbSbChar[(base + c)] = 32;
+        FbSbFg[(base + c)] = fgIdx;
+        FbSbBg[(base + c)] = bgIdx;
+        c = (c + 1);
+    }
+}
+
+static int32_t FbSbLiveRingLine(int32_t screenRow) {
+    int32_t result = {0};
+    int32_t baseOff;
+    baseOff = (FbSbTotalLines - FB_ROWS);
+    if ((baseOff < 0)) {
+        baseOff = 0;
+    }
+    return (((FbSbHeadLine + baseOff) + screenRow) % FB_SB_LINES);
+    return result;
+}
+
+static void FbDrawScrollBadge(void) {
+    uint8_t buf[24] = {0};
+    uint8_t digits[10] = {0};
+    int32_t pos;
+    int32_t dLen;
+    int32_t n;
+    int32_t px;
+    int32_t i;
+    const char* prefix;
+    if ((FbSbScrollOffset <= 0)) {
+        return;
+    }
+    prefix = "[SCROLL -";
+    pos = 0;
+    while ((prefix[pos] != '\0')) {
+        buf[pos] = ((uint8_t)(prefix[pos]));
+        pos = (pos + 1);
+    }
+    n = FbSbScrollOffset;
+    dLen = 0;
+    while (((n > 0) && (dLen < 10))) {
+        digits[dLen] = ((uint8_t)((48 + (n % 10))));
+        n = (n / 10);
+        dLen = (dLen + 1);
+    }
+    while ((dLen > 0)) {
+        dLen = (dLen - 1);
+        buf[pos] = digits[dLen];
+        pos = (pos + 1);
+    }
+    buf[pos] = 76;
+    pos = (pos + 1);
+    buf[pos] = 93;
+    pos = (pos + 1);
+    px = ((FB_WIDTH - (pos * 8)) - 8);
+    i = 0;
+    while ((i < pos)) {
+        FbDrawChar((px + (i * 8)), 3, ((char)(buf[i])), 0x00FACC15, FB_HEADER_BG);
+        i = (i + 1);
+    }
+}
+
+static void FbRenderViewport(void) {
+    bool prevDb;
+    bool usedTempDb;
+    int32_t r;
+    int32_t c;
+    int32_t startLine;
+    int32_t ringLine;
+    int32_t idx;
+    int32_t px;
+    int32_t py;
+    if ((!FbActive)) {
+        return;
+    }
+    prevDb = FbDoubleBuffer;
+    usedTempDb = false;
+    if (((!prevDb) && (FbBackAddr != 0))) {
+        FbDoubleBuffer = true;
+        usedTempDb = true;
+    }
+    FbDrawHeaderBar();
+    FbDrawScrollBadge();
+    startLine = ((FbSbTotalLines - FB_ROWS) - FbSbScrollOffset);
+    if ((startLine < 0)) {
+        startLine = 0;
+    }
+    r = 0;
+    while ((r < FB_ROWS)) {
+        ringLine = (((FbSbHeadLine + startLine) + r) % FB_SB_LINES);
+        py = (FB_HEADER_HEIGHT + (r * 16));
+        c = 0;
+        while ((c < FB_COLS)) {
+            idx = ((ringLine * FB_COLS) + c);
+            px = (c * 8);
+            FbDrawChar(px, py, ((char)(FbSbChar[idx])), FbPaletteRgb(FbSbFg[idx]), FbPaletteRgb(FbSbBg[idx]));
+            c = (c + 1);
+        }
+        r = (r + 1);
+    }
+    if ((FbSbScrollOffset == 0)) {
+        FbDrawCursorAt(FbCursorCol, FbCursorRow, FB_ACCENT_CYAN);
+    }
+    if (usedTempDb) {
+        FbPresent();
+        FbDoubleBuffer = prevDb;
+    }
 }
 

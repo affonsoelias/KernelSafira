@@ -2,7 +2,7 @@
 
 The best way to learn Operating Systems is to **change the code, watch what happens in QEMU, and inspect the generated binary**.
 
-Below are **7 hands-on experiments** updated for **Kernel Safira v1.5** (DelSafe `.dels` + GAS Intel + dual-backend Pascal/C99 + SMP + BGA framebuffer).
+Below are **10 hands-on experiments** updated for **Kernel Safira v2.0** (DelSafe `.dels` + GAS Intel + dual-backend Pascal/C99 + SMP + GUI + self-hosted compiler + VirtIO).
 
 > **Tip:** `.\scripts\run.ps1 -Test` compares COM1 serial boot output against [`tests/expected_serial.log`](../tests/expected_serial.log). Use `.\scripts\run.ps1` (interactive mode) while experimenting, and revert or update the baseline when you are done.
 
@@ -34,7 +34,7 @@ Open [`src/shell/shell.dels`](../src/shell/shell.dels) and follow the existing c
 
 1. Add a constant in `implementation`:
    ```pascal
-   CMD_HELLO = 20;
+   CMD_HELLO = 34;
    ```
 2. Match the token inside `ShellMatchCommandId`:
    ```pascal
@@ -157,4 +157,54 @@ You can also inspect the transpiled files under `generated/*.pas` and `generated
    safira> netinfo
    safira> ping 10.0.2.2
    ```
-2. Run `reboot` inside the shell (or restart `.\scripts\run.ps1`), then type `cat hello.txt` — your file is still there because **SafiraFS** flushed it to `build/disk.img` via ATA PIO!
+2. Run `reboot` inside the shell (or restart `.\scripts\run.ps1`), then type `cat hello.txt` — your file is still there because **SafiraFS v2** flushed it to `build/disk.img` via ATA PIO!
+
+---
+
+## Experiment 8: Edit & Compile Native x86_64 Code Inside Safira
+
+**Goal:** experience self-hosted development using `edit.elf` and `delscc.elf` without leaving QEMU.
+
+### Steps
+1. Run `.\scripts\run.ps1` and execute:
+   ```text
+   safira> cat demo.dels
+   safira> compile demo.dels demo.elf
+   safira> exec demo.elf
+   ```
+2. Open `demo.dels` in the full-screen Ring 3 visual editor (`edit demo.dels`), tweak the message or loop limit, press `Ctrl+S` to save, `Ctrl+Q` to exit, and recompile!
+
+---
+
+## Experiment 9: GUI Window Compositor, `SafiraFS v2` Pipelines & `top.elf`
+
+**Goal:** test double-buffered graphics, hierarchical directories, shell `|`/`>`, and system monitoring.
+
+### Steps
+1. Run `.\scripts\run.ps1` and try:
+   ```text
+   safira> mkdir notes
+   safira> cat version.txt > notes/ver.txt
+   safira> cat notes/ver.txt | wc
+   safira> virtio
+   safira> exec top.elf
+   safira> mouse
+   safira> gui
+   ```
+2. Inside `gui`, drag a window titlebar with the mouse, press `Tab` to switch focus, type into the terminal window, and press `Esc` or `Ctrl+Q` to return to the shell.
+
+---
+
+## Experiment 10: Real Internet (`nslookup` / `httpget`), SMP `stress` & ACPI S5 `shutdown`
+
+**Goal:** query DNS, open a TCP connection, exercise AP #1, and power off cleanly via ACPI S5.
+
+### Steps
+```text
+safira> netinfo
+safira> nslookup example.com
+safira> httpget example.com /
+safira> stress
+safira> cpuinfo
+safira> shutdown
+```

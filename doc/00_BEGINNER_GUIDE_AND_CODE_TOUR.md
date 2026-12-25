@@ -1,30 +1,31 @@
 # Beginner's Guide & Complete Code Tour — Kernel Safira
 
-Never built an operating system before? Don't know what `GDT`, `CR3`, `APIC`, or `ELF64` mean? **You are in the right place.**
+Never built an operating system before? Don't know what `GDT`, `CR3`, `APIC`, `VirtIO`, or `ELF64` mean? **You are in the right place.**
 
-This guide explains **Kernel Safira v1.5** in plain English, from the moment QEMU powers on the virtual PC to the moment you type commands at the `safira>` prompt — and gives you a complete **file-by-file map** of every source file, assembly helper, user program, asset, and script in the repository.
+This guide explains **Kernel Safira v3.0** in plain English, from the moment QEMU powers on the virtual PC to the moment you edit/compile code inside the **DelSafe Graphical IDE**, manage files with `/trash`, customize themes and `800x600x32` resolution in the **Control Panel**, or run commands in the **GUI Terminal** — and gives you a complete **file-by-file map** of every source file, assembly helper, user program, asset, and script in the repository.
 
 ---
 
 ## 1. Welcome — What Happens When You Run `.\scripts\run.ps1`?
 
-Think of **Kernel Safira** as a tiny, self-contained brain that runs directly on an imaginary x86_64 PC inside **QEMU** (no Windows, no Linux, no standard library underneath). Here is the story of the first ~200 milliseconds after you hit Enter on `.\scripts\run.ps1`:
+Think of **Kernel Safira** as a tiny, self-contained brain that runs directly on an imaginary x86_64 PC inside **QEMU** (no Windows, no Linux, no standard library underneath). Here is the story of the first ~300 milliseconds after you hit Enter on `.\scripts\run.ps1`:
 
-1. **QEMU pretends to be a PC with 2 CPU cores (`-smp 2`), a 1 MB hard drive (`build/disk.img`), a virtual network card (`e1000e`), a graphics card (`640x480x32`), and a tiny in-memory bundle of files (`build/initrd.tar`).**
+1. **QEMU pretends to be a PC with 2 CPU cores (`-smp 2`), a 1 MB IDE hard drive (`build/disk.img`), a 64 KB VirtIO DMA disk (`build/virtio.img`), a virtual network card (`e1000e`), a graphics card (`640x480x32`), a PS/2 mouse, and an in-memory bundle of files (`build/initrd.tar`).**
 2. **QEMU loads [`build/kernel.elf`](../src/boot/linker.ld) at physical address 1 MB (`0x100000`)** and jumps to `_start` in [`src/boot/boot.s`](../src/boot/boot.s).
 3. **`boot.s` wakes up the CPU into 64-bit mode.** The CPU starts in 32-bit mode, so `boot.s` turns on basic memory mapping (first 128 MB), flips the 64-bit switches (`PAE`, `EFER.LME`, `CR0.PG`), and calls **`kmain`** in [`src/kernel.dels`](../src/kernel.dels).
 4. **`kmain` wakes up every part of the OS one by one** (and immediately self-tests each one so bugs crash loudly instead of hiding):
    - Opens the **serial log (`COM1`)** and **text console (`VGA`)** so the kernel can talk to you.
-   - Installs the **security & permission tables (`GDT`, `TSS`)** defining "kernel power" (Ring 0) vs "app sandbox" (Ring 3).
+   - Installs the **security & permission tables (`GDT`, 4 per-CPU `TSS` descriptors)** defining "kernel power" (Ring 0) vs "app sandbox" (Ring 3).
    - Counts free RAM (**`PMM`**), creates a general-purpose allocator (**`Heap`**), and upgrades memory translation to 4 KB pages (**`VMM`**) while leaving address `0x0` unmapped to catch NULL bugs.
    - Mounts the read-only startup files (**`VFS` + `TarFS`** from `initrd.tar`).
-   - Scans the **PCI bus**, talks to the **ATA hard drive**, and mounts the writable persistent filesystem (**`SafiraFS`**).
-   - Sets up **interrupts (`IDT`, `PIC`)**, the **100 Hz clock (`PIT`)**, the **PS/2 keyboard**, the **task scheduler**, **IPC pipes**, and **syscalls (`int 0x80`)**.
+   - Scans the **PCI bus**, initializes the **VirtIO-Blk DMA disk** (and probes **VirtIO-Net** / **AHCI**), talks to the **ATA hard drive**, and mounts the hierarchical writable filesystem (**`SafiraFS v2`** with subdirectories, files up to `32 KB`, and an 8-slot sector cache).
+   - Sets up **interrupts (`IDT`, `PIC`)**, the **100 Hz clock (`PIT`)**, the **PS/2 keyboard**, the **task scheduler with `FXSAVE`/`FXRSTOR` FPU/SSE saving**, **per-process POSIX FDs**, **IPC pipes**, and **syscalls (`int 0x80`, `1..23`)**.
    - Runs **real sandboxed apps (Ring 3)**: an assembly demo, `hello.elf`, two isolated apps sharing virtual address `0x40000000` with separate `CR3` page tables, DelSafe programs (`fib.elf`, `shell_user.elf`), and a producer/consumer pair talking over a pipe (`pipe_prod.elf`, `pipe_cons.elf`).
    - Starts the **Intel E1000e network card**, resolves the virtual router's MAC via **ARP**, and actually **pings `10.0.2.2`** using ICMP Echo.
-   - Reads the PC's hardware blueprint (**`ACPI`**), turns on the **Local APIC**, wakes up **CPU core #2** (`INIT-SIPI-SIPI`), and verifies both cores can safely share a lock (**`SpinLock`**).
-   - Switches the display from plain text to a **`640x480x32` graphical framebuffer** with a custom `8x16` bitmap font and deep-sapphire theme.
-5. **Finally, `kmain` spawns the interactive shell (`ShellTaskMain`)** and prints the `safira>` prompt on screen and in your terminal. From that point on, the kernel runs forever until you type `reboot` or close QEMU.
+   - Reads the PC's hardware blueprint (**`ACPI`** `RSDP`/`RSDT`/`MADT`/`ISO`/`FADT`), turns on the **Local APIC**, wakes up **CPU core #2** (`INIT-SIPI-SIPI`), and verifies both cores can safely share a lock (**`SpinLock`**).
+   - Switches the display to a **`640x480x32` graphical framebuffer** with a custom `8x16` bitmap font and initializes the **PS/2 mouse (`IRQ 12`)** and RAM back buffer for double buffering.
+   - Self-tests **all v2.0 subsystems**: `edit.elf` visual editor, `delscc.elf` native Mini-DelSafe → x86_64 compiler (`jit.dels` → `504 B` `jit.elf` → `sum=55`), gateway routing/UDP/DNS/TCP, **IOAPIC routing + per-CPU `IA32_GS_BASE` + LAPIC timers + TLB shootdown IPIs + true SMP scheduling on AP #1**, **window compositor (`wm.dels`) + `gfx_demo.elf`**, **`SafiraFS v2` 6 KB multi-block R/W + shell `|`/`>` + `posix_demo.elf` (`sbrk`, `open`/`stat`, `spawn`/`waitpid`)**, and **`VirtIO-Blk` DMA + concurrent `fpu_demo.elf` (`FXSAVE`/`FXRSTOR`) + `top.elf`**.
+5. **Finally, `kmain` spawns the interactive shell (`ShellTaskMain`)** and prints the `safira>` prompt on screen and in your terminal. From that point on, the kernel runs forever until you type `reboot`, `shutdown`/`poweroff`, or close QEMU.
 
 ---
 
@@ -64,6 +65,16 @@ Whenever you see an acronym in the code, look it up here:
 | **SMP (`INIT-SIPI-SIPI`)** | *Symmetric Multi-Processing* — waking secondary CPU cores ("APs") from the main core ("BSP") via a reset + startup sequence. | Waking up the rest of the kitchen staff at opening time. |
 | **SpinLock** | Atomic lock where a waiting CPU loops briefly (`pause`) until another CPU or core finishes touching shared data. | Holding the key to a single-person restroom. |
 | **BGA Framebuffer** | Simple QEMU/Bochs graphics card mode exposing a flat array of `640×480` 32-bit RGB pixels in memory so the kernel can draw anything directly. | A giant pixel grid you paint one dot at a time. |
+| **IOAPIC & ISO** | The modern switchboard routing external device IRQs (`IRQ 0`, `1`, `12`) to CPU cores. **MADT Type 2 ISO** entries tell us when an ISA IRQ maps to a different GSI number (e.g., IRQ 0 → GSI 2). | A smart receptionist forwarding extensions. |
+| **`IA32_GS_BASE`** | A CPU register (`MSR 0xC0000101`) pointing each core's `gs:` segment to its own private `PerCpuBlock` struct (`cpuIdx`, `apicId`, ticks, IPIs). | Each worker's personal clipboard. |
+| **IPI / TLB Shootdown** | An *Inter-Processor Interrupt* sent from one CPU core to another (vector `65`) to wake it up or tell it to flush a stale page-table cache entry (`invlpg`). | Tapping a coworker's desk to say "refresh your map!" |
+| **ACPI S5** | Firmware-defined "soft power-off" state invoked by writing to `PM1a_CNT_BLK` (or emulator ports like `0x0604`) for the `shutdown` command. | Pressing the computer's real power button in software. |
+| **UDP / DNS / TCP** | **UDP** sends lightweight datagrams; **DNS** (`10.0.2.3:53`) turns names like `example.com` into IPs; **TCP** adds handshakes and reliable byte streams for `httpget`. | Postcard (UDP), phonebook lookup (DNS), registered parcel (TCP). |
+| **Double Buffering & Compositor** | Drawing an entire frame into a hidden RAM back buffer first, then copying it to VRAM in one fast burst (`fb_memcpy64`) so windows never flicker when dragged. | Painting a backdrop backstage before raising the curtain. |
+| **POSIX FDs & `sbrk`** | Per-process integer handles (`0=stdin`, `1=stdout`, `2=stderr`, `3+=files/pipes`) plus `sbrk` to grow an app's private heap page-by-page. | Numbered file tabs and expanding shelf space. |
+| **VirtIO-Blk DMA** | A paravirtualized disk driver where the guest drops descriptors into shared RAM rings (`desc`/`avail`/`used`) and kicks the device to transfer sectors via DMA. | Leaving a shipping order on the loading dock. |
+| **FPU/SSE (`FXSAVE`/`FXRSTOR`)** | Saving and restoring each task's 512-byte floating-point and `XMM` vector registers on every context switch so two apps doing math never overwrite each other. | Bookmarking each chef's kitchen scale setting. |
+| **`delscc.elf`** | Kernel Safira's own tiny single-pass native compiler that reads Mini-DelSafe source and writes runnable x86_64 ELF64 machine code directly to disk. | A workshop inside the workshop that builds new tools. |
 
 ---
 
@@ -77,7 +88,7 @@ Don't try to read all 40+ files alphabetically! Follow this path from easiest to
 | **2. Safety & Interrupts** | See how errors, keys, and timer ticks reach code | `src/arch/gdt.dels` → `src/arch/pic.dels` → `src/drivers/pit.dels` → `src/drivers/keyboard.dels` → `src/arch/isr.s` → `src/arch/idt.dels` |
 | **3. Memory & Tasks** | Learn how RAM is tracked and apps share the CPU | `src/mm/multiboot.dels` → `src/mm/pmm.dels` → `src/mm/heap.dels` → `src/mm/vmm.dels` → `src/sched/spinlock.dels` → `src/sched/sched.dels` |
 | **4. Apps, Files & Shell** | See how user programs, pipes, and commands work | `src/fs/vfs.dels` → `src/fs/tarfs.dels` → `src/fs/elf64.dels` → `src/ipc/pipe.dels` → `src/sched/syscall.dels` → `src/shell/shell.dels` → `user/*` |
-| **5. Real Hardware** | Explore disk, networking, multi-core, and graphics | `src/drivers/pci.dels` → `src/drivers/ata.dels` → `src/fs/diskfs.dels` → `src/drivers/e1000.dels` → `src/net/net.dels` → `src/arch/acpi.dels` → `src/arch/ap_trampoline.s` → `src/arch/apic.dels` → `src/drivers/font8x16.s` → `src/drivers/fb.dels` → `src/drivers/console.dels` |
+| **5. Real Hardware & GUI** | Explore disk, VirtIO, networking, multi-core, and graphics | `src/drivers/pci.dels` → `src/drivers/ata.dels` → `src/drivers/virtio.dels` → `src/fs/diskfs.dels` → `src/drivers/e1000.dels` → `src/net/net.dels` → `src/net/dns.dels` → `src/net/tcp.dels` → `src/arch/acpi.dels` → `src/arch/ap_trampoline.s` → `src/arch/apic.dels` → `src/drivers/font8x16.s` → `src/drivers/fb.dels` → `src/drivers/mouse.dels` → `src/gui/wm.dels` → `src/drivers/console.dels` |
 
 ---
 
@@ -127,20 +138,27 @@ Every single file in the repository is listed below with its plain-English role,
   - Key functions: `ConsoleInit`, `ConsoleClear`, `ConsoleEnableCursor`/`DisableCursor`/`SetCursor`, `ConsoleSetColor` (with `require` contracts), `ConsoleWriteChar`/`Str`/`Ln`/`Hex`/`Dec`.
 - **[`src/drivers/font8x16.s`](../src/drivers/font8x16.s)** — *Bitmap font data.*
   - Embeds 95 printable ASCII characters (`0x20..0x7E`), 16 bytes per character (`1520 bytes` total, 1 bit per pixel). Exports `font8x16_addr` and `font8x16_size`.
-- **[`src/drivers/fb.dels`](../src/drivers/fb.dels)** — *Bochs VBE (`0x1234:0x1111`) linear graphical framebuffer.*
-  - Maps 300 4 KB pages (`640×480×32` = `1,228,800 B`), draws a deep-sapphire theme with a 24 px header bar and cyan accent line, renders `8x16` text with an underline cursor, and scrolls via fast 64-bit transfers.
-  - Key functions: `FbInit`, `FbIsActive`, `FbGetBaseAddr`/`Width`/`Height`/`Bpp`/`Pitch`/`FontSize`, `FbPutPixel`/`GetPixel`, `FbFillRect`, `FbDrawChar`, `FbConsoleClear`, `FbConsoleWriteChar`.
+- **[`src/drivers/fb.dels`](../src/drivers/fb.dels)** — *Bochs VBE (`0x1234:0x1111`) linear framebuffer & double buffering.*
+  - Maps 300 4 KB pages (`640×480×32` = `1,228,800 B`), allocates a contiguous RAM back buffer for tear-free `FbPresent()` (`fb_memcpy64`), draws a deep-sapphire theme with header bar, renders `8x16` text, draws the `10x14` mouse cursor sprite, and blits validated Ring 3 rectangles (`FbBlitRect`).
+  - Key functions: `FbInit`, `FbIsActive`, `FbGetBaseAddr`/`BackAddr`/`Width`/`Height`/`Bpp`/`Pitch`/`FontSize`, `FbSetDoubleBuffer`, `FbPresent`, `FbReadFrontPixel`, `FbPutPixel`/`GetPixel`, `FbFillRect`, `FbDrawRectBorder`, `FbDrawChar`, `FbDrawText`, `FbDrawCursorSprite`, `FbBlitRect`, `FbConsoleClear`, `FbConsoleSetCursor`, `FbConsoleWriteChar`.
 - **[`src/drivers/pit.dels`](../src/drivers/pit.dels)** — *PIT 8254 timer (100 Hz).*
   - Key functions: `PitInit(freqHz)` (programs divisor for 100 ticks/sec), `PitOnTick` (increments tick counter on IRQ 0), `PitGetTicks`.
 - **[`src/drivers/keyboard.dels`](../src/drivers/keyboard.dels)** — *PS/2 keyboard driver (IRQ 1).*
-  - Converts Set 1 scancodes (including Shift) into ASCII and stores them in a 128-byte circular ring buffer protected by an IRQ-safe `SpinLock` so keypresses are never lost or corrupted.
+  - Converts Set 1 scancodes (including Shift, `Ctrl+A..Z`, `Esc`, `Del`, `Home`, `End`, and `0xE0` arrows) into bytes in a 128-byte circular ring buffer protected by an IRQ-safe `SpinLock`. Includes an `0x20` AUX status guard so it never steals mouse bytes.
   - Key functions: `KeyboardInit`, `KeyboardOnIrq`, `KeyboardPushChar`, `KeyboardHasChar`, `KeyboardTryReadChar`, `KeyboardGetCount`.
+- **[`src/drivers/mouse.dels`](../src/drivers/mouse.dels)** — *PS/2 mouse driver (IRQ 12 / IOAPIC GSI 12 → vector 44).*
+  - Enables the 8042 AUX port, decodes 3-byte PS/2 packets with overflow rejection and sign extension, clamps cursor coordinates to `640×480`, and protects state with a `SpinLock`.
+  - Key functions: `MouseInit`, `MouseOnIrq`, `MouseFeedByte`, `MouseIsPresent`, `MouseGetX`/`GetY`/`GetButtons`/`GetPacketCount`, `MouseConsumeDirty`, `MouseSetPos`.
 - **[`src/drivers/pci.dels`](../src/drivers/pci.dels)** — *PCI Bus 0 hardware scanner (`0xCF8`/`0xCFC`).*
-  - Discovers plugged-in devices (including multi-function chips like QEMU's PIIX3 IDE), reads their Vendor/Device ID, class/subclass, and `BAR0`/`BAR1` addresses, and enables DMA Bus Mastering (required by E1000e).
+  - Discovers plugged-in devices (including multi-function chips like QEMU's PIIX3 IDE), reads their Vendor/Device ID, class/subclass, and `BAR0`/`BAR1` addresses, and enables I/O + Memory + DMA Bus Mastering (`$07`).
   - Key types: `PciDeviceInfo` (20 B).
   - Key functions: `PciVerifyLayout`, `PciConfigRead32`/`16`/`8`, `PciConfigWrite32`, `PciInit`, `PciGetDeviceCount`/`Device`, `PciFindByClass`/`ByVendorDevice`, `PciEnableBusMaster`, `PciHasIdeController`.
 - **[`src/drivers/ata.dels`](../src/drivers/ata.dels)** — *ATA PIO Primary Master hard disk driver (`0x1F0..0x1F7`).*
   - Key functions: `AtaInit` (runs `IDENTIFY` command to get sector count), `AtaIsPresent`, `AtaGetTotalSectors`, `AtaReadSector(lba, dstAddr)`, `AtaWriteSector(lba, srcAddr)` (28-bit LBA + `CACHE FLUSH`).
+- **[`src/drivers/virtio.dels`](../src/drivers/virtio.dels)** — *Legacy VirtIO-Blk DMA driver + VirtIO-Net & AHCI/SATA probe.*
+  - Sets up a split virtqueue (`desc`/`avail`/`used`) and DMA request page in PMM memory, performs polled sector R/W on `virtio-blk-pci`, and probes for `VirtIO-Net` and `AHCI` HBA (`VS`/`PI` via BAR5).
+  - Key types: `VirtqDesc` (16 B), `VirtioBlkReqHdr` (16 B).
+  - Key functions: `VirtioVerifyLayout`, `VirtioInit`, `VirtioBlkIsPresent`/`GetSectors`/`GetIoBase`/`GetQueueSize`/`GetIoCount`, `VirtioBlkReadSector`/`WriteSector`, `VirtioNetIsPresent`, `AhciIsPresent`/`GetVersion`/`GetPortsImpl`.
 - **[`src/drivers/e1000.dels`](../src/drivers/e1000.dels)** — *Intel E1000e / E1000 network card driver.*
   - Prefers `0x8086:0x10D3` (`e1000e`), falls back to `0x8086:0x100E` (`e1000`). Enables PCI Bus Mastering, maps 128 KB of `BAR0` MMIO, resets the NIC, reads the MAC address, and sets up 32 RX / 8 TX descriptor rings (polled mode).
   - Key types: `E1000RxDesc`, `E1000TxDesc`.
@@ -165,72 +183,88 @@ Every single file in the repository is listed below with its plain-English role,
 
 ### E. Filesystems & ELF64 Loader (`src/fs/`)
 
-- **[`src/fs/vfs.dels`](../src/fs/vfs.dels)** — *Unified file layer (`VfsOps` table).*
-  - Holds up to 32 file nodes (both read-only InitRD files and writable DiskFS files). Refuses to overwrite or delete read-only TarFS entries.
+- **[`src/fs/vfs.dels`](../src/fs/vfs.dels)** — *Hierarchical virtual file layer (`VfsOps` table).*
+  - Holds up to 64 file and directory nodes (`VFS_TYPE_FILE = 1`, `VFS_TYPE_DIR = 2`). Refuses to overwrite or delete read-only TarFS entries or non-empty directories.
   - Key types: `VfsOps` (contains C-ABI `readFn`/`writeFn` function pointers), `VfsNode`.
-  - Key functions: `VfsInit`, `VfsRegisterFile`/`RegisterWritableFile`/`SetWritableBackend`, `VfsGetNodeCount`/`NodeSize`/`NodeName`, `VfsIsWritable`, `VfsFindBySpan`, `VfsRead`, `VfsWrite`, `VfsCreateAndWrite`, `VfsRemoveBySpan`.
+  - Key functions: `VfsInit`, `VfsRegisterFile`/`RegisterWritableFile`/`RegisterDir`/`SetWritableBackend`/`SetHierarchyBackend`, `VfsGetNodeCount`/`NodeType`/`IsDir`/`NodeSize`/`NodeName`, `VfsIsWritable`, `VfsFindBySpan`, `VfsRead`, `VfsWrite`, `VfsCreateAndWrite`, `VfsCreateDir`, `VfsRename`, `VfsRemoveBySpan`.
 - **[`src/fs/tarfs.dels`](../src/fs/tarfs.dels)** — *POSIX USTAR archive reader (InitRD).*
-  - Parses 512-byte tar headers directly from RAM passed via `-initrd` and registers every bundled file (`motd.txt`, `readme.txt`, `version.txt`, and all compiled `.elf` apps) into VFS as read-only.
+  - Parses 512-byte tar headers directly from RAM passed via `-initrd` and registers every bundled file (`demo.dels`, `motd.txt`, `readme.txt`, `version.txt`, and all 11 compiled `.elf` apps) into VFS as read-only.
   - Key types: `TarHeader` (512 B), `TarEntry`.
   - Key functions: `TarFsVerifyLayout`, `TarFsMountFromMultiboot`.
-- **[`src/fs/diskfs.dels`](../src/fs/diskfs.dels)** — *Persistent writable filesystem (`SafiraFS`).*
-  - Formats or mounts `build/disk.img` via `ata.dels`: `SAFF` magic superblock (`0x53414646`) at `LBA 0`, 16 × 64 B directory entries at `LBA 1..2`, and 4 KB data slots (8 sectors each) starting at `LBA 16`.
+- **[`src/fs/diskfs.dels`](../src/fs/diskfs.dels)** — *Persistent hierarchical filesystem (`SafiraFS v2`).*
+  - Formats or mounts `build/disk.img` via `ata.dels`: `SAFF` magic superblock (`0x53414646`, version `2`) at `LBA 0`, 32 × 64 B directory/file entries across `LBA 1..4`, 248 × 4 KB block allocator (files up to **32 KB**, offset-aware multi-block writes) starting at `LBA 16`, and an 8-slot `512 B` sector block cache.
   - Key types: `DiskFsSuperblock`, `DiskFsEntry`.
-  - Key functions: `DiskFsVerifyLayout`, `DiskFsMount`, `DiskFsIsMounted`, `DiskFsWasFormatted`.
+  - Key functions: `DiskFsVerifyLayout`, `DiskFsMount`, `DiskFsIsMounted`, `DiskFsWasFormatted`, `DiskFsGetVersion`/`MaxFileBytes`/`CacheHits`/`CacheMisses`.
 - **[`src/fs/elf64.dels`](../src/fs/elf64.dels)** — *Loads and starts Ring 3 executables from VFS.*
-  - Validates the ELF64 header, creates a fresh per-process `CR3`, allocates physical frames, copies `PT_LOAD` segments directly into those frames, zeroes `.bss`, maps the user stack at `0x40040000`, rolls back cleanly on any error, and spawns the Ring 3 task.
+  - Validates the ELF64 header (up to `96 KB`), creates a fresh per-process `CR3`, allocates physical frames, copies `PT_LOAD` segments directly into those frames, zeroes `.bss`, maps the user stack at `0x40040000`, copies CLI arguments (`TASK_ARGS_MAX = 128`), rolls back cleanly on any error, and spawns the Ring 3 task.
   - Key types: `Elf64Ehdr`, `Elf64Phdr`.
-  - Key functions: `Elf64VerifyLayout`, `Elf64SpawnFromVfs`.
+  - Key functions: `Elf64VerifyLayout`, `Elf64SpawnFromVfs`, `Elf64SpawnFromVfsWithArgs`.
 
-### F. IPC & Networking (`src/ipc/`, `src/net/`)
+### F. IPC, GUI & Networking (`src/ipc/`, `src/gui/`, `src/net/`)
 
 - **[`src/ipc/pipe.dels`](../src/ipc/pipe.dels)** — *Inter-process communication pipes.*
   - Manages 8 shared pipes (`fd 3..10`), each with a 256-byte circular buffer protected by a `SpinLock`. Returns `PIPE_STATUS_BLOCK` when a reader hits an empty open pipe or a writer hits a full pipe so `syscall.dels` can sleep and retry transparently.
   - Key functions: `PipeInit`, `PipeOpen`, `PipeTryRead`, `PipeTryWrite`, `PipeClose`.
-- **[`src/net/net.dels`](../src/net/net.dels)** — *Minimal TCP/IP-family network stack.*
-  - Implements big-endian packed headers for **Ethernet II** (14 B), **ARP** (28 B), **IPv4** (20 B), and **ICMP** (8 B), RFC 1071 Internet checksum, a 4-entry ARP cache, IPv4 text parsing, and live ping with RTT measurement (defaults: guest `10.0.2.15`, gateway `10.0.2.2`).
-  - Key types: `EthHeader`, `ArpPacket`, `Ipv4Header`, `IcmpHeader`.
-  - Key functions: `NetVerifyLayouts`, `NetInit`, `NetIsReady`, `NetGetIp`/`Gateway`, `NetParseIpv4`, `NetResolveArp`, `NetPing`.
+- **[`src/gui/wm.dels`](../src/gui/wm.dels)** — *Double-buffered Safira Window Compositor (`gui`).*
+  - Manages up to `4` draggable windows with Z-order focus (`Tab` or mouse click), flat 1D text buffers, a bottom taskbar with window tabs and live `UP`/`CPU`/`RAM` telemetry, and mouse cursor rendering via `FbPresent()`.
+  - Key types: `WmWindow`.
+  - Key functions: `WmInit`, `WmCreateWindow`, `WmSetWindowLine`, `WmFocusWindow`, `WmHandleMouseEvent`, `WmHandleKey`, `WmRenderFrame`, `WmRunInteractive`.
+- **[`src/net/net.dels`](../src/net/net.dels)** — *Core network stack (Ethernet II / ARP / IPv4 / ICMP / UDP).*
+  - Implements big-endian packed headers, RFC 1071/768/793 checksums, subnet routing (`10.0.2.0/24` with gateway `10.0.2.2`), 4-entry ARP cache, IPv4 parser, UDP TX/RX, and live ICMP ping (defaults: guest `10.0.2.15`, gateway `10.0.2.2`, DNS `10.0.2.3`).
+  - Key types: `EthHeader`, `ArpPacket`, `Ipv4Header`, `IcmpHeader`, `UdpHeader`.
+  - Key functions: `NetVerifyLayouts`, `NetInit`, `NetIsReady`, `NetIsSameSubnet`, `NetResolveNextHopMac`, `NetSendIpv4`/`PollIpv4`, `NetSendUdp`/`PollUdp`, `NetParseIpv4`, `NetResolveArp`, `NetPing`.
+- **[`src/net/dns.dels`](../src/net/dns.dels)** — *UDP DNS resolver (`10.0.2.3:53`).*
+  - Encodes domain labels, handles `CNAME` records and `0xC0` pointer compression, and resolves `A` records for `nslookup` and `httpget`.
+  - Key functions: `DnsVerifyLayout`, `DnsEncodeName`, `DnsParseResponse`, `DnsResolve`.
+- **[`src/net/tcp.dels`](../src/net/tcp.dels)** — *Minimal TCP state machine & HTTP/1.0 client.*
+  - Performs the 3-way handshake (`SYN`/`SYN-ACK`/`ACK`), sends HTTP/1.0 `GET`, acknowledges in-order payload data, and closes cleanly with `FIN|ACK`.
+  - Key functions: `TcpVerifyLayout`, `TcpSendSegment`, `TcpHttpGet`.
 
 ### G. Concurrency, Scheduling & Syscalls (`src/sched/`)
 
 - **[`src/sched/spinlock.dels`](../src/sched/spinlock.dels)** — *Mutual exclusion lock for IRQs and multi-core SMP.*
   - Uses `AtomicCompareExchange<UInt32>`, `AtomicStore`, `AtomicLoad`, `MemoryFence`, `CompilerFence`, `CpuRelax` (`pause`), and `irq_save_disable`/`irq_restore`.
   - Key functions: `SpinLockInit`, `SpinLockTryAcquire`, `SpinLockAcquire`, `SpinLockRelease`, `SpinLockAcquireIrqSave`, `SpinLockReleaseIrqRestore`, `SpinLockIsLocked`.
-- **[`src/sched/sched.dels`](../src/sched/sched.dels)** — *Task scheduler & context switcher.*
-  - Manages up to `16` TCBs (each with a 16 KB kernel stack, optional per-process `CR3`, and up to 16 tracked user pages). Supports states `UNUSED`, `READY`, `RUNNING`, `FINISHED`, `SLEEPING` (wakes on PIT tick), and `BLOCKED` (wakes on pipe channel), plus `TSS.rsp0` updates and full memory reclamation in `SchedReapFinished`.
+- **[`src/sched/sched.dels`](../src/sched/sched.dels)** — *Multi-core SMP scheduler, FPU/SSE context & per-process FDs.*
+  - Manages up to `16` TCBs (16 KB kernel stacks, optional per-process `CR3`, up to `32` tracked user pages, `TASK_ARGS_MAX = 128`, `16` POSIX-style FDs, dynamic heap `0x40020000..0x40038000`, and 512 B dynamically 16-byte aligned `FXSAVE`/`FXRSTOR` state). Supports `UNUSED`, `READY`, `RUNNING`, `FINISHED`, `SLEEPING`, `BLOCKED`, and `TASK_EXITING` (safe cross-core AP exit handshake).
   - Key types: `TaskContextFrame` (176 B), `TaskControlBlock`.
-  - Key functions: `SchedInit`, `SchedSetPreempt`, `TaskSpawn`, `TaskSpawnUser`, `TaskSpawnUserMapped`, `TaskYield`, `TaskExit`, `SchedMarkCurrentFinished`, `SchedSleepCurrent`, `SchedBlockCurrent`, `SchedWakeChannel`, `SchedOnTimerTick`, `SchedOnYield`, `SchedReapFinished`, plus state/counter getters.
+  - Key functions: `SchedInit`, `SchedSetPreempt`, `TaskSpawn`, `TaskSpawnSmp`, `TaskSpawnUser`, `TaskSpawnUserMappedWithArgs`, `SchedSelectForAp`, `SchedOnApicTimerTick`, `SchedOnIpi`, `SchedSbrkCurrent`, `SchedFd*`, `SchedReapFinished`, `SchedReapTask`, `SchedGetFpuSwitches`/`IsFpuReady`.
 - **[`src/sched/syscall.dels`](../src/sched/syscall.dels)** — *Ring 3 -> Ring 0 gateway (`int 0x80`).*
-  - Handles syscalls `1..11` (`SYS_WRITE`, `SYS_YIELD`, `SYS_EXIT`, `SYS_GETPID`, `SYS_UPTIME`, `SYS_READ`, `SYS_SLEEP`, `SYS_PIPE`, `SYS_READ_FD`, `SYS_WRITE_FD`, `SYS_CLOSE_FD`), validates every user buffer via `VmmIsUserRange`, and rewinds `frame^.rip := frame^.rip - 2` on blocking pipe calls so the `int 0x80` automatically retries when woken up.
+  - Handles all **23 syscalls** (`1..23`: console I/O, sleep, pipes, CLI args, VFS R/W, console control, framebuffer info/blit, POSIX `open`/`stat`/`waitpid`/`spawn`/`sbrk`, and `SYS_SYSINFO`), validating every user pointer with `VmmIsUserRange`.
   - Key functions: `SyscallInit`, `SyscallDispatch`, `SyscallSpawnUserDemo`, plus syscall counters.
 
 ### H. Shell & Kernel Entry (`src/shell/`, `src/kernel.dels`)
 
 - **[`src/shell/shell.dels`](../src/shell/shell.dels)** — *Interactive command prompt (`safira>`).*
-  - Runs as a dedicated kernel task reading from both the PS/2 keyboard queue and serial RX, supports Backspace editing, parses commands zero-copy with `Span<UInt8>`/`SubSpan`, and implements all **19 commands** (`help`, `mem`, `tasks`, `uptime`, `ls`, `cat`, `user`, `exec`, `execbg`, `write`, `rm`, `lspci`, `netinfo`, `ping`, `cpuinfo`, `fbinfo`, `clear`, `test`, `reboot`).
-  - Key functions: `ShellTrimSpan`, `ShellSpanEqualsCStr`, `ShellMatchCommandId`, `ShellExecuteLine`, `ShellRunSelfTests`, `ShellTaskMain`.
+  - Runs as a dedicated kernel task reading from PS/2 keyboard and serial RX, supports path normalization (`pwd`/`cd`/`mkdir`/`mv`), **pipelines (`|`)**, **redirection (`>`)**, and all **33 commands**.
+  - Key functions: `ShellTrimSpan`, `ShellSpanEqualsCStr`, `ShellMatchCommandId`, `ShellResolvePath`, `ShellExecuteLine`, `ShellGetLastWcBytes`, `ShellRunSelfTests`, `ShellTaskMain`.
 - **[`src/kernel.dels`](../src/kernel.dels)** — *Orchestrator & self-test suite.*
-  - Contains `DelSafePanic` (called on failed `Assert` or contract: prints red error banner and halts) and `kmain` (initializes every subsystem in order, runs deterministic self-tests for Phases 4–15, draws the v1.5 banner on the graphical framebuffer, and spawns `ShellTaskMain`).
+  - Contains `DelSafePanic` and `kmain` (initializes every subsystem, runs deterministic self-tests for **Phases 4–21**, draws the v2.0 banner on the graphical framebuffer, and spawns `ShellTaskMain`).
 
 ### I. Ring 3 User Programs (`user/`)
 
-All user binaries are linked at virtual base **`0x40000000`** with stack at **`0x40040000`**, packed into `build/initrd.tar`, and run in isolated Ring 3 processes:
+All **11** user binaries are linked at virtual base **`0x40000000`** with stack at **`0x40040000`** and dynamic heap starting at **`0x40020000`**, packed into `build/initrd.tar`, and run in isolated Ring 3 processes:
 
 - **[`user/user.ld`](../user/user.ld)** — Linker script placing user programs at `0x40000000` (4 KB aligned).
 - **[`user/hello.s`](../user/hello.s)** — Pure GAS assembly demo verifying zeroed `.bss`, then calling `SYS_GETPID`, `SYS_WRITE`, `SYS_YIELD`, and `SYS_EXIT(77)`.
-- **[`user/crt0.s`](../user/crt0.s)** — Minimal startup stub for DelSafe user programs: calls `user_main()`, passes its return value in `rdi`, and triggers `SYS_EXIT` (`int 0x80`).
-- **[`user/libuser.dels`](../user/libuser.dels)** — Tiny Ring 3 standard library wrapping `int 0x80` (`SysWrite`, `SysWriteStr`/`Ln`/`Dec`, `SysYield`, `SysExit`, `SysGetPid`, `SysUptime`, `SysRead`, `SysSleep`, `SysPipe`, `SysReadFd`, `SysWriteFd`, `SysCloseFd`, plus user-mode `DelSafePanic`).
+- **[`user/crt0.s`](../user/crt0.s)** — Minimal startup stub for DelSafe user programs: calls `user_main()`, wraps `int 0x80` (`1..23`), provides `memset` (for Clang C99) and SSE/Float64 helpers.
+- **[`user/libuser.dels`](../user/libuser.dels)** — Tiny Ring 3 standard library wrapping all 23 syscalls plus `UserStat`, `FbUserInfo`, `SysInfoRec`, SSE helpers, and user-mode `DelSafePanic`.
 - **[`user/fib.dels`](../user/fib.dels)** — Computes `fib(10) = 55`, checks `SysGetPid()` / `SysUptime()`, yields, prints result, and exits with `55`.
 - **[`user/shell_user.dels`](../user/shell_user.dels)** — Mini interactive shell running entirely in Ring 3 (`help`, `pid`, `uptime`, `fib`, `exit`).
 - **[`user/pipe_prod.dels`](../user/pipe_prod.dels)** & **[`user/pipe_cons.dels`](../user/pipe_cons.dels)** — Concurrent IPC demo: producer sleeps briefly then writes `"HELLO_IPC_PIPE"` to shared pipe `fd 3`; consumer blocks waiting on `fd 3`, prints the message, and exits.
+- **[`user/edit.dels`](../user/edit.dels)** — Full-screen Ring 3 visual text editor (`Ctrl+S` save to `SafiraFS v2`, `Ctrl+Q`/`Esc` quit).
+- **[`user/delscc.dels`](../user/delscc.dels)** — Single-pass native **Mini-DelSafe → x86_64 ELF64** compiler emitting machine code + 120-byte ELF64 header directly to disk (shortcut: `compile <src.dels> [out.elf]`).
+- **[`user/gfx_demo.dels`](../user/gfx_demo.dels)** — Queries `SYS_FB_INFO` and blits a `32×32` sapphire/cyan checkerboard tile via `SYS_FB_BLIT`.
+- **[`user/posix_demo.dels`](../user/posix_demo.dels)** — Exercises `SysSbrk`, `SysOpen`/`WriteFd`/`Stat`/`ReadFd`/`CloseFd`, and `SysSpawn`/`WaitPid` on `fib.elf`.
+- **[`user/fpu_demo.dels`](../user/fpu_demo.dels)** — Verifies IEEE 754 `3.25 + 1.50 = 4.75` and `xmm0` register isolation across concurrent Ring 3 yields (`FXSAVE`/`FXRSTOR`).
+- **[`user/top.dels`](../user/top.dels)** — Live Ring 3 system monitor displaying CPUs, tasks, RAM, uptime, and FPU switch count via `SYS_SYSINFO`.
 
 ### J. Assets, Build Scripts & Tests (`initrd/`, `scripts/`, `tests/`)
 
-- **[`initrd/motd.txt`](../initrd/motd.txt)**, **[`initrd/readme.txt`](../initrd/readme.txt)**, **[`initrd/version.txt`](../initrd/version.txt)** — Plain text files packed into `build/initrd.tar` and readable via `ls`/`cat`. *(Do not alter `initrd/version.txt`; `RunVfsSelfTests` checks its `safira-0.8` prefix.)*
-- **[`scripts/build.ps1`](../scripts/build.ps1)** — Automated build pipeline (`-Backend pascal | c`): assembles `.s` files, transpiles `.dels` via `delsafec`, compiles kernel + userland ELFs, wraps `kernel64.elf` into Multiboot 1 `build/kernel.elf`, packs `build/initrd.tar`, and creates a 1 MB `build/disk.img` if missing.
-- **[`scripts/run.ps1`](../scripts/run.ps1)** — Launches QEMU (`-smp 2`, IDE `disk.img`, `e1000e` user NIC, `initrd.tar`). With `-Test`, runs **Boot #1** on a fresh disk, checks `SAFF` persistence on the host, then runs **Boot #2** and compares COM1 output against `tests/expected_serial.log`.
-- **[`tests/expected_serial.log`](../tests/expected_serial.log)** — Golden serial output baseline proving every phase (1 through 15) booted and passed its self-tests cleanly.
+- **[`initrd/demo.dels`](../initrd/demo.dels)**, **[`initrd/motd.txt`](../initrd/motd.txt)**, **[`initrd/readme.txt`](../initrd/readme.txt)**, **[`initrd/version.txt`](../initrd/version.txt)** — Assets packed into `build/initrd.tar` (`demo.dels` compiles natively via `compile demo.dels demo.elf`). *(Do not alter `initrd/version.txt`; `RunVfsSelfTests` checks its `safira-0.8` prefix.)*
+- **[`scripts/build.ps1`](../scripts/build.ps1)** — Automated build pipeline (`-Backend pascal | c`): assembles `.s` files, transpiles `.dels` via `delsafec`, compiles kernel + 11 userland ELFs, wraps `kernel64.elf` into Multiboot 1 `build/kernel.elf`, packs `build/initrd.tar`, and creates `build/disk.img` (1 MB) and `build/virtio.img` (64 KB) if missing.
+- **[`scripts/run.ps1`](../scripts/run.ps1)** — Launches QEMU (`-smp 2`, IDE `disk.img`, `virtio-blk-pci`, `e1000e` user NIC, `initrd.tar`). With `-Test`, runs **Boot #1** on fresh disks, checks `SAFF` persistence on the host, then runs **Boot #2** and compares COM1 output against `tests/expected_serial.log`.
+- **[`tests/expected_serial.log`](../tests/expected_serial.log)** — Golden serial output baseline proving every phase (1 through 21) booted and passed its self-tests cleanly.
 
 ---
 
@@ -245,7 +279,7 @@ isr.s (isr_stub_33 -> isr_common_stub)
         │  saves all registers onto stack
         ▼
 idt.dels: IsrDispatch(frame)
-        │  calls KeyboardOnIrq() + PicSendEoi(1)
+        │  calls KeyboardOnIrq() + ApicSendEoi() (when IOAPIC is active)
         ▼
 keyboard.dels: KeyboardOnIrq()
         │  InPortB(0x60) -> scancode -> ASCII char
@@ -312,6 +346,22 @@ net.dels: NetPing()
    builds Ethernet II + IPv4 + ICMP Echo Request (RFC 1071 checksum)
    sends via E1000SendPacket -> polls E1000PollRx for Echo Reply
    computes RTT from PitGetTicks() (10 ms/tick) -> prints reply!
+```
+
+### Walkthrough 4: Self-Hosted Compilation (`edit` -> `compile` -> `exec`)
+```text
+safira> edit myprog.dels
+        │  runs edit.elf in Ring 3 (SYS_FILE_READ/WRITE + SYS_CONSOLE_CTRL)
+        ▼  user types Mini-DelSafe code and presses Ctrl+S -> saved to SafiraFS v2
+safira> compile myprog.dels myprog.elf
+        │  runs delscc.elf in Ring 3:
+        │  1. reads myprog.dels via SYS_FILE_READ
+        │  2. parses expressions/loops/if and emits x86_64 opcodes directly
+        │  3. prepends 120-byte ELF64 header (base 0x40000000)
+        │  4. saves myprog.elf to SafiraFS v2 via SYS_FILE_WRITE
+        ▼
+safira> exec myprog.elf
+        │  elf64.dels loads the freshly compiled binary in an isolated CR3 -> runs in Ring 3!
 ```
 
 ---

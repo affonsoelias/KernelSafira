@@ -2,6 +2,39 @@ module libuser;
 
 interface
 
+type
+    FbUserInfo = packed record
+        width: UInt32;
+        height: UInt32;
+        bpp: UInt32;
+        pitch: UInt32;
+        flags: UInt32;
+        reserved: UInt32;
+    end record;
+
+    UserStat = packed record
+        nodeType: UInt32;
+        writable: UInt32;
+        size: UInt64;
+    end record;
+
+    SysInfoRec = packed record
+        uptimeTicks: UInt64;
+        freeFrames: UInt64;
+        totalFrames: UInt64;
+        onlineCpus: UInt64;
+        activeTasks: UInt64;
+        coopSwitches: UInt64;
+        preemptSwitches: UInt64;
+        fpuSwitches: UInt64;
+    end record;
+
+const
+    O_RDONLY = 0;
+    O_WRONLY = 1;
+    O_RDWR   = 2;
+    O_CREAT  = 4;
+
 function SysWrite(bufAddr: USize; len: USize) return UInt64;
 procedure SysWriteStr(s: CStr);
 procedure SysWriteLn(s: CStr);
@@ -17,6 +50,28 @@ function SysPipe(requestedFd: Int32) return Int32;
 function SysReadFd(fd: Int32; bufAddr: USize; maxLen: USize) return UInt64;
 function SysWriteFd(fd: Int32; bufAddr: USize; len: USize) return UInt64;
 function SysCloseFd(fd: Int32) return Int32;
+function SysGetArgs(bufAddr: USize; maxLen: USize) return UInt64;
+function SysFileRead(nameAddr: USize; nameLen: USize; dstAddr: USize; maxLen: USize) return UInt64;
+function SysFileWrite(nameAddr: USize; nameLen: USize; srcAddr: USize; len: USize) return UInt64;
+procedure SysConsoleClear;
+procedure SysConsoleMove(col: Int32; row: Int32);
+procedure SysConsoleColor(fg: UInt8; bg: UInt8);
+function SysConsoleSize return UInt64;
+procedure SysConsoleWriteChar(c: Char);
+function SysConsoleWriteScreen(bufAddr: USize; len: USize) return UInt64;
+procedure SysConsoleWriteScreenStr(s: CStr);
+function SysFbInfo(infoAddr: USize) return UInt64;
+function SysFbBlit(x: Int32; y: Int32; w: Int32; h: Int32; pixelsAddr: USize; flags: UInt64) return UInt64;
+function SysOpen(pathAddr: USize; pathLen: USize; flags: UInt64) return Int32;
+function SysStat(pathAddr: USize; pathLen: USize; statAddr: USize) return UInt64;
+function SysWaitPid(childTid: Int32; exitOutAddr: USize) return Int32;
+function SysSpawn(elfAddr: USize; elfLen: USize; argsAddr: USize; argsLen: USize) return Int32;
+function SysSbrk(inc: USize) return USize;
+function SysGetInfo(bufAddr: USize) return UInt64;
+procedure SseAddF64(aAddr: USize; bAddr: USize; outAddr: USize);
+procedure SseStoreXmm0(lo: UInt64; hi: UInt64);
+function SseReadXmm0Lo return UInt64;
+function SseReadXmm0Hi return UInt64;
 
 @noreturn
 export extern c procedure DelSafePanic(msg: CStr; fileName: CStr; line: Int32);
@@ -34,6 +89,22 @@ extern asm "user_sys_pipe" function UserSysPipe(requestedFd: Int32) return Int32
 extern asm "user_sys_read_fd" function UserSysReadFd(fd: Int32; bufAddr: USize; maxLen: USize) return UInt64;
 extern asm "user_sys_write_fd" function UserSysWriteFd(fd: Int32; bufAddr: USize; len: USize) return UInt64;
 extern asm "user_sys_close_fd" function UserSysCloseFd(fd: Int32) return Int32;
+extern asm "user_sys_get_args" function UserSysGetArgs(bufAddr: USize; maxLen: USize) return UInt64;
+extern asm "user_sys_file_read" function UserSysFileRead(nameAddr: USize; nameLen: USize; dstAddr: USize; maxLen: USize) return UInt64;
+extern asm "user_sys_file_write" function UserSysFileWrite(nameAddr: USize; nameLen: USize; srcAddr: USize; len: USize) return UInt64;
+extern asm "user_sys_console_ctrl" function UserSysConsoleCtrl(op: UInt64; a1: UInt64; a2: UInt64) return UInt64;
+extern asm "user_sys_fb_info" function UserSysFbInfo(infoAddr: USize) return UInt64;
+extern asm "user_sys_fb_blit" function UserSysFbBlit(xyPacked: UInt64; whPacked: UInt64; pixelsAddr: USize; flags: UInt64) return UInt64;
+extern asm "user_sys_open" function UserSysOpen(pathAddr: USize; pathLen: USize; flags: UInt64) return UInt64;
+extern asm "user_sys_stat" function UserSysStat(pathAddr: USize; pathLen: USize; statAddr: USize) return UInt64;
+extern asm "user_sys_waitpid" function UserSysWaitPid(childTid: Int32; exitOutAddr: USize) return UInt64;
+extern asm "user_sys_spawn" function UserSysSpawn(elfAddr: USize; elfLen: USize; argsAddr: USize; argsLen: USize) return UInt64;
+extern asm "user_sys_sbrk" function UserSysSbrk(inc: USize) return UInt64;
+extern asm "user_sys_sysinfo" function UserSysSysInfo(bufAddr: USize) return UInt64;
+extern asm "user_sse_add_f64" procedure UserSseAddF64(aAddr: USize; bAddr: USize; outAddr: USize);
+extern asm "user_sse_store_xmm0" procedure UserSseStoreXmm0(lo: UInt64; hi: UInt64);
+extern asm "user_sse_read_xmm0_lo" function UserSseReadXmm0Lo return UInt64;
+extern asm "user_sse_read_xmm0_hi" function UserSseReadXmm0Hi return UInt64;
 
 const
     DEC_CHARS: CStr = "0123456789";
@@ -173,6 +244,171 @@ function SysCloseFd(fd: Int32) return Int32 is
 begin
     return UserSysCloseFd(fd);
 end SysCloseFd;
+
+function SysGetArgs(bufAddr: USize; maxLen: USize) return UInt64 is
+begin
+    return UserSysGetArgs(bufAddr, maxLen);
+end SysGetArgs;
+
+function SysFileRead(nameAddr: USize; nameLen: USize; dstAddr: USize; maxLen: USize) return UInt64 is
+begin
+    return UserSysFileRead(nameAddr, nameLen, dstAddr, maxLen);
+end SysFileRead;
+
+function SysFileWrite(nameAddr: USize; nameLen: USize; srcAddr: USize; len: USize) return UInt64 is
+begin
+    return UserSysFileWrite(nameAddr, nameLen, srcAddr, len);
+end SysFileWrite;
+
+procedure SysConsoleClear is
+begin
+    UserSysConsoleCtrl(0, 0, 0);
+end SysConsoleClear;
+
+procedure SysConsoleMove(col: Int32; row: Int32) is
+begin
+    UserSysConsoleCtrl(1, col as UInt64, row as UInt64);
+end SysConsoleMove;
+
+procedure SysConsoleColor(fg: UInt8; bg: UInt8) is
+begin
+    UserSysConsoleCtrl(2, fg as UInt64, bg as UInt64);
+end SysConsoleColor;
+
+function SysConsoleSize return UInt64 is
+begin
+    return UserSysConsoleCtrl(3, 0, 0);
+end SysConsoleSize;
+
+procedure SysConsoleWriteChar(c: Char) is
+begin
+    UserSysConsoleCtrl(4, (c as UInt8) as UInt64, 0);
+end SysConsoleWriteChar;
+
+function SysConsoleWriteScreen(bufAddr: USize; len: USize) return UInt64 is
+begin
+    return UserSysConsoleCtrl(5, bufAddr, len);
+end SysConsoleWriteScreen;
+
+procedure SysConsoleWriteScreenStr(s: CStr) is
+var
+    len: USize;
+    off: USize;
+    chunk: USize;
+    baseAddr: USize;
+begin
+    if s = nil then
+        return;
+    end if;
+    len := 0;
+    while s[len] <> '\0' do
+        len := len + 1;
+    end while;
+    if len = 0 then
+        return;
+    end if;
+    unsafe
+        baseAddr := s as USize;
+    end unsafe;
+    off := 0;
+    while off < len do
+        chunk := len - off;
+        if chunk > 200 then
+            chunk := 200;
+        end if;
+        UserSysConsoleCtrl(5, baseAddr + off, chunk);
+        off := off + chunk;
+    end while;
+end SysConsoleWriteScreenStr;
+
+function SysFbInfo(infoAddr: USize) return UInt64 is
+begin
+    return UserSysFbInfo(infoAddr);
+end SysFbInfo;
+
+function SysFbBlit(x: Int32; y: Int32; w: Int32; h: Int32; pixelsAddr: USize; flags: UInt64) return UInt64 is
+var
+    xyPacked: UInt64;
+    whPacked: UInt64;
+begin
+    xyPacked := (((x as UInt32) as UInt64) shl 32) or ((y as UInt32) as UInt64);
+    whPacked := (((w as UInt32) as UInt64) shl 32) or ((h as UInt32) as UInt64);
+    return UserSysFbBlit(xyPacked, whPacked, pixelsAddr, flags);
+end SysFbBlit;
+
+function SysOpen(pathAddr: USize; pathLen: USize; flags: UInt64) return Int32 is
+var
+    res: UInt64;
+begin
+    res := UserSysOpen(pathAddr, pathLen, flags);
+    if res = $FFFFFFFFFFFFFFFF then
+        return -1;
+    end if;
+    return res as Int32;
+end SysOpen;
+
+function SysStat(pathAddr: USize; pathLen: USize; statAddr: USize) return UInt64 is
+begin
+    return UserSysStat(pathAddr, pathLen, statAddr);
+end SysStat;
+
+function SysWaitPid(childTid: Int32; exitOutAddr: USize) return Int32 is
+var
+    res: UInt64;
+begin
+    res := UserSysWaitPid(childTid, exitOutAddr);
+    if res = $FFFFFFFFFFFFFFFF then
+        return -1;
+    end if;
+    return res as Int32;
+end SysWaitPid;
+
+function SysSpawn(elfAddr: USize; elfLen: USize; argsAddr: USize; argsLen: USize) return Int32 is
+var
+    res: UInt64;
+begin
+    res := UserSysSpawn(elfAddr, elfLen, argsAddr, argsLen);
+    if res = $FFFFFFFFFFFFFFFF then
+        return -1;
+    end if;
+    return res as Int32;
+end SysSpawn;
+
+function SysSbrk(inc: USize) return USize is
+var
+    res: UInt64;
+begin
+    res := UserSysSbrk(inc);
+    if res = $FFFFFFFFFFFFFFFF then
+        return 0;
+    end if;
+    return res as USize;
+end SysSbrk;
+
+function SysGetInfo(bufAddr: USize) return UInt64 is
+begin
+    return UserSysSysInfo(bufAddr);
+end SysGetInfo;
+
+procedure SseAddF64(aAddr: USize; bAddr: USize; outAddr: USize) is
+begin
+    UserSseAddF64(aAddr, bAddr, outAddr);
+end SseAddF64;
+
+procedure SseStoreXmm0(lo: UInt64; hi: UInt64) is
+begin
+    UserSseStoreXmm0(lo, hi);
+end SseStoreXmm0;
+
+function SseReadXmm0Lo return UInt64 is
+begin
+    return UserSseReadXmm0Lo();
+end SseReadXmm0Lo;
+
+function SseReadXmm0Hi return UInt64 is
+begin
+    return UserSseReadXmm0Hi();
+end SseReadXmm0Hi;
 
 @noreturn
 export extern c procedure DelSafePanic(msg: CStr; fileName: CStr; line: Int32) is

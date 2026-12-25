@@ -18,9 +18,33 @@ extern void DelSafePanic(const char* msg, const char* fileName, int32_t line);
 #define DELSAFE_CFN_P1_2776E65A_DEFINED
 typedef void (*DelSafeCFn_P1_2776E65A)(uintptr_t);
 #endif
+#ifndef DELSAFE_CFN_P4_400F366A_DEFINED
+#define DELSAFE_CFN_P4_400F366A_DEFINED
+typedef uintptr_t (*DelSafeCFn_P4_400F366A)(int32_t, uintptr_t, uint8_t*, uintptr_t);
+#endif
+#ifndef DELSAFE_CFN_P4_DED78E1C_DEFINED
+#define DELSAFE_CFN_P4_DED78E1C_DEFINED
+typedef int32_t (*DelSafeCFn_P4_DED78E1C)(uint8_t*, int32_t, uint8_t*, uintptr_t);
+#endif
+#ifndef DELSAFE_CFN_P1_D28C2F06_DEFINED
+#define DELSAFE_CFN_P1_D28C2F06_DEFINED
+typedef bool (*DelSafeCFn_P1_D28C2F06)(int32_t);
+#endif
+#ifndef DELSAFE_CFN_P2_5867960C_DEFINED
+#define DELSAFE_CFN_P2_5867960C_DEFINED
+typedef int32_t (*DelSafeCFn_P2_5867960C)(uint8_t*, int32_t);
+#endif
+#ifndef DELSAFE_CFN_P3_94CB94FC_DEFINED
+#define DELSAFE_CFN_P3_94CB94FC_DEFINED
+typedef bool (*DelSafeCFn_P3_94CB94FC)(int32_t, uint8_t*, int32_t);
+#endif
 #ifndef DELSAFE_SPAN_USize_DEFINED
 #define DELSAFE_SPAN_USize_DEFINED
 typedef struct { uintptr_t* ptr; size_t len; } DelSafeSpan_USize;
+#endif
+#ifndef DELSAFE_SPAN_UInt8_DEFINED
+#define DELSAFE_SPAN_UInt8_DEFINED
+typedef struct { uint8_t* ptr; size_t len; } DelSafeSpan_UInt8;
 #endif
 static inline uintptr_t* DelSafeSpanAt_USize(DelSafeSpan_USize s, size_t idx, const char* file, int32_t line) {
     if (idx >= s.len) {
@@ -34,6 +58,18 @@ static inline DelSafeSpan_USize DelSafeSubSpan_USize(DelSafeSpan_USize s, int64_
     }
     return (DelSafeSpan_USize){ (len > 0) ? (s.ptr + (size_t)start) : NULL, (size_t)len };
 }
+static inline uint8_t* DelSafeSpanAt_UInt8(DelSafeSpan_UInt8 s, size_t idx, const char* file, int32_t line) {
+    if (idx >= s.len) {
+        DelSafePanic("Span index out of bounds", file, line);
+    }
+    return &s.ptr[idx];
+}
+static inline DelSafeSpan_UInt8 DelSafeSubSpan_UInt8(DelSafeSpan_UInt8 s, int64_t start, int64_t len, const char* file, int32_t line) {
+    if (start < 0 || len < 0 || (size_t)start > s.len || (size_t)len > (s.len - (size_t)start)) {
+        DelSafePanic("SubSpan out of bounds", file, line);
+    }
+    return (DelSafeSpan_UInt8){ (len > 0) ? (s.ptr + (size_t)start) : NULL, (size_t)len };
+}
 
 static TIdtEntry IdtEntries[256] __attribute__((aligned(16)));
 static TIdtPointer IdtPtr;
@@ -46,6 +82,12 @@ extern uintptr_t IsrGetStub(uint32_t vec) __asm__("isr_get_stub");
 
 extern uintptr_t IsrGetSyscallStub(void) __asm__("isr_get_syscall_stub");
 
+extern uintptr_t IsrGetApicTimerStub(void) __asm__("isr_get_apic_timer_stub");
+
+extern uintptr_t IsrGetIpiStub(void) __asm__("isr_get_ipi_stub");
+
+extern uintptr_t IsrGetSpuriousStub(void) __asm__("isr_get_spurious_stub");
+
 void IdtInit(void) {
     int32_t i;
     uintptr_t stubAddr;
@@ -56,10 +98,14 @@ void IdtInit(void) {
         stubAddr = IsrGetStub(((uint32_t)(i)));
         IdtSetGate(((uint8_t)(i)), stubAddr, 0x0008, 0x8E);
     }
+    IdtSetGate(64, IsrGetApicTimerStub(), 0x0008, 0x8E);
+    IdtSetGate(65, IsrGetIpiStub(), 0x0008, 0x8E);
+    IdtSetGate(255, IsrGetSpuriousStub(), 0x0008, 0x8E);
     IdtSetGate(128, IsrGetSyscallStub(), 0x0008, 0xEE);
     IdtPtr.limit = 4095;
     IdtPtr.base = ((uint64_t)(((uintptr_t)((&(IdtEntries[0]))))));
     IdtLoad(((uintptr_t)((&(IdtPtr)))));
+    ApicSetIdtPtr(((uintptr_t)((&(IdtPtr)))));
 }
 
 DELSAFE_EXPORT uintptr_t IsrDispatch(TInterruptFrame* frame) {
@@ -69,6 +115,7 @@ DELSAFE_EXPORT uintptr_t IsrDispatch(TInterruptFrame* frame) {
     uint64_t ripAddr;
     uintptr_t faultAddr;
     uintptr_t nextRsp;
+    uint32_t cpuIdx;
     // unsafe block
     {
         nextRsp = ((uintptr_t)(uintptr_t)(frame));
@@ -127,21 +174,55 @@ DELSAFE_EXPORT uintptr_t IsrDispatch(TInterruptFrame* frame) {
         } else {
             if ((vec == 32)) {
                 PitOnTick();
-                PicSendEoi(0);
+                if (ApicIsIoApicActive()) {
+                    ApicSendEoi();
+                } else {
+                    PicSendEoi(0);
+                }
                 nextRsp = SchedOnTimerTick(nextRsp);
             } else {
                 if ((vec == 33)) {
                     KeyboardOnIrq();
-                    PicSendEoi(1);
-                } else {
-                    if ((vec < 48)) {
-                        PicSendEoi(((uint8_t)((vec - 32))));
+                    if (ApicIsIoApicActive()) {
+                        ApicSendEoi();
                     } else {
-                        if ((vec == 48)) {
-                            nextRsp = SchedOnYield(nextRsp);
+                        PicSendEoi(1);
+                    }
+                } else {
+                    if ((vec == 44)) {
+                        MouseOnIrq();
+                        if (ApicIsIoApicActive()) {
+                            ApicSendEoi();
                         } else {
-                            if ((vec == 128)) {
-                                nextRsp = SyscallDispatch(nextRsp);
+                            PicSendEoi(12);
+                        }
+                    } else {
+                        if ((vec < 48)) {
+                            PicSendEoi(((uint8_t)((vec - 32))));
+                        } else {
+                            if ((vec == 48)) {
+                                nextRsp = SchedOnYield(nextRsp);
+                            } else {
+                                if ((vec == 64)) {
+                                    cpuIdx = ApicGetCurrentCpuIdx();
+                                    ApicOnTimerTick(cpuIdx);
+                                    ApicSendEoi();
+                                    nextRsp = SchedOnApicTimerTick(cpuIdx, nextRsp);
+                                } else {
+                                    if ((vec == 65)) {
+                                        cpuIdx = ApicGetCurrentCpuIdx();
+                                        ApicOnIpi(cpuIdx);
+                                        ApicSendEoi();
+                                        nextRsp = SchedOnIpi(cpuIdx, nextRsp);
+                                    } else {
+                                        if ((vec == 128)) {
+                                            nextRsp = SyscallDispatch(nextRsp);
+                                        } else {
+                                            if ((vec == 255)) {
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }

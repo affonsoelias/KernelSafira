@@ -56,21 +56,108 @@ static bool NetReady;
 static uint8_t LocalMac[6];
 static uint8_t LocalIp[4];
 static uint8_t GatewayIp[4];
+static uint8_t DnsServerIp[4];
+static uint16_t NextIpIdent;
 static TArpCacheEntry ArpCache[4];
 static uint8_t TxFrameBuf[1536];
 static uint8_t RxFrameBuf[1536];
+static uint8_t UdpTxBuf[1480];
+static uint8_t UdpRxBuf[1480];
 
 static uint16_t Htons(uint16_t v);
 static uint16_t Ntohs(uint16_t v);
-static uint16_t NetChecksum16(uintptr_t addr, int32_t len);
 static bool ArpCacheLookup(uint8_t ip0, uint8_t ip1, uint8_t ip2, uint8_t ip3, DelSafeSpan_UInt8 outMac);
 static void ArpCacheStore(uint8_t ip0, uint8_t ip1, uint8_t ip2, uint8_t ip3, uintptr_t macAddr);
 static void NetSendArpReply(uintptr_t dstMacAddr, uint8_t dstIp0, uint8_t dstIp1, uint8_t dstIp2, uint8_t dstIp3);
 static void NetProcessIncomingArp(uintptr_t rxLen);
 
+uint16_t NetHtons(uint16_t v) {
+    uint16_t result = {0};
+    return ((uint16_t)((((v & 0xFF) << 8) | ((v >> 8) & 0xFF))));
+    return result;
+}
+
+uint16_t NetNtohs(uint16_t v) {
+    uint16_t result = {0};
+    return NetHtons(v);
+    return result;
+}
+
+uint32_t NetHtonl(uint32_t v) {
+    uint32_t result = {0};
+    return ((uint32_t)((((((v & 0x000000FF) << 24) | ((v & 0x0000FF00) << 8)) | ((v & 0x00FF0000) >> 8)) | ((v >> 24) & 0x000000FF))));
+    return result;
+}
+
+uint32_t NetNtohl(uint32_t v) {
+    uint32_t result = {0};
+    return NetHtonl(v);
+    return result;
+}
+
+uint16_t NetChecksum16(uintptr_t addr, int32_t len) {
+    uint16_t result = {0};
+    uint32_t sum;
+    int32_t i;
+    uint8_t* hi = NULL;
+    uint8_t* lo = NULL;
+    uint16_t word;
+    sum = 0;
+    i = 0;
+    // unsafe block
+    {
+        while (((i + 1) < len)) {
+            hi = ((uint8_t*)(uintptr_t)((addr + ((uintptr_t)(i)))));
+            lo = ((uint8_t*)(uintptr_t)((addr + ((uintptr_t)((i + 1))))));
+            word = ((uint16_t)(((((uint16_t)((*(hi)))) << 8) | ((uint16_t)((*(lo)))))));
+            sum = (sum + ((uint32_t)(word)));
+            i = (i + 2);
+        }
+        if ((i < len)) {
+            hi = ((uint8_t*)(uintptr_t)((addr + ((uintptr_t)(i)))));
+            sum = (sum + (((uint32_t)((*(hi)))) << 8));
+        }
+    }
+    while (((sum >> 16) != 0)) {
+        sum = ((sum & 0xFFFF) + (sum >> 16));
+    }
+    return Htons(((uint16_t)((~sum))));
+    return result;
+}
+
+uint16_t NetPseudoChecksum16(uint8_t s0, uint8_t s1, uint8_t s2, uint8_t s3, uint8_t d0, uint8_t d1, uint8_t d2, uint8_t d3, uint8_t proto, uintptr_t l4Addr, int32_t l4Len) {
+    uint16_t result = {0};
+    uint32_t sum;
+    int32_t i;
+    uint8_t* hi = NULL;
+    uint8_t* lo = NULL;
+    uint16_t word;
+    sum = (((((((((uint32_t)(s0)) << 8) | ((uint32_t)(s1))) + ((((uint32_t)(s2)) << 8) | ((uint32_t)(s3)))) + ((((uint32_t)(d0)) << 8) | ((uint32_t)(d1)))) + ((((uint32_t)(d2)) << 8) | ((uint32_t)(d3)))) + ((uint32_t)(proto))) + ((uint32_t)(l4Len)));
+    i = 0;
+    // unsafe block
+    {
+        while (((i + 1) < l4Len)) {
+            hi = ((uint8_t*)(uintptr_t)((l4Addr + ((uintptr_t)(i)))));
+            lo = ((uint8_t*)(uintptr_t)((l4Addr + ((uintptr_t)((i + 1))))));
+            word = ((uint16_t)(((((uint16_t)((*(hi)))) << 8) | ((uint16_t)((*(lo)))))));
+            sum = (sum + ((uint32_t)(word)));
+            i = (i + 2);
+        }
+        if ((i < l4Len)) {
+            hi = ((uint8_t*)(uintptr_t)((l4Addr + ((uintptr_t)(i)))));
+            sum = (sum + (((uint32_t)((*(hi)))) << 8));
+        }
+    }
+    while (((sum >> 16) != 0)) {
+        sum = ((sum & 0xFFFF) + (sum >> 16));
+    }
+    return Htons(((uint16_t)((~sum))));
+    return result;
+}
+
 bool NetVerifyLayouts(void) {
     bool result = {0};
-    return ((((((int32_t)sizeof(TEthHeader)) == 14) && (((int32_t)sizeof(TArpPacket)) == 28)) && (((int32_t)sizeof(TIpv4Header)) == 20)) && (((int32_t)sizeof(TIcmpHeader)) == 8));
+    return (((((((int32_t)sizeof(TEthHeader)) == 14) && (((int32_t)sizeof(TArpPacket)) == 28)) && (((int32_t)sizeof(TIpv4Header)) == 20)) && (((int32_t)sizeof(TIcmpHeader)) == 8)) && (((int32_t)sizeof(TUdpHeader)) == 8));
     return result;
 }
 
@@ -89,6 +176,11 @@ void NetInit(void) {
     GatewayIp[1] = 0;
     GatewayIp[2] = 2;
     GatewayIp[3] = 2;
+    DnsServerIp[0] = 10;
+    DnsServerIp[1] = 0;
+    DnsServerIp[2] = 2;
+    DnsServerIp[3] = 3;
+    NextIpIdent = 1;
     for (i = 0; i <= (ARP_CACHE_SIZE - 1); i++) {
         ArpCache[i].valid = false;
     }
@@ -107,7 +199,7 @@ void NetGetIp(DelSafeSpan_UInt8 outIp) {
         return;
     }
     for (i = 0; i <= 3; i++) {
-        (*DelSafeSpanAt_UInt8(outIp, (size_t)(i), "net", 177)) = LocalIp[i];
+        (*DelSafeSpanAt_UInt8(outIp, (size_t)(i), "net", 276)) = LocalIp[i];
     }
 }
 
@@ -117,8 +209,26 @@ void NetGetGateway(DelSafeSpan_UInt8 outGw) {
         return;
     }
     for (i = 0; i <= 3; i++) {
-        (*DelSafeSpanAt_UInt8(outGw, (size_t)(i), "net", 189)) = GatewayIp[i];
+        (*DelSafeSpanAt_UInt8(outGw, (size_t)(i), "net", 288)) = GatewayIp[i];
     }
+}
+
+void NetGetDnsServer(DelSafeSpan_UInt8 outDns) {
+    int32_t i;
+    if ((((int32_t)(outDns.len)) < 4)) {
+        return;
+    }
+    for (i = 0; i <= 3; i++) {
+        (*DelSafeSpanAt_UInt8(outDns, (size_t)(i), "net", 300)) = DnsServerIp[i];
+    }
+}
+
+bool NetIsSameSubnet(uint8_t ip0, uint8_t ip1, uint8_t ip2, uint8_t ip3) {
+    bool result = {0};
+    uint8_t unusedLast;
+    unusedLast = ip3;
+    return ((((ip0 == LocalIp[0]) && (ip1 == LocalIp[1])) && (ip2 == LocalIp[2])) && (unusedLast <= 255));
+    return result;
 }
 
 bool NetParseIpv4(DelSafeSpan_UInt8 sp, DelSafeSpan_UInt8 outIp) {
@@ -137,7 +247,7 @@ bool NetParseIpv4(DelSafeSpan_UInt8 sp, DelSafeSpan_UInt8 outIp) {
     val = 0;
     hasDigit = false;
     for (i = 0; i <= (len - 1); i++) {
-        b = (*DelSafeSpanAt_UInt8(sp, (size_t)(i), "net", 211));
+        b = (*DelSafeSpanAt_UInt8(sp, (size_t)(i), "net", 330));
         if (((b >= 48) && (b <= 57))) {
             val = ((val * 10) + ((int32_t)((b - 48))));
             if ((val > 255)) {
@@ -149,7 +259,7 @@ bool NetParseIpv4(DelSafeSpan_UInt8 sp, DelSafeSpan_UInt8 outIp) {
                 if (((!hasDigit) || (part >= 3))) {
                     return false;
                 }
-                (*DelSafeSpanAt_UInt8(outIp, (size_t)(part), "net", 222)) = ((uint8_t)(val));
+                (*DelSafeSpanAt_UInt8(outIp, (size_t)(part), "net", 341)) = ((uint8_t)(val));
                 part = (part + 1);
                 val = 0;
                 hasDigit = false;
@@ -161,7 +271,7 @@ bool NetParseIpv4(DelSafeSpan_UInt8 sp, DelSafeSpan_UInt8 outIp) {
     if (((!hasDigit) || (part != 3))) {
         return false;
     }
-    (*DelSafeSpanAt_UInt8(outIp, (size_t)(3), "net", 234)) = ((uint8_t)(val));
+    (*DelSafeSpanAt_UInt8(outIp, (size_t)(3), "net", 353)) = ((uint8_t)(val));
     return true;
     return result;
 }
@@ -229,6 +339,215 @@ bool NetResolveArp(uint8_t ip0, uint8_t ip1, uint8_t ip2, uint8_t ip3, DelSafeSp
     return result;
 }
 
+bool NetResolveNextHopMac(uint8_t ip0, uint8_t ip1, uint8_t ip2, uint8_t ip3, DelSafeSpan_UInt8 outMac) {
+    bool result = {0};
+    if (NetIsSameSubnet(ip0, ip1, ip2, ip3)) {
+        return NetResolveArp(ip0, ip1, ip2, ip3, outMac);
+    }
+    return NetResolveArp(GatewayIp[0], GatewayIp[1], GatewayIp[2], GatewayIp[3], outMac);
+    return result;
+}
+
+bool NetSendIpv4(uint8_t dst0, uint8_t dst1, uint8_t dst2, uint8_t dst3, uint8_t proto, uintptr_t payloadAddr, int32_t payloadLen) {
+    bool result = {0};
+    uint8_t dstMac[6] = {0};
+    TEthHeader* eth = NULL;
+    TIpv4Header* ip = NULL;
+    int32_t i;
+    uint8_t* sPtr = NULL;
+    uint16_t ident;
+    if ((((!NetReady) || (payloadLen < 0)) || (payloadLen > 1480))) {
+        return false;
+    }
+    if ((!NetResolveNextHopMac(dst0, dst1, dst2, dst3, ((DelSafeSpan_UInt8){ &((dstMac)[0]), (size_t)6 })))) {
+        return false;
+    }
+    ident = NextIpIdent;
+    NextIpIdent = (NextIpIdent + 1);
+    // unsafe block
+    {
+        eth = ((TEthHeader*)(uintptr_t)(((uintptr_t)((&(TxFrameBuf[0]))))));
+        ip = ((TIpv4Header*)(uintptr_t)(((uintptr_t)((&(TxFrameBuf[14]))))));
+        for (i = 0; i <= 5; i++) {
+            (*(eth)).dst[i] = dstMac[i];
+            (*(eth)).src[i] = LocalMac[i];
+        }
+        (*(eth)).ethType = Htons(ETH_TYPE_IPV4);
+        (*(ip)).verIhl = 0x45;
+        (*(ip)).tos = 0;
+        (*(ip)).totalLen = Htons(((uint16_t)((20 + payloadLen))));
+        (*(ip)).ident = Htons(ident);
+        (*(ip)).flagsFrag = 0;
+        (*(ip)).ttl = 64;
+        (*(ip)).proto = proto;
+        (*(ip)).checksum = 0;
+        for (i = 0; i <= 3; i++) {
+            (*(ip)).srcIp[i] = LocalIp[i];
+        }
+        (*(ip)).dstIp[0] = dst0;
+        (*(ip)).dstIp[1] = dst1;
+        (*(ip)).dstIp[2] = dst2;
+        (*(ip)).dstIp[3] = dst3;
+        (*(ip)).checksum = NetChecksum16(((uintptr_t)((&(TxFrameBuf[14])))), 20);
+        i = 0;
+        while ((i < payloadLen)) {
+            sPtr = ((uint8_t*)(uintptr_t)((payloadAddr + ((uintptr_t)(i)))));
+            TxFrameBuf[(34 + i)] = (*(sPtr));
+            i = (i + 1);
+        }
+        return E1000SendPacket(((uintptr_t)((&(TxFrameBuf[0])))), ((uintptr_t)((34 + payloadLen))));
+    }
+    return result;
+}
+
+bool NetPollIpv4(uint8_t expectedProto, DelSafeSpan_UInt8 outSrcIp, uintptr_t dstPayloadAddr, int32_t maxLen, int32_t* outLen) {
+    bool result = {0};
+    uintptr_t rxLen;
+    TEthHeader* rxEth = NULL;
+    TIpv4Header* rxIp = NULL;
+    int32_t ihlBytes;
+    int32_t ipTotal;
+    int32_t payLen;
+    int32_t i;
+    uint8_t* dPtr = NULL;
+    if (((!NetReady) || (maxLen <= 0))) {
+        return false;
+    }
+    // unsafe block
+    {
+        rxLen = E1000PollRx(((uintptr_t)((&(RxFrameBuf[0])))), 1536);
+        if ((rxLen < 34)) {
+            return false;
+        }
+        rxEth = ((TEthHeader*)(uintptr_t)(((uintptr_t)((&(RxFrameBuf[0]))))));
+        if ((Ntohs((*(rxEth)).ethType) == ETH_TYPE_ARP)) {
+            NetProcessIncomingArp(rxLen);
+            return false;
+        }
+        if ((Ntohs((*(rxEth)).ethType) != ETH_TYPE_IPV4)) {
+            return false;
+        }
+        rxIp = ((TIpv4Header*)(uintptr_t)(((uintptr_t)((&(RxFrameBuf[14]))))));
+        ihlBytes = (((int32_t)(((*(rxIp)).verIhl & 0x0F))) * 4);
+        if (((ihlBytes < 20) || (rxLen < ((uintptr_t)((14 + ihlBytes)))))) {
+            return false;
+        }
+        if (((*(rxIp)).proto != expectedProto)) {
+            return false;
+        }
+        if ((((((*(rxIp)).dstIp[0] != LocalIp[0]) || ((*(rxIp)).dstIp[1] != LocalIp[1])) || ((*(rxIp)).dstIp[2] != LocalIp[2])) || ((*(rxIp)).dstIp[3] != LocalIp[3]))) {
+            return false;
+        }
+        ipTotal = ((int32_t)(Ntohs((*(rxIp)).totalLen)));
+        if ((ipTotal < ihlBytes)) {
+            return false;
+        }
+        payLen = (ipTotal - ihlBytes);
+        if ((((uintptr_t)(((14 + ihlBytes) + payLen))) > rxLen)) {
+            payLen = (((int32_t)(rxLen)) - (14 + ihlBytes));
+        }
+        if ((payLen > maxLen)) {
+            payLen = maxLen;
+        }
+        if ((((int32_t)(outSrcIp.len)) >= 4)) {
+            for (i = 0; i <= 3; i++) {
+                (*DelSafeSpanAt_UInt8(outSrcIp, (size_t)(i), "net", 654)) = (*(rxIp)).srcIp[i];
+            }
+        }
+        i = 0;
+        while ((i < payLen)) {
+            dPtr = ((uint8_t*)(uintptr_t)((dstPayloadAddr + ((uintptr_t)(i)))));
+            (*(dPtr)) = RxFrameBuf[((14 + ihlBytes) + i)];
+            i = (i + 1);
+        }
+        if ((outLen != NULL)) {
+            (*(outLen)) = payLen;
+        }
+        return true;
+    }
+    return result;
+}
+
+bool NetSendUdp(uint8_t dst0, uint8_t dst1, uint8_t dst2, uint8_t dst3, uint16_t srcPort, uint16_t dstPort, uintptr_t dataAddr, int32_t dataLen) {
+    bool result = {0};
+    TUdpHeader* udp = NULL;
+    int32_t udpTotal;
+    int32_t i;
+    uint8_t* sPtr = NULL;
+    uint16_t csum;
+    if ((((!NetReady) || (dataLen < 0)) || (dataLen > 1472))) {
+        return false;
+    }
+    udpTotal = (8 + dataLen);
+    // unsafe block
+    {
+        udp = ((TUdpHeader*)(uintptr_t)(((uintptr_t)((&(UdpTxBuf[0]))))));
+        (*(udp)).srcPort = Htons(srcPort);
+        (*(udp)).dstPort = Htons(dstPort);
+        (*(udp)).length = Htons(((uint16_t)(udpTotal)));
+        (*(udp)).checksum = 0;
+        i = 0;
+        while ((i < dataLen)) {
+            sPtr = ((uint8_t*)(uintptr_t)((dataAddr + ((uintptr_t)(i)))));
+            UdpTxBuf[(8 + i)] = (*(sPtr));
+            i = (i + 1);
+        }
+        csum = NetPseudoChecksum16(LocalIp[0], LocalIp[1], LocalIp[2], LocalIp[3], dst0, dst1, dst2, dst3, IP_PROTO_UDP, ((uintptr_t)((&(UdpTxBuf[0])))), udpTotal);
+        if ((csum == 0)) {
+            csum = 0xFFFF;
+        }
+        (*(udp)).checksum = csum;
+        return NetSendIpv4(dst0, dst1, dst2, dst3, IP_PROTO_UDP, ((uintptr_t)((&(UdpTxBuf[0])))), udpTotal);
+    }
+    return result;
+}
+
+bool NetPollUdp(uint16_t listenPort, DelSafeSpan_UInt8 outSrcIp, uint16_t* outSrcPort, uintptr_t dstDataAddr, int32_t maxLen, int32_t* outLen) {
+    bool result = {0};
+    int32_t ipPayLen;
+    TUdpHeader* udp = NULL;
+    int32_t udpLen;
+    int32_t dataLen;
+    int32_t i;
+    uint8_t* dPtr = NULL;
+    ipPayLen = 0;
+    // unsafe block
+    {
+        if ((!NetPollIpv4(IP_PROTO_UDP, outSrcIp, ((uintptr_t)((&(UdpRxBuf[0])))), 1480, (&(ipPayLen))))) {
+            return false;
+        }
+        if ((ipPayLen < 8)) {
+            return false;
+        }
+        udp = ((TUdpHeader*)(uintptr_t)(((uintptr_t)((&(UdpRxBuf[0]))))));
+        if ((Ntohs((*(udp)).dstPort) != listenPort)) {
+            return false;
+        }
+        udpLen = ((int32_t)(Ntohs((*(udp)).length)));
+        if (((udpLen < 8) || (udpLen > ipPayLen))) {
+            udpLen = ipPayLen;
+        }
+        dataLen = (udpLen - 8);
+        if ((dataLen > maxLen)) {
+            dataLen = maxLen;
+        }
+        if ((outSrcPort != NULL)) {
+            (*(outSrcPort)) = Ntohs((*(udp)).srcPort);
+        }
+        i = 0;
+        while ((i < dataLen)) {
+            dPtr = ((uint8_t*)(uintptr_t)((dstDataAddr + ((uintptr_t)(i)))));
+            (*(dPtr)) = UdpRxBuf[(8 + i)];
+            i = (i + 1);
+        }
+        if ((outLen != NULL)) {
+            (*(outLen)) = dataLen;
+        }
+        return true;
+    }
+    return result;
+}
+
 bool NetPing(uint8_t ip0, uint8_t ip1, uint8_t ip2, uint8_t ip3, uint16_t seq, uint64_t* outRttTicks) {
     bool result = {0};
     uint8_t dstMac[6] = {0};
@@ -246,7 +565,7 @@ bool NetPing(uint8_t ip0, uint8_t ip1, uint8_t ip2, uint8_t ip3, uint16_t seq, u
     if ((!NetReady)) {
         return false;
     }
-    if ((!NetResolveArp(ip0, ip1, ip2, ip3, ((DelSafeSpan_UInt8){ &((dstMac)[0]), (size_t)6 })))) {
+    if ((!NetResolveNextHopMac(ip0, ip1, ip2, ip3, ((DelSafeSpan_UInt8){ &((dstMac)[0]), (size_t)6 })))) {
         return false;
     }
     payload = "SAFIRA_ICMP_PING";
@@ -324,43 +643,13 @@ bool NetPing(uint8_t ip0, uint8_t ip1, uint8_t ip2, uint8_t ip3, uint16_t seq, u
 
 static uint16_t Htons(uint16_t v) {
     uint16_t result = {0};
-    return ((uint16_t)((((v & 0xFF) << 8) | ((v >> 8) & 0xFF))));
+    return NetHtons(v);
     return result;
 }
 
 static uint16_t Ntohs(uint16_t v) {
     uint16_t result = {0};
-    return Htons(v);
-    return result;
-}
-
-static uint16_t NetChecksum16(uintptr_t addr, int32_t len) {
-    uint16_t result = {0};
-    uint32_t sum;
-    int32_t i;
-    uint8_t* hi = NULL;
-    uint8_t* lo = NULL;
-    uint16_t word;
-    sum = 0;
-    i = 0;
-    // unsafe block
-    {
-        while (((i + 1) < len)) {
-            hi = ((uint8_t*)(uintptr_t)((addr + ((uintptr_t)(i)))));
-            lo = ((uint8_t*)(uintptr_t)((addr + ((uintptr_t)((i + 1))))));
-            word = ((uint16_t)(((((uint16_t)((*(hi)))) << 8) | ((uint16_t)((*(lo)))))));
-            sum = (sum + ((uint32_t)(word)));
-            i = (i + 2);
-        }
-        if ((i < len)) {
-            hi = ((uint8_t*)(uintptr_t)((addr + ((uintptr_t)(i)))));
-            sum = (sum + (((uint32_t)((*(hi)))) << 8));
-        }
-    }
-    while (((sum >> 16) != 0)) {
-        sum = ((sum & 0xFFFF) + (sum >> 16));
-    }
-    return Htons(((uint16_t)((~sum))));
+    return NetHtons(v);
     return result;
 }
 
@@ -372,7 +661,7 @@ static bool ArpCacheLookup(uint8_t ip0, uint8_t ip1, uint8_t ip2, uint8_t ip3, D
         if (((((ArpCache[i].valid && (ArpCache[i].ip[0] == ip0)) && (ArpCache[i].ip[1] == ip1)) && (ArpCache[i].ip[2] == ip2)) && (ArpCache[i].ip[3] == ip3))) {
             if ((((int32_t)(outMac.len)) >= 6)) {
                 for (j = 0; j <= 5; j++) {
-                    (*DelSafeSpanAt_UInt8(outMac, (size_t)(j), "net", 251)) = ArpCache[i].mac[j];
+                    (*DelSafeSpanAt_UInt8(outMac, (size_t)(j), "net", 370)) = ArpCache[i].mac[j];
                 }
             }
             return true;

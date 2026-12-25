@@ -12,7 +12,7 @@ uses
 const
   ELF_USER_MIN_VADDR = $40000000;
   ELF_USER_MAX_VADDR = $40040000;
-  ELF_MAX_FILE_SIZE = 65536;
+  ELF_MAX_FILE_SIZE = 98304;
   ELF_ET_EXEC = 2;
   ELF_EM_X86_64 = 62;
   ELF_PT_LOAD = 1;
@@ -58,6 +58,10 @@ type
 
   TDelSafeCFn_P1_D28C2F06 = vfs.TDelSafeCFn_P1_D28C2F06;
 
+  TDelSafeCFn_P2_5867960C = vfs.TDelSafeCFn_P2_5867960C;
+
+  TDelSafeCFn_P3_94CB94FC = vfs.TDelSafeCFn_P3_94CB94FC;
+
   PDelSafeSpanElem_UInt8 = vfs.PDelSafeSpanElem_UInt8;
   TDelSafeSpan_UInt8 = vfs.TDelSafeSpan_UInt8;
 
@@ -70,6 +74,7 @@ function Elf64Phdr(const A_pType: UInt32; const A_pFlags: UInt32; const A_pOffse
 
 function Elf64VerifyLayout(): Boolean;
 function Elf64SpawnFromVfs(const nameSpan: TDelSafeSpan_UInt8): Int32;
+function Elf64SpawnFromVfsWithArgs(const nameSpan: TDelSafeSpan_UInt8; const argsSpan: TDelSafeSpan_UInt8): Int32;
 
 implementation
 
@@ -145,6 +150,14 @@ end;
 
 function Elf64SpawnFromVfs(const nameSpan: TDelSafeSpan_UInt8): Int32;
 var
+  emptyBuf: array[0..0] of UInt8;
+begin
+  FillChar(emptyBuf, SizeOf(emptyBuf), 0);
+  Exit(Elf64SpawnFromVfsWithArgs(nameSpan, DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((emptyBuf)[0]), PtrUInt(Length(emptyBuf))), Int64(0), Int64(0), PChar('elf64'#0), 340)));
+end;
+
+function Elf64SpawnFromVfsWithArgs(const nameSpan: TDelSafeSpan_UInt8; const argsSpan: TDelSafeSpan_UInt8): Int32;
+var
   nodeIdx: Int32;
   fileSize: PtrUInt;
   filePtr: Pointer;
@@ -164,8 +177,8 @@ var
   ePhoff: PtrUInt;
   ePhentsize: UInt16;
   ePhnum: UInt16;
-  virtPages: array[0..15] of PtrUInt;
-  physPages: array[0..15] of PtrUInt;
+  virtPages: array[0..23] of PtrUInt;
+  physPages: array[0..23] of PtrUInt;
   pageCount: UInt32;
   phIdx: UInt16;
   phdrAddr: PtrUInt;
@@ -383,7 +396,7 @@ begin
   pageCount := (pageCount + 1);
   FreeMem(filePtr);
   filePtr := nil;
-  slot := TaskSpawnUserMapped(procCr3, eEntry, ((USER_STACK_VADDR + PAGE_SIZE) - 16), DelSafeMakeSpan_USize(@((virtPages)[0]), PtrUInt(Length(virtPages))), DelSafeMakeSpan_USize(@((physPages)[0]), PtrUInt(Length(physPages))), pageCount);
+  slot := TaskSpawnUserMappedWithArgs(procCr3, eEntry, ((USER_STACK_VADDR + PAGE_SIZE) - 16), DelSafeMakeSpan_USize(@((virtPages)[0]), PtrUInt(Length(virtPages))), DelSafeMakeSpan_USize(@((physPages)[0]), PtrUInt(Length(physPages))), pageCount, sched.TDelSafeSpan_UInt8(argsSpan));
   if (slot < 0) then
   begin
     Elf64Cleanup(procCr3, DelSafeMakeSpan_USize(@((virtPages)[0]), PtrUInt(Length(virtPages))), DelSafeMakeSpan_USize(@((physPages)[0]), PtrUInt(Length(physPages))), pageCount, nil);
@@ -399,7 +412,7 @@ begin
   i := 0;
   while (i < pageCount) do
   begin
-    if (DelSafeSpanAt_USize(virtPages, PtrUInt(i), PChar('elf64'#0), 69)^ = pageVirt) then
+    if (DelSafeSpanAt_USize(virtPages, PtrUInt(i), PChar('elf64'#0), 70)^ = pageVirt) then
     begin
       Exit(Int32(i));
     end;
@@ -415,9 +428,9 @@ begin
   i := 0;
   while (i < pageCount) do
   begin
-    if (DelSafeSpanAt_USize(physPages, PtrUInt(i), PChar('elf64'#0), 83)^ <> 0) then
+    if (DelSafeSpanAt_USize(physPages, PtrUInt(i), PChar('elf64'#0), 84)^ <> 0) then
     begin
-      PmmFreeFrame(DelSafeSpanAt_USize(physPages, PtrUInt(i), PChar('elf64'#0), 84)^);
+      PmmFreeFrame(DelSafeSpanAt_USize(physPages, PtrUInt(i), PChar('elf64'#0), 85)^);
     end;
     i := (i + 1);
   end;

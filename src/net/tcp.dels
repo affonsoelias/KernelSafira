@@ -1,0 +1,302 @@
+module tcp;
+
+interface
+
+import ports;
+import pit;
+import net;
+import dns;
+
+const
+    TCP_FIN = $01;
+    TCP_SYN = $02;
+    TCP_RST = $04;
+    TCP_PSH = $08;
+    TCP_ACK = $10;
+
+type
+    TcpHeader = packed record
+        srcPort: UInt16;
+        dstPort: UInt16;
+        seqNum: UInt32;
+        ackNum: UInt32;
+        dataOff: UInt8;
+        flags: UInt8;
+        window: UInt16;
+        checksum: UInt16;
+        urgentPtr: UInt16;
+    end record;
+
+function TcpVerifyLayout return Bool;
+function TcpSendSegment(dst0: UInt8; dst1: UInt8; dst2: UInt8; dst3: UInt8;
+                        srcPort: UInt16; dstPort: UInt16;
+                        seqNum: UInt32; ackNum: UInt32;
+                        flags: UInt8; dataAddr: USize; dataLen: Int32) return Bool;
+function TcpHttpGet(host: Span<UInt8>; path: Span<UInt8>; port: UInt16; dstBuf: Span<UInt8>; outLen: ^Int32) return Bool;
+
+implementation
+
+var
+    TcpTxBuf: array[1460] of UInt8;
+    TcpRxBuf: array[1480] of UInt8;
+    TcpReqBuf: array[512] of UInt8;
+    TcpNextPort: UInt16;
+
+function TcpVerifyLayout return Bool is
+begin
+    return (SizeOf(TcpHeader) = 20) and
+           (OffsetOf(TcpHeader, flags) = 13) and
+           (OffsetOf(TcpHeader, checksum) = 16);
+end TcpVerifyLayout;
+
+function TcpSendSegment(dst0: UInt8; dst1: UInt8; dst2: UInt8; dst3: UInt8;
+                        srcPort: UInt16; dstPort: UInt16;
+                        seqNum: UInt32; ackNum: UInt32;
+                        flags: UInt8; dataAddr: USize; dataLen: Int32) return Bool is
+var
+    localIp: array[4] of UInt8 := Default(array[4] of UInt8);
+    hdr: ^TcpHeader;
+    totalLen: Int32;
+    i: Int32;
+    sPtr: ^UInt8;
+begin
+    if (dataLen < 0) or (dataLen > 1440) then
+        return false;
+    end if;
+    NetGetIp(SpanFromArray(localIp));
+    totalLen := 20 + dataLen;
+
+    unsafe
+        hdr := PtrFromAddr<TcpHeader>(AddrOf(@TcpTxBuf[0]));
+        hdr^.srcPort := NetHtons(srcPort);
+        hdr^.dstPort := NetHtons(dstPort);
+        hdr^.seqNum := NetHtonl(seqNum);
+        hdr^.ackNum := NetHtonl(ackNum);
+        hdr^.dataOff := $50; // 5 * 4 = 20-byte header
+        hdr^.flags := flags;
+        hdr^.window := NetHtons(8192);
+        hdr^.checksum := 0;
+        hdr^.urgentPtr := 0;
+
+        i := 0;
+        while i < dataLen do
+            sPtr := PtrFromAddr<UInt8>(dataAddr + (i as USize));
+            TcpTxBuf[20 + i] := sPtr^;
+            i := i + 1;
+        end while;
+
+        hdr^.checksum := NetPseudoChecksum16(
+            localIp[0], localIp[1], localIp[2], localIp[3],
+            dst0, dst1, dst2, dst3,
+            IP_PROTO_TCP,
+            AddrOf(@TcpTxBuf[0]),
+            totalLen
+        );
+
+        return NetSendIpv4(dst0, dst1, dst2, dst3, IP_PROTO_TCP, AddrOf(@TcpTxBuf[0]), totalLen);
+    end unsafe;
+end TcpSendSegment;
+
+procedure TcpAppendCStr(buf: Span<UInt8>; pos: ^Int32; s: CStr) is
+var
+    p: Int32;
+    i: Int32;
+begin
+    unsafe
+        p := pos^;
+    end unsafe;
+    i := 0;
+    while (s[i] <> '\0') and (p < (buf.len as Int32)) do
+        buf[p] := s[i] as UInt8;
+        p := p + 1;
+        i := i + 1;
+    end while;
+    unsafe
+        pos^ := p;
+    end unsafe;
+end TcpAppendCStr;
+
+procedure TcpAppendSpan(buf: Span<UInt8>; pos: ^Int32; sp: Span<UInt8>) is
+var
+    p: Int32;
+    i: Int32;
+begin
+    unsafe
+        p := pos^;
+    end unsafe;
+    i := 0;
+    while (i < (sp.len as Int32)) and (p < (buf.len as Int32)) do
+        buf[p] := sp[i];
+        p := p + 1;
+        i := i + 1;
+    end while;
+    unsafe
+        pos^ := p;
+    end unsafe;
+end TcpAppendSpan;
+
+function TcpHttpGet(host: Span<UInt8>; path: Span<UInt8>; port: UInt16; dstBuf: Span<UInt8>; outLen: ^Int32) return Bool is
+var
+    remoteIp: array[4] of UInt8 := Default(array[4] of UInt8);
+    srcIp: array[4] of UInt8 := Default(array[4] of UInt8);
+    srcPort: UInt16;
+    sndSeq: UInt32;
+    rcvNext: UInt32;
+    connected: Bool;
+    retried: Bool;
+    startTick: UInt64;
+    lastDataTick: UInt64;
+    rxLen: Int32;
+    rxHdr: ^TcpHeader;
+    rxFlags: UInt8;
+    hdrBytes: Int32;
+    dataLen: Int32;
+    segSeq: UInt32;
+    reqLen: Int32;
+    totalBytes: Int32;
+    i: Int32;
+    copyN: Int32;
+begin
+    if (not NetIsReady()) or ((host.len as Int32) = 0) or ((dstBuf.len as Int32) <= 0) then
+        return false;
+    end if;
+
+    if not DnsResolve(host, SpanFromArray(remoteIp)) then
+        return false;
+    end if;
+
+    TcpNextPort := TcpNextPort + 1;
+    srcPort := 50000 + (TcpNextPort and $0FFF);
+    sndSeq := $1000 + ((PitGetTicks() as UInt32) shl 4);
+    rcvNext := 0;
+
+    // 1. Send SYN to start 3-way handshake
+    if not TcpSendSegment(remoteIp[0], remoteIp[1], remoteIp[2], remoteIp[3],
+                          srcPort, port, sndSeq, 0, TCP_SYN, 0, 0) then
+        return false;
+    end if;
+
+    connected := false;
+    retried := false;
+    startTick := PitGetTicks();
+    while (PitGetTicks() - startTick) < 350 do
+        if (not retried) and ((PitGetTicks() - startTick) >= 120) then
+            retried := true;
+            TcpSendSegment(remoteIp[0], remoteIp[1], remoteIp[2], remoteIp[3],
+                           srcPort, port, sndSeq, 0, TCP_SYN, 0, 0);
+        end if;
+
+        rxLen := 0;
+        unsafe
+            if NetPollIpv4(IP_PROTO_TCP, SpanFromArray(srcIp), AddrOf(@TcpRxBuf[0]), 1480, @rxLen) then
+                if rxLen >= 20 then
+                    rxHdr := PtrFromAddr<TcpHeader>(AddrOf(@TcpRxBuf[0]));
+                    if (NetNtohs(rxHdr^.dstPort) = srcPort) and (NetNtohs(rxHdr^.srcPort) = port) and
+                       (srcIp[0] = remoteIp[0]) and (srcIp[1] = remoteIp[1]) and
+                       (srcIp[2] = remoteIp[2]) and (srcIp[3] = remoteIp[3]) then
+                        rxFlags := rxHdr^.flags;
+                        if (rxFlags and TCP_RST) <> 0 then
+                            return false;
+                        end if;
+                        if ((rxFlags and TCP_SYN) <> 0) and ((rxFlags and TCP_ACK) <> 0) then
+                            sndSeq := sndSeq + 1;
+                            rcvNext := NetNtohl(rxHdr^.seqNum) + 1;
+                            connected := true;
+                            break;
+                        end if;
+                    end if;
+                end if;
+            else
+                HaltCpu();
+            end if;
+        end unsafe;
+    end while;
+
+    if not connected then
+        return false;
+    end if;
+
+    // 2. Complete handshake with ACK
+    TcpSendSegment(remoteIp[0], remoteIp[1], remoteIp[2], remoteIp[3],
+                   srcPort, port, sndSeq, rcvNext, TCP_ACK, 0, 0);
+
+    // 3. Build and transmit HTTP/1.0 GET request
+    reqLen := 0;
+    unsafe
+        TcpAppendCStr(SpanFromArray(TcpReqBuf), @reqLen, "GET ");
+        if (path.len as Int32) = 0 then
+            TcpAppendCStr(SpanFromArray(TcpReqBuf), @reqLen, "/");
+        else
+            TcpAppendSpan(SpanFromArray(TcpReqBuf), @reqLen, path);
+        end if;
+        TcpAppendCStr(SpanFromArray(TcpReqBuf), @reqLen, " HTTP/1.0\r\nHost: ");
+        TcpAppendSpan(SpanFromArray(TcpReqBuf), @reqLen, host);
+        TcpAppendCStr(SpanFromArray(TcpReqBuf), @reqLen, "\r\nUser-Agent: KernelSafira/1.7\r\nConnection: close\r\n\r\n");
+
+        if not TcpSendSegment(remoteIp[0], remoteIp[1], remoteIp[2], remoteIp[3],
+                              srcPort, port, sndSeq, rcvNext, TCP_PSH or TCP_ACK,
+                              AddrOf(@TcpReqBuf[0]), reqLen) then
+            return false;
+        end if;
+    end unsafe;
+    sndSeq := sndSeq + (reqLen as UInt32);
+
+    // 4. Receive HTTP response body
+    totalBytes := 0;
+    lastDataTick := PitGetTicks();
+    startTick := lastDataTick;
+    while ((PitGetTicks() - startTick) < 500) and ((PitGetTicks() - lastDataTick) < 150) do
+        rxLen := 0;
+        unsafe
+            if NetPollIpv4(IP_PROTO_TCP, SpanFromArray(srcIp), AddrOf(@TcpRxBuf[0]), 1480, @rxLen) then
+                if rxLen >= 20 then
+                    rxHdr := PtrFromAddr<TcpHeader>(AddrOf(@TcpRxBuf[0]));
+                    if (NetNtohs(rxHdr^.dstPort) = srcPort) and (NetNtohs(rxHdr^.srcPort) = port) then
+                        rxFlags := rxHdr^.flags;
+                        hdrBytes := (((rxHdr^.dataOff shr 4) and $0F) as Int32) * 4;
+                        if (hdrBytes >= 20) and (hdrBytes <= rxLen) then
+                            dataLen := rxLen - hdrBytes;
+                            segSeq := NetNtohl(rxHdr^.seqNum);
+                            if (dataLen > 0) and (segSeq = rcvNext) then
+                                copyN := dataLen;
+                                if (totalBytes + copyN) > (dstBuf.len as Int32) then
+                                    copyN := (dstBuf.len as Int32) - totalBytes;
+                                end if;
+                                i := 0;
+                                while i < copyN do
+                                    dstBuf[totalBytes + i] := TcpRxBuf[hdrBytes + i];
+                                    i := i + 1;
+                                end while;
+                                totalBytes := totalBytes + copyN;
+                                rcvNext := rcvNext + (dataLen as UInt32);
+                                lastDataTick := PitGetTicks();
+                                TcpSendSegment(remoteIp[0], remoteIp[1], remoteIp[2], remoteIp[3],
+                                               srcPort, port, sndSeq, rcvNext, TCP_ACK, 0, 0);
+                            end if;
+                            if (rxFlags and TCP_FIN) <> 0 then
+                                rcvNext := rcvNext + 1;
+                                TcpSendSegment(remoteIp[0], remoteIp[1], remoteIp[2], remoteIp[3],
+                                               srcPort, port, sndSeq, rcvNext, TCP_FIN or TCP_ACK, 0, 0);
+                                break;
+                            end if;
+                            if (rxFlags and TCP_RST) <> 0 then
+                                break;
+                            end if;
+                        end if;
+                    end if;
+                end if;
+            else
+                HaltCpu();
+            end if;
+        end unsafe;
+    end while;
+
+    unsafe
+        if outLen <> nil then
+            outLen^ := totalBytes;
+        end if;
+    end unsafe;
+    return totalBytes > 0;
+end TcpHttpGet;
+
+end tcp.

@@ -1,0 +1,58 @@
+module gfx_demo;
+
+interface
+
+import libuser;
+
+export extern c function user_main return Int32;
+
+implementation
+
+var
+    // Module-level buffer (.bss) so the 4 KB tile never sits on the 4 KB user stack.
+    TileBuf: array[1024] of UInt32;
+
+export extern c function user_main return Int32 is
+var
+    info: FbUserInfo := Default(FbUserInfo);
+    r: Int32;
+    c: Int32;
+    blitted: UInt64;
+begin
+    if SysFbInfo(AddrOf(@info)) <> 0 then
+        SysWriteLn("[GFX-DEMO] SYS_FB_INFO failed.");
+        return 1;
+    end if;
+
+    if (info.width <> 640) or (info.height <> 480) or (info.bpp <> 32) or ((info.flags and 1) = 0) then
+        SysWriteLn("[GFX-DEMO] Unexpected framebuffer mode.");
+        return 2;
+    end if;
+
+    // Build a 32x32 sapphire/cyan checkerboard tile
+    r := 0;
+    while r < 32 do
+        c := 0;
+        while c < 32 do
+            if (((r div 8) + (c div 8)) and 1) = 0 then
+                TileBuf[(r * 32) + c] := $0038BDF8;
+            else
+                TileBuf[(r * 32) + c] := $001E3A5F;
+            end if;
+            c := c + 1;
+        end while;
+        r := r + 1;
+    end while;
+    TileBuf[0] := $0038BDF8;
+
+    blitted := SysFbBlit(592, 432, 32, 32, AddrOf(@TileBuf[0]), 1);
+    if blitted <> 1024 then
+        SysWriteLn("[GFX-DEMO] SYS_FB_BLIT failed.");
+        return 3;
+    end if;
+
+    SysWriteLn("[GFX-DEMO] Ring 3 SYS_FB_INFO (640x480x32) + SYS_FB_BLIT 32x32 OK.");
+    return 0;
+end user_main;
+
+end gfx_demo.

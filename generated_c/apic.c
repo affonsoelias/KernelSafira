@@ -15,6 +15,10 @@
 static inline uint32_t DelSafeAtomicLoad_UInt32(void* p) { return __atomic_load_n((uint32_t*)p, __ATOMIC_SEQ_CST); }
 static inline void DelSafeAtomicStore_UInt32(void* p, uint32_t v) { __atomic_store_n((uint32_t*)p, v, __ATOMIC_SEQ_CST); }
 static inline uint32_t DelSafeAtomicFetchAdd_UInt32(void* p, uint32_t d) { return __atomic_fetch_add((uint32_t*)p, d, __ATOMIC_SEQ_CST); }
+static inline uint64_t DelSafeAtomicLoad_UInt64(void* p) { return __atomic_load_n((uint64_t*)p, __ATOMIC_SEQ_CST); }
+static inline uint64_t DelSafeAtomicFetchAdd_UInt64(void* p, uint64_t d) { return __atomic_fetch_add((uint64_t*)p, d, __ATOMIC_SEQ_CST); }
+static inline uintptr_t DelSafeAtomicLoad_USize(void* p) { return __atomic_load_n((uintptr_t*)p, __ATOMIC_SEQ_CST); }
+static inline void DelSafeAtomicStore_USize(void* p, uintptr_t v) { __atomic_store_n((uintptr_t*)p, v, __ATOMIC_SEQ_CST); }
 static inline void DelSafeMemoryFence(void) { __atomic_thread_fence(__ATOMIC_SEQ_CST); }
 static inline void DelSafeCpuRelax(void) {
 #if defined(__x86_64__) || defined(__i386__)
@@ -27,23 +31,37 @@ static inline void DelSafeCpuRelax(void) {
 }
 
 static bool ApicEnabled;
+static bool IoApicActive;
+static bool PerCpuReady;
 static uintptr_t LapicBase;
 static uintptr_t IoApicBase;
 static uint32_t IoApicMaxRedir;
 static uint8_t BspApicId;
+static uintptr_t SharedIdtPtrAddr;
+static uint32_t LapicTimerInitVal;
 static TSpinLock SmpTestLock;
 static uint32_t SmpOnlineCount;
 static uint32_t SmpGoFlag;
 static uint32_t SmpDoneCount;
+static uint32_t SmpSchedStart;
 static uint64_t SmpSharedCounter;
+static TPerCpuBlock PerCpuBlocks[4];
+static uint64_t ApIdleSeq[4];
+static uintptr_t TlbShootdownAddr;
+static uint32_t TlbShootdownAck;
+static TSpinLock TlbLock;
 
 static TSpinLock* SmpLockPtr(void);
+static TSpinLock* TlbLockPtr(void);
 static uint32_t* SmpOnlinePtr(void);
 static uint32_t* SmpGoPtr(void);
 static uint32_t* SmpDonePtr(void);
 static uint32_t LapicRead(uintptr_t regOffset);
 static void LapicWrite(uintptr_t regOffset, uint32_t val);
 static uint32_t IoApicRead(uint32_t reg);
+static void IoApicWrite(uint32_t reg, uint32_t val);
+static void IoApicRouteIrq(uint32_t gsi, uint8_t vec, uint8_t destApicId);
+static void ApicWriteGsBase(uint32_t cpuIdx);
 static void WaitPitTicks(uint64_t ticks);
 static void WriteMailboxQword(uintptr_t offset, uint64_t val);
 static void CopyTrampoline(void);
@@ -53,19 +71,45 @@ extern uintptr_t ApTrampolineAddr(void) __asm__("ap_trampoline_addr");
 
 extern uintptr_t ApTrampolineSize(void) __asm__("ap_trampoline_size");
 
+extern void CpuWrmsr(uint32_t msr, uint64_t val) __asm__("cpu_wrmsr");
+
+extern uint32_t CpuReadGsU32(uintptr_t off) __asm__("cpu_read_gs_u32");
+
+extern void ApicIdtLoad(uintptr_t ptrAddr) __asm__("idt_load");
+
+extern void ApicFpuInit(void) __asm__("fpu_init");
+
+extern void ApicInvlpg(uintptr_t virtAddr) __asm__("vmm_invlpg");
+
 void ApicInit(void) {
     int32_t cpuCount;
     int32_t i;
+    int32_t j;
+    uint32_t nextCpuIdx;
     uint8_t targetId;
     uintptr_t stackBase;
     uint32_t prevOnline;
     uint64_t startTick;
     uint32_t expectedDone;
     ApicEnabled = false;
+    IoApicActive = false;
+    PerCpuReady = false;
     LapicBase = 0;
     IoApicBase = 0;
     IoApicMaxRedir = 0;
     BspApicId = 0;
+    LapicTimerInitVal = 1000000;
+    TlbShootdownAddr = 0;
+    TlbShootdownAck = 0;
+    SpinLockInit(TlbLockPtr());
+    for (j = 0; j <= (APIC_MAX_CPUS - 1); j++) {
+        PerCpuBlocks[j].cpuIdx = ((uint32_t)(j));
+        PerCpuBlocks[j].apicId = 0;
+        PerCpuBlocks[j].lapicTicks = 0;
+        PerCpuBlocks[j].ipiCount = 0;
+        PerCpuBlocks[j].schedRuns = 0;
+        ApIdleSeq[j] = 0;
+    }
     if ((!AcpiIsPresent())) {
         return;
     }
@@ -92,6 +136,10 @@ void ApicInit(void) {
     LapicWrite(LAPIC_REG_TPR, 0);
     LapicWrite(LAPIC_REG_SVR, LAPIC_SVR_ENABLE);
     BspApicId = ((uint8_t)((LapicRead(LAPIC_REG_ID) >> 24)));
+    PerCpuBlocks[0].cpuIdx = 0;
+    PerCpuBlocks[0].apicId = ((uint32_t)(BspApicId));
+    ApicWriteGsBase(0);
+    PerCpuReady = true;
     ApicEnabled = true;
     SpinLockInit(SmpLockPtr());
     // unsafe block
@@ -99,13 +147,17 @@ void ApicInit(void) {
         DelSafeAtomicStore_UInt32((void*)(SmpOnlinePtr()), (uint32_t)(1));
         DelSafeAtomicStore_UInt32((void*)(SmpGoPtr()), (uint32_t)(0));
         DelSafeAtomicStore_UInt32((void*)(SmpDonePtr()), (uint32_t)(0));
+        DelSafeAtomicStore_UInt32((void*)((&(SmpSchedStart))), (uint32_t)(0));
     }
     SmpSharedCounter = 0;
     CopyTrampoline();
+    nextCpuIdx = 1;
     cpuCount = AcpiGetCpuCount();
     for (i = 0; i <= (cpuCount - 1); i++) {
         targetId = AcpiGetCpuApicId(i);
-        if ((targetId != BspApicId)) {
+        if (((targetId != BspApicId) && (nextCpuIdx < APIC_MAX_CPUS))) {
+            PerCpuBlocks[nextCpuIdx].cpuIdx = nextCpuIdx;
+            PerCpuBlocks[nextCpuIdx].apicId = ((uint32_t)(targetId));
             stackBase = PmmAllocContiguous(AP_STACK_PAGES);
             if ((stackBase != 0)) {
                 // unsafe block
@@ -143,6 +195,12 @@ void ApicInit(void) {
                         }
                     }
                 }
+                // unsafe block
+                {
+                    if ((DelSafeAtomicLoad_UInt32((void*)(SmpOnlinePtr())) > prevOnline)) {
+                        nextCpuIdx = (nextCpuIdx + 1);
+                    }
+                }
             }
         }
     }
@@ -163,9 +221,250 @@ void ApicInit(void) {
     DelSafeMemoryFence();
 }
 
+void ApicSetIdtPtr(uintptr_t ptrAddr) {
+    SharedIdtPtrAddr = ptrAddr;
+    DelSafeMemoryFence();
+}
+
 bool ApicIsEnabled(void) {
     bool result = {0};
     return ApicEnabled;
+    return result;
+}
+
+bool ApicIsIoApicActive(void) {
+    bool result = {0};
+    return IoApicActive;
+    return result;
+}
+
+bool ApicEnableIoApic(void) {
+    bool result = {0};
+    if ((((!ApicEnabled) || (IoApicBase == 0)) || (IoApicMaxRedir < 2))) {
+        return false;
+    }
+    DisableInterrupts();
+    PicMaskAll();
+    IoApicRouteIrq(AcpiGetIrqGsi(0), 32, BspApicId);
+    IoApicRouteIrq(AcpiGetIrqGsi(1), 33, BspApicId);
+    IoApicRouteIrq(AcpiGetIrqGsi(12), 44, BspApicId);
+    IoApicActive = true;
+    DelSafeMemoryFence();
+    EnableInterrupts();
+    return true;
+    return result;
+}
+
+void ApicStartTimers(void) {
+    uint32_t elapsed;
+    uint32_t initCnt;
+    if ((!ApicEnabled)) {
+        return;
+    }
+    LapicWrite(LAPIC_REG_TMR_DIV, 3);
+    LapicWrite(LAPIC_REG_LVT_TMR, 0x00010000);
+    LapicWrite(LAPIC_REG_TMR_INIT, 0xFFFFFFFF);
+    WaitPitTicks(2);
+    elapsed = (0xFFFFFFFF - LapicRead(LAPIC_REG_TMR_CURR));
+    initCnt = (elapsed >> 1);
+    if ((initCnt < 20000)) {
+        initCnt = 20000;
+    }
+    if ((initCnt > 50000000)) {
+        initCnt = 50000000;
+    }
+    LapicTimerInitVal = initCnt;
+    LapicWrite(LAPIC_REG_TMR_DIV, 3);
+    LapicWrite(LAPIC_REG_LVT_TMR, (0x00020000 | APIC_VEC_TIMER));
+    LapicWrite(LAPIC_REG_TMR_INIT, LapicTimerInitVal);
+    DelSafeMemoryFence();
+    // unsafe block
+    {
+        DelSafeAtomicStore_UInt32((void*)((&(SmpSchedStart))), (uint32_t)(1));
+    }
+    DelSafeMemoryFence();
+}
+
+void ApicSendEoi(void) {
+    if (ApicEnabled) {
+        LapicWrite(LAPIC_REG_EOI, 0);
+    }
+}
+
+void ApicOnTimerTick(uint32_t cpuIdx) {
+    if ((cpuIdx < APIC_MAX_CPUS)) {
+        // unsafe block
+        {
+            DelSafeAtomicFetchAdd_UInt64((void*)((&(PerCpuBlocks[cpuIdx].lapicTicks))), (uint64_t)(1));
+        }
+    }
+}
+
+void ApicOnIpi(uint32_t cpuIdx) {
+    uintptr_t addr;
+    if ((cpuIdx < APIC_MAX_CPUS)) {
+        // unsafe block
+        {
+            DelSafeAtomicFetchAdd_UInt64((void*)((&(PerCpuBlocks[cpuIdx].ipiCount))), (uint64_t)(1));
+        }
+    }
+    // unsafe block
+    {
+        addr = DelSafeAtomicLoad_USize((void*)((&(TlbShootdownAddr))));
+    }
+    if ((addr != 0)) {
+        ApicInvlpg(addr);
+        // unsafe block
+        {
+            DelSafeAtomicFetchAdd_UInt32((void*)((&(TlbShootdownAck))), (uint32_t)(1));
+        }
+    }
+}
+
+void ApicSendIpi(uint32_t targetCpuIdx, uint8_t vec) {
+    uint32_t targetApic;
+    if (((!ApicEnabled) || (targetCpuIdx >= APIC_MAX_CPUS))) {
+        return;
+    }
+    targetApic = PerCpuBlocks[targetCpuIdx].apicId;
+    while (((LapicRead(LAPIC_REG_ICR_LO) & 0x1000) != 0)) {
+        DelSafeCpuRelax();
+    }
+    LapicWrite(LAPIC_REG_ICR_HI, (targetApic << 24));
+    LapicWrite(LAPIC_REG_ICR_LO, (((uint32_t)(vec)) | 0x4000));
+}
+
+void ApicSendTlbShootdown(uintptr_t virtAddr) {
+    uint32_t online;
+    uint32_t selfIdx;
+    uint32_t i;
+    uint32_t expected;
+    int32_t guard;
+    uintptr_t flags;
+    if ((!ApicEnabled)) {
+        return;
+    }
+    online = ApicGetOnlineCpuCount();
+    if ((online <= 1)) {
+        return;
+    }
+    selfIdx = ApicGetCurrentCpuIdx();
+    flags = SpinLockAcquireIrqSave(TlbLockPtr());
+    // unsafe block
+    {
+        DelSafeAtomicStore_USize((void*)((&(TlbShootdownAddr))), (uintptr_t)(virtAddr));
+        DelSafeAtomicStore_UInt32((void*)((&(TlbShootdownAck))), (uint32_t)(0));
+    }
+    DelSafeMemoryFence();
+    expected = 0;
+    for (i = 0; i <= (online - 1); i++) {
+        if (((i != selfIdx) && (i < APIC_MAX_CPUS))) {
+            ApicSendIpi(i, APIC_VEC_IPI);
+            expected = (expected + 1);
+        }
+    }
+    guard = 0;
+    // unsafe block
+    {
+        while (((DelSafeAtomicLoad_UInt32((void*)((&(TlbShootdownAck)))) < expected) && (guard < 1000000))) {
+            DelSafeCpuRelax();
+            guard = (guard + 1);
+        }
+        DelSafeAtomicStore_USize((void*)((&(TlbShootdownAddr))), (uintptr_t)(0));
+    }
+    DelSafeMemoryFence();
+    SpinLockReleaseIrqRestore(TlbLockPtr(), flags);
+}
+
+void ApicRecordSchedRun(uint32_t cpuIdx) {
+    if ((cpuIdx < APIC_MAX_CPUS)) {
+        // unsafe block
+        {
+            DelSafeAtomicFetchAdd_UInt64((void*)((&(PerCpuBlocks[cpuIdx].schedRuns))), (uint64_t)(1));
+        }
+    }
+}
+
+uint32_t ApicGetCurrentCpuIdx(void) {
+    uint32_t result = {0};
+    if ((!PerCpuReady)) {
+        return 0;
+    }
+    return CpuReadGsU32(0);
+    return result;
+}
+
+uintptr_t ApicGetPerCpuAddr(uint32_t cpuIdx) {
+    uintptr_t result = {0};
+    if ((cpuIdx >= APIC_MAX_CPUS)) {
+        return 0;
+    }
+    return ((uintptr_t)((&(PerCpuBlocks[cpuIdx]))));
+    return result;
+}
+
+uint64_t ApicGetLapicTicks(uint32_t cpuIdx) {
+    uint64_t result = {0};
+    uint64_t res;
+    if ((cpuIdx >= APIC_MAX_CPUS)) {
+        return 0;
+    }
+    // unsafe block
+    {
+        res = DelSafeAtomicLoad_UInt64((void*)((&(PerCpuBlocks[cpuIdx].lapicTicks))));
+    }
+    return res;
+    return result;
+}
+
+uint64_t ApicGetIpiCount(uint32_t cpuIdx) {
+    uint64_t result = {0};
+    uint64_t res;
+    if ((cpuIdx >= APIC_MAX_CPUS)) {
+        return 0;
+    }
+    // unsafe block
+    {
+        res = DelSafeAtomicLoad_UInt64((void*)((&(PerCpuBlocks[cpuIdx].ipiCount))));
+    }
+    return res;
+    return result;
+}
+
+uint64_t ApicGetCpuSchedRuns(uint32_t cpuIdx) {
+    uint64_t result = {0};
+    uint64_t res;
+    if ((cpuIdx >= APIC_MAX_CPUS)) {
+        return 0;
+    }
+    // unsafe block
+    {
+        res = DelSafeAtomicLoad_UInt64((void*)((&(PerCpuBlocks[cpuIdx].schedRuns))));
+    }
+    return res;
+    return result;
+}
+
+uint32_t ApicGetCpuApicId(uint32_t cpuIdx) {
+    uint32_t result = {0};
+    if ((cpuIdx >= APIC_MAX_CPUS)) {
+        return 0;
+    }
+    return PerCpuBlocks[cpuIdx].apicId;
+    return result;
+}
+
+uint64_t ApicGetIdleSeq(uint32_t cpuIdx) {
+    uint64_t result = {0};
+    uint64_t res;
+    if ((cpuIdx >= APIC_MAX_CPUS)) {
+        return 0;
+    }
+    // unsafe block
+    {
+        res = DelSafeAtomicLoad_UInt64((void*)((&(ApIdleSeq[cpuIdx]))));
+    }
+    return res;
     return result;
 }
 
@@ -211,10 +510,14 @@ uint64_t ApicGetSmpCounter(void) {
 }
 
 DELSAFE_EXPORT void ApMain(uint64_t apicId) {
-    uint64_t unusedId;
-    unusedId = apicId;
-    if ((unusedId > 0xFFFFFFFF)) {
-        HaltForever();
+    uint32_t cpuIdx;
+    uint32_t i;
+    cpuIdx = 1;
+    for (i = 0; i <= (APIC_MAX_CPUS - 1); i++) {
+        if ((PerCpuBlocks[i].apicId == ((uint32_t)(apicId)))) {
+            cpuIdx = i;
+            break;
+        }
     }
     LapicWrite(LAPIC_REG_TPR, 0);
     LapicWrite(LAPIC_REG_SVR, LAPIC_SVR_ENABLE);
@@ -235,7 +538,32 @@ DELSAFE_EXPORT void ApMain(uint64_t apicId) {
     {
         DelSafeAtomicFetchAdd_UInt32((void*)(SmpDonePtr()), (uint32_t)(1));
     }
-    HaltForever();
+    // unsafe block
+    {
+        while ((DelSafeAtomicLoad_UInt32((void*)((&(SmpSchedStart)))) == 0)) {
+            DelSafeCpuRelax();
+        }
+    }
+    GdtLoadForCpu(cpuIdx);
+    ApicWriteGsBase(cpuIdx);
+    if ((SharedIdtPtrAddr != 0)) {
+        ApicIdtLoad(SharedIdtPtrAddr);
+    }
+    ApicFpuInit();
+    LapicWrite(LAPIC_REG_TMR_DIV, 3);
+    LapicWrite(LAPIC_REG_LVT_TMR, (0x00020000 | APIC_VEC_TIMER));
+    LapicWrite(LAPIC_REG_TMR_INIT, LapicTimerInitVal);
+    DelSafeMemoryFence();
+    EnableInterrupts();
+    while (true) {
+        if ((cpuIdx < APIC_MAX_CPUS)) {
+            // unsafe block
+            {
+                DelSafeAtomicFetchAdd_UInt64((void*)((&(ApIdleSeq[cpuIdx]))), (uint64_t)(1));
+            }
+        }
+        HaltCpu();
+    }
 }
 
 static TSpinLock* SmpLockPtr(void) {
@@ -244,6 +572,17 @@ static TSpinLock* SmpLockPtr(void) {
     // unsafe block
     {
         p = ((TSpinLock*)(uintptr_t)(((uintptr_t)((&(SmpTestLock))))));
+    }
+    return p;
+    return result;
+}
+
+static TSpinLock* TlbLockPtr(void) {
+    TSpinLock* result = {0};
+    TSpinLock* p = NULL;
+    // unsafe block
+    {
+        p = ((TSpinLock*)(uintptr_t)(((uintptr_t)((&(TlbLock))))));
     }
     return p;
     return result;
@@ -318,6 +657,36 @@ static uint32_t IoApicRead(uint32_t reg) {
     }
     return res;
     return result;
+}
+
+static void IoApicWrite(uint32_t reg, uint32_t val) {
+    uint32_t* selPtr = NULL;
+    uint32_t* winPtr = NULL;
+    // unsafe block
+    {
+        selPtr = ((uint32_t*)(uintptr_t)(IoApicBase));
+        winPtr = ((uint32_t*)(uintptr_t)((IoApicBase + 0x10)));
+        ((*(volatile uint32_t*)(selPtr)) = (reg));
+        ((*(volatile uint32_t*)(winPtr)) = (val));
+    }
+}
+
+static void IoApicRouteIrq(uint32_t gsi, uint8_t vec, uint8_t destApicId) {
+    uint32_t redLo;
+    uint32_t redHi;
+    if (((IoApicBase == 0) || (gsi >= IoApicMaxRedir))) {
+        return;
+    }
+    redLo = (0x10 + (gsi * 2));
+    redHi = (redLo + 1);
+    IoApicWrite(redHi, (((uint32_t)(destApicId)) << 24));
+    IoApicWrite(redLo, ((uint32_t)(vec)));
+}
+
+static void ApicWriteGsBase(uint32_t cpuIdx) {
+    if ((cpuIdx < APIC_MAX_CPUS)) {
+        CpuWrmsr(((uint32_t)(0xC0000101)), ((uint64_t)(((uintptr_t)((&(PerCpuBlocks[cpuIdx])))))));
+    }
 }
 
 static void WaitPitTicks(uint64_t ticks) {

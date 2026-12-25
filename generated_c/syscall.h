@@ -9,8 +9,13 @@
 #include "serial.h"
 #include "console.h"
 #include "pit.h"
+#include "pmm.h"
+#include "apic.h"
 #include "keyboard.h"
+#include "fb.h"
 #include "vmm.h"
+#include "vfs.h"
+#include "elf64.h"
 #include "sched.h"
 #include "pipe.h"
 
@@ -35,8 +40,22 @@ static const int32_t SYS_PIPE = 8;
 static const int32_t SYS_READ_FD = 9;
 static const int32_t SYS_WRITE_FD = 10;
 static const int32_t SYS_CLOSE_FD = 11;
+static const int32_t SYS_GET_ARGS = 12;
+static const int32_t SYS_FILE_READ = 13;
+static const int32_t SYS_FILE_WRITE = 14;
+static const int32_t SYS_CONSOLE_CTRL = 15;
+static const int32_t SYS_FB_INFO = 16;
+static const int32_t SYS_FB_BLIT = 17;
+static const int32_t SYS_OPEN = 18;
+static const int32_t SYS_STAT = 19;
+static const int32_t SYS_WAITPID = 20;
+static const int32_t SYS_SPAWN = 21;
+static const int32_t SYS_SBRK = 22;
+static const int32_t SYS_SYSINFO = 23;
 
 void SyscallInit(void);
+void SyscallSetCaptureTarget(uintptr_t bufAddr, uintptr_t lenPtrAddr, int32_t capacity);
+void SyscallClearCaptureTarget(void);
 uintptr_t SyscallDispatch(uintptr_t frameAddr);
 int32_t SyscallSpawnUserDemo(void);
 uint64_t SyscallGetTotalCount(void);
@@ -49,6 +68,8 @@ uint64_t SyscallGetSleepCount(void);
 uint64_t SyscallGetPipeCount(void);
 uint64_t SyscallGetReadFdCount(void);
 uint64_t SyscallGetWriteFdCount(void);
+uint64_t SyscallGetFbCount(void);
+uint64_t SyscallGetPosixCount(void);
 int32_t SyscallGetLastExitCode(void);
 
 #endif // DELSAFE_SYSCALL_H

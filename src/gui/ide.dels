@@ -1,0 +1,1121 @@
+module ide;
+
+interface
+
+import vfs;
+import fb;
+import keyboard;
+
+const
+    IDE_ACT_NONE      = 0;
+    IDE_ACT_COMPILE   = 1;
+    IDE_ACT_RUN       = 2;
+    IDE_ACT_BUILD_RUN = 3;
+
+    IDE_MODE_EDIT     = 0;
+    IDE_MODE_OPEN     = 1;
+
+    IDE_MAX_LINES     = 64;
+    IDE_LINE_COLS     = 64;
+    IDE_OUT_LINES     = 16;
+    IDE_OUT_COLS      = 64;
+
+procedure IdeInit;
+procedure IdeNewTemplate;
+function IdeLoadFile(pathSpan: Span<UInt8>) return Bool;
+function IdeSaveFile return Bool;
+procedure IdeClearOutput;
+procedure IdeAppendOutput(bufAddr: USize; len: Int32);
+function IdeOutputContains(needle: CStr) return Bool;
+function IdeBuildCompileCmd(outBuf: Span<UInt8>) return Int32;
+function IdeBuildRunCmd(outBuf: Span<UInt8>) return Int32;
+procedure IdeRender(wx: Int32; wy: Int32; ww: Int32; wh: Int32; focused: Bool);
+function IdeHandleClick(wx: Int32; wy: Int32; ww: Int32; wh: Int32; mx: Int32; my: Int32) return Int32;
+function IdeHandleKey(ch: Char) return Int32;
+function IdeGetLineCount return Int32;
+function IdeGetCurLine return Int32;
+function IdeGetCurCol return Int32;
+function IdeGetMode return Int32;
+function IdeIsDirty return Bool;
+
+implementation
+
+const
+    IDE_BG          = $000B1220;
+    IDE_GUTTER_BG   = $00111A2E;
+    IDE_BAR_BG      = $00162236;
+    IDE_BTN_BG      = $001E293B;
+    IDE_OUT_BG      = $00070C17;
+    IDE_BORDER      = $00334155;
+    IDE_CUR_LINE_BG = $00162642;
+
+    IDE_TEXT_FG     = $00E2E8F0;
+    IDE_TEXT_DIM    = $0064748B;
+    IDE_KW_FG       = $0038BDF8;
+    IDE_BUILTIN_FG  = $004ADE80;
+    IDE_STR_FG      = $00FBBF24;
+    IDE_COM_FG      = $0034D399;
+    IDE_NUM_FG      = $00C084FC;
+    IDE_ERR_FG      = $00EF4444;
+
+    IDE_ROW_H       = 16;
+    IDE_GUTTER_W    = 36;
+
+var
+    IdeLines: array[4096] of UInt8;
+    IdeLineLen: array[64] of Int32;
+    IdeLineCount: Int32;
+    IdeCurLine: Int32;
+    IdeCurCol: Int32;
+    IdeScrollLine: Int32;
+    IdeDirty: Bool;
+    IdeMode: Int32;
+
+    IdeFilename: array[48] of UInt8;
+    IdeFilenameLen: Int32;
+    IdePromptBuf: array[48] of UInt8;
+    IdePromptLen: Int32;
+    IdeStatus: array[48] of UInt8;
+    IdeStatusLen: Int32;
+
+    IdeOutBuf: array[1024] of UInt8;
+    IdeOutLen: array[16] of Int32;
+    IdeOutCount: Int32;
+
+    IdeFileBuf: array[4096] of UInt8;
+
+procedure IdeSetStatus(msg: CStr) is
+var
+    i: Int32;
+begin
+    i := 0;
+    while (msg[i] <> '\0') and (i < 47) do
+        IdeStatus[i] := msg[i] as UInt8;
+        i := i + 1;
+    end while;
+    IdeStatus[i] := 0;
+    IdeStatusLen := i;
+end IdeSetStatus;
+
+procedure IdeSetFilenameCStr(name: CStr) is
+var
+    i: Int32;
+begin
+    i := 0;
+    while (name[i] <> '\0') and (i < 47) do
+        IdeFilename[i] := name[i] as UInt8;
+        i := i + 1;
+    end while;
+    IdeFilename[i] := 0;
+    IdeFilenameLen := i;
+end IdeSetFilenameCStr;
+
+procedure IdeClearLineSlot(lineIdx: Int32) is
+var
+    base: Int32;
+    i: Int32;
+begin
+    if (lineIdx < 0) or (lineIdx >= IDE_MAX_LINES) then
+        return;
+    end if;
+    base := lineIdx * IDE_LINE_COLS;
+    for i := 0 to IDE_LINE_COLS - 1 do
+        IdeLines[base + i] := 32;
+    end for;
+    IdeLineLen[lineIdx] := 0;
+end IdeClearLineSlot;
+
+procedure IdeSetLineCStr(lineIdx: Int32; text: CStr) is
+var
+    base: Int32;
+    i: Int32;
+begin
+    if (lineIdx < 0) or (lineIdx >= IDE_MAX_LINES) then
+        return;
+    end if;
+    IdeClearLineSlot(lineIdx);
+    base := lineIdx * IDE_LINE_COLS;
+    i := 0;
+    while (text[i] <> '\0') and (i < IDE_LINE_COLS) do
+        IdeLines[base + i] := text[i] as UInt8;
+        i := i + 1;
+    end while;
+    IdeLineLen[lineIdx] := i;
+end IdeSetLineCStr;
+
+procedure IdeClearOutput is
+var
+    i: Int32;
+begin
+    IdeOutCount := 0;
+    for i := 0 to IDE_OUT_LINES - 1 do
+        IdeOutLen[i] := 0;
+    end for;
+end IdeClearOutput;
+
+procedure IdePushOutputLine(srcAddr: USize; len: Int32) is
+var
+    n: Int32;
+    i: Int32;
+    row: Int32;
+    dstBase: Int32;
+    srcBase: Int32;
+    p: ^UInt8;
+    b: UInt8;
+begin
+    n := len;
+    if n < 0 then n := 0; end if;
+    if n > IDE_OUT_COLS then n := IDE_OUT_COLS; end if;
+
+    if IdeOutCount >= IDE_OUT_LINES then
+        row := 0;
+        while row < (IDE_OUT_LINES - 1) do
+            dstBase := row * IDE_OUT_COLS;
+            srcBase := (row + 1) * IDE_OUT_COLS;
+            for i := 0 to IDE_OUT_COLS - 1 do
+                IdeOutBuf[dstBase + i] := IdeOutBuf[srcBase + i];
+            end for;
+            IdeOutLen[row] := IdeOutLen[row + 1];
+            row := row + 1;
+        end while;
+        IdeOutCount := IDE_OUT_LINES - 1;
+    end if;
+
+    dstBase := IdeOutCount * IDE_OUT_COLS;
+    i := 0;
+    if (srcAddr <> 0) and (n > 0) then
+        unsafe
+            while i < n do
+                p := PtrFromAddr<UInt8>(srcAddr + (i as USize));
+                b := p^;
+                if (b >= 32) and (b <= 126) then
+                    IdeOutBuf[dstBase + i] := b;
+                else
+                    IdeOutBuf[dstBase + i] := 32;
+                end if;
+                i := i + 1;
+            end while;
+        end unsafe;
+    end if;
+    while i < IDE_OUT_COLS do
+        IdeOutBuf[dstBase + i] := 32;
+        i := i + 1;
+    end while;
+    IdeOutLen[IdeOutCount] := n;
+    IdeOutCount := IdeOutCount + 1;
+end IdePushOutputLine;
+
+procedure IdeAppendOutput(bufAddr: USize; len: Int32) is
+var
+    lineTmp: array[64] of UInt8 := Default(array[64] of UInt8);
+    lineLen: Int32;
+    i: Int32;
+    p: ^UInt8;
+    b: UInt8;
+begin
+    if (bufAddr = 0) or (len <= 0) then
+        return;
+    end if;
+    lineLen := 0;
+    i := 0;
+    while i < len do
+        unsafe
+            p := PtrFromAddr<UInt8>(bufAddr + (i as USize));
+            b := p^;
+        end unsafe;
+        if b = 13 then
+            // skip CR
+        else if b = 10 then
+            unsafe
+                IdePushOutputLine(AddrOf(@lineTmp[0]), lineLen);
+            end unsafe;
+            lineLen := 0;
+        else
+            lineTmp[lineLen] := b;
+            lineLen := lineLen + 1;
+            if lineLen >= 60 then
+                unsafe
+                    IdePushOutputLine(AddrOf(@lineTmp[0]), lineLen);
+                end unsafe;
+                lineLen := 0;
+            end if;
+        end if;
+        i := i + 1;
+    end while;
+    if lineLen > 0 then
+        unsafe
+            IdePushOutputLine(AddrOf(@lineTmp[0]), lineLen);
+        end unsafe;
+    end if;
+end IdeAppendOutput;
+
+function IdeBufContainsCStr(base: Int32; lineLen: Int32; needle: CStr; isOut: Bool) return Bool is
+var
+    nLen: Int32;
+    pos: Int32;
+    j: Int32;
+    ok: Bool;
+    chByte: UInt8;
+begin
+    nLen := 0;
+    while needle[nLen] <> '\0' do
+        nLen := nLen + 1;
+    end while;
+    if nLen = 0 then
+        return true;
+    end if;
+    if lineLen < nLen then
+        return false;
+    end if;
+    pos := 0;
+    while pos <= (lineLen - nLen) do
+        ok := true;
+        j := 0;
+        while j < nLen do
+            if isOut then
+                chByte := IdeOutBuf[base + pos + j];
+            else
+                chByte := IdeLines[base + pos + j];
+            end if;
+            if chByte <> (needle[j] as UInt8) then
+                ok := false;
+                break;
+            end if;
+            j := j + 1;
+        end while;
+        if ok then
+            return true;
+        end if;
+        pos := pos + 1;
+    end while;
+    return false;
+end IdeBufContainsCStr;
+
+function IdeOutputContains(needle: CStr) return Bool is
+var
+    r: Int32;
+begin
+    if needle = nil then
+        return false;
+    end if;
+    for r := 0 to IdeOutCount - 1 do
+        if IdeBufContainsCStr(r * IDE_OUT_COLS, IdeOutLen[r], needle, true) then
+            return true;
+        end if;
+    end for;
+    return false;
+end IdeOutputContains;
+
+procedure IdeNewTemplate is
+var
+    i: Int32;
+begin
+    for i := 0 to IDE_MAX_LINES - 1 do
+        IdeClearLineSlot(i);
+    end for;
+    IdeSetFilenameCStr("ide_app.dels");
+    IdeSetLineCStr(0, "program ideapp;");
+    IdeSetLineCStr(1, "var x: Int64;");
+    IdeSetLineCStr(2, "begin");
+    IdeSetLineCStr(3, "    x := 42;");
+    IdeSetLineCStr(4, "    Print(\"[IDE] OK x=\");");
+    IdeSetLineCStr(5, "    PrintDec(x);");
+    IdeSetLineCStr(6, "    PrintLn(\"\");");
+    IdeSetLineCStr(7, "    Exit(x);");
+    IdeSetLineCStr(8, "end.");
+    IdeLineCount := 9;
+    IdeCurLine := 0;
+    IdeCurCol := 0;
+    IdeScrollLine := 0;
+    IdeDirty := true;
+    IdeMode := IDE_MODE_EDIT;
+    IdeClearOutput();
+    IdeSetStatus("New template ready.");
+end IdeNewTemplate;
+
+procedure IdeInit is
+begin
+    IdePromptLen := 0;
+    IdeNewTemplate();
+    IdeDirty := false;
+    IdeSetStatus("Ready (Ctrl+S=Save).");
+end IdeInit;
+
+function IdeLoadFile(pathSpan: Span<UInt8>) return Bool is
+var
+    nodeIdx: Int32;
+    size: USize;
+    got: USize;
+    i: Int32;
+    lineIdx: Int32;
+    colIdx: Int32;
+    b: UInt8;
+begin
+    nodeIdx := VfsFindBySpan(pathSpan);
+    if (nodeIdx < 0) or VfsIsDir(nodeIdx) then
+        IdeSetStatus("File not found.");
+        return false;
+    end if;
+
+    size := VfsGetNodeSize(nodeIdx);
+    if size > 4095 then
+        size := 4095;
+    end if;
+    got := 0;
+    if size > 0 then
+        unsafe
+            got := VfsRead(nodeIdx, 0, PtrFromAddr<UInt8>(AddrOf(@IdeFileBuf[0])), size);
+        end unsafe;
+    end if;
+
+    for i := 0 to IDE_MAX_LINES - 1 do
+        IdeClearLineSlot(i);
+    end for;
+
+    IdeFilenameLen := pathSpan.len as Int32;
+    if IdeFilenameLen > 47 then IdeFilenameLen := 47; end if;
+    for i := 0 to IdeFilenameLen - 1 do
+        IdeFilename[i] := pathSpan[i];
+    end for;
+    IdeFilename[IdeFilenameLen] := 0;
+
+    lineIdx := 0;
+    colIdx := 0;
+    i := 0;
+    while (i < (got as Int32)) and (lineIdx < IDE_MAX_LINES) do
+        b := IdeFileBuf[i];
+        if b = 13 then
+            // ignore CR
+        else if b = 10 then
+            IdeLineLen[lineIdx] := colIdx;
+            lineIdx := lineIdx + 1;
+            colIdx := 0;
+        else
+            if colIdx < IDE_LINE_COLS then
+                IdeLines[(lineIdx * IDE_LINE_COLS) + colIdx] := b;
+                colIdx := colIdx + 1;
+            else
+                IdeLineLen[lineIdx] := colIdx;
+                lineIdx := lineIdx + 1;
+                colIdx := 0;
+                if lineIdx < IDE_MAX_LINES then
+                    IdeLines[(lineIdx * IDE_LINE_COLS) + colIdx] := b;
+                    colIdx := 1;
+                end if;
+            end if;
+        end if;
+        i := i + 1;
+    end while;
+    if lineIdx < IDE_MAX_LINES then
+        IdeLineLen[lineIdx] := colIdx;
+        IdeLineCount := lineIdx + 1;
+    else
+        IdeLineCount := IDE_MAX_LINES;
+    end if;
+    if IdeLineCount < 1 then
+        IdeLineCount := 1;
+    end if;
+
+    IdeCurLine := 0;
+    IdeCurCol := 0;
+    IdeScrollLine := 0;
+    IdeDirty := false;
+    IdeMode := IDE_MODE_EDIT;
+    IdeSetStatus("Loaded.");
+    return true;
+end IdeLoadFile;
+
+function IdeSaveFile return Bool is
+var
+    pos: Int32;
+    r: Int32;
+    c: Int32;
+    base: Int32;
+    len: Int32;
+    nodeIdx: Int32;
+begin
+    if IdeFilenameLen <= 0 then
+        IdeSetStatus("No filename.");
+        return false;
+    end if;
+
+    pos := 0;
+    r := 0;
+    while (r < IdeLineCount) and (pos < 4094) do
+        base := r * IDE_LINE_COLS;
+        len := IdeLineLen[r];
+        c := 0;
+        while (c < len) and (pos < 4094) do
+            IdeFileBuf[pos] := IdeLines[base + c];
+            pos := pos + 1;
+            c := c + 1;
+        end while;
+        if r < (IdeLineCount - 1) then
+            IdeFileBuf[pos] := 10;
+            pos := pos + 1;
+        end if;
+        r := r + 1;
+    end while;
+
+    unsafe
+        nodeIdx := VfsCreateAndWrite(
+            SubSpan(SpanFromArray(IdeFilename), 0, IdeFilenameLen),
+            PtrFromAddr<UInt8>(AddrOf(@IdeFileBuf[0])),
+            pos as USize
+        );
+    end unsafe;
+
+    if nodeIdx < 0 then
+        IdeSetStatus("Save failed (read-only?).");
+        return false;
+    end if;
+    IdeDirty := false;
+    IdeSetStatus("Saved.");
+    return true;
+end IdeSaveFile;
+
+function IdeBuildElfName(outBuf: Span<UInt8>) return Int32 is
+var
+    stemLen: Int32;
+    i: Int32;
+    pos: Int32;
+    ext: CStr;
+begin
+    stemLen := IdeFilenameLen;
+    if (stemLen > 5) and
+       (IdeFilename[stemLen - 5] = 46) and
+       (IdeFilename[stemLen - 4] = 100) and
+       (IdeFilename[stemLen - 3] = 101) and
+       (IdeFilename[stemLen - 2] = 108) and
+       (IdeFilename[stemLen - 1] = 115) then
+        stemLen := stemLen - 5;
+    end if;
+    pos := 0;
+    i := 0;
+    while (i < stemLen) and (pos < ((outBuf.len as Int32) - 5)) do
+        outBuf[pos] := IdeFilename[i];
+        pos := pos + 1;
+        i := i + 1;
+    end while;
+    ext := ".elf";
+    i := 0;
+    while ext[i] <> '\0' do
+        outBuf[pos] := ext[i] as UInt8;
+        pos := pos + 1;
+        i := i + 1;
+    end while;
+    return pos;
+end IdeBuildElfName;
+
+function IdeBuildCompileCmd(outBuf: Span<UInt8>) return Int32 is
+var
+    pos: Int32;
+    i: Int32;
+    prefix: CStr;
+    elfBuf: array[48] of UInt8 := Default(array[48] of UInt8);
+    elfLen: Int32;
+begin
+    prefix := "compile ";
+    pos := 0;
+    while prefix[pos] <> '\0' do
+        outBuf[pos] := prefix[pos] as UInt8;
+        pos := pos + 1;
+    end while;
+    for i := 0 to IdeFilenameLen - 1 do
+        outBuf[pos] := IdeFilename[i];
+        pos := pos + 1;
+    end for;
+    outBuf[pos] := 32;
+    pos := pos + 1;
+    elfLen := IdeBuildElfName(SpanFromArray(elfBuf));
+    for i := 0 to elfLen - 1 do
+        outBuf[pos] := elfBuf[i];
+        pos := pos + 1;
+    end for;
+    if pos < (outBuf.len as Int32) then
+        outBuf[pos] := 0;
+    end if;
+    return pos;
+end IdeBuildCompileCmd;
+
+function IdeBuildRunCmd(outBuf: Span<UInt8>) return Int32 is
+var
+    pos: Int32;
+    i: Int32;
+    prefix: CStr;
+    elfBuf: array[48] of UInt8 := Default(array[48] of UInt8);
+    elfLen: Int32;
+begin
+    prefix := "exec ";
+    pos := 0;
+    while prefix[pos] <> '\0' do
+        outBuf[pos] := prefix[pos] as UInt8;
+        pos := pos + 1;
+    end while;
+    elfLen := IdeBuildElfName(SpanFromArray(elfBuf));
+    for i := 0 to elfLen - 1 do
+        outBuf[pos] := elfBuf[i];
+        pos := pos + 1;
+    end for;
+    if pos < (outBuf.len as Int32) then
+        outBuf[pos] := 0;
+    end if;
+    return pos;
+end IdeBuildRunCmd;
+
+function IdeGetLineCount return Int32 is
+begin
+    return IdeLineCount;
+end IdeGetLineCount;
+
+function IdeGetCurLine return Int32 is
+begin
+    return IdeCurLine;
+end IdeGetCurLine;
+
+function IdeGetCurCol return Int32 is
+begin
+    return IdeCurCol;
+end IdeGetCurCol;
+
+function IdeGetMode return Int32 is
+begin
+    return IdeMode;
+end IdeGetMode;
+
+function IdeIsDirty return Bool is
+begin
+    return IdeDirty;
+end IdeIsDirty;
+
+function IdeIsAlpha(b: UInt8) return Bool is
+begin
+    return ((b >= 65) and (b <= 90)) or ((b >= 97) and (b <= 122)) or (b = 95);
+end IdeIsAlpha;
+
+function IdeIsDigit(b: UInt8) return Bool is
+begin
+    return (b >= 48) and (b <= 57);
+end IdeIsDigit;
+
+function IdeTokEq(base: Int32; startCol: Int32; tokLen: Int32; lit: CStr) return Bool is
+var
+    litLen: Int32;
+    i: Int32;
+begin
+    litLen := 0;
+    while lit[litLen] <> '\0' do
+        litLen := litLen + 1;
+    end while;
+    if tokLen <> litLen then
+        return false;
+    end if;
+    for i := 0 to litLen - 1 do
+        if IdeLines[base + startCol + i] <> (lit[i] as UInt8) then
+            return false;
+        end if;
+    end for;
+    return true;
+end IdeTokEq;
+
+function IdeClassifyIdent(base: Int32; startCol: Int32; tokLen: Int32) return UInt32 is
+begin
+    if IdeTokEq(base, startCol, tokLen, "program") then return IDE_KW_FG; end if;
+    if IdeTokEq(base, startCol, tokLen, "module") then return IDE_KW_FG; end if;
+    if IdeTokEq(base, startCol, tokLen, "var") then return IDE_KW_FG; end if;
+    if IdeTokEq(base, startCol, tokLen, "const") then return IDE_KW_FG; end if;
+    if IdeTokEq(base, startCol, tokLen, "begin") then return IDE_KW_FG; end if;
+    if IdeTokEq(base, startCol, tokLen, "end") then return IDE_KW_FG; end if;
+    if IdeTokEq(base, startCol, tokLen, "if") then return IDE_KW_FG; end if;
+    if IdeTokEq(base, startCol, tokLen, "then") then return IDE_KW_FG; end if;
+    if IdeTokEq(base, startCol, tokLen, "else") then return IDE_KW_FG; end if;
+    if IdeTokEq(base, startCol, tokLen, "while") then return IDE_KW_FG; end if;
+    if IdeTokEq(base, startCol, tokLen, "do") then return IDE_KW_FG; end if;
+    if IdeTokEq(base, startCol, tokLen, "for") then return IDE_KW_FG; end if;
+    if IdeTokEq(base, startCol, tokLen, "to") then return IDE_KW_FG; end if;
+    if IdeTokEq(base, startCol, tokLen, "return") then return IDE_KW_FG; end if;
+    if IdeTokEq(base, startCol, tokLen, "and") then return IDE_KW_FG; end if;
+    if IdeTokEq(base, startCol, tokLen, "or") then return IDE_KW_FG; end if;
+    if IdeTokEq(base, startCol, tokLen, "not") then return IDE_KW_FG; end if;
+    if IdeTokEq(base, startCol, tokLen, "div") then return IDE_KW_FG; end if;
+    if IdeTokEq(base, startCol, tokLen, "mod") then return IDE_KW_FG; end if;
+    if IdeTokEq(base, startCol, tokLen, "Int64") then return IDE_KW_FG; end if;
+    if IdeTokEq(base, startCol, tokLen, "Int32") then return IDE_KW_FG; end if;
+    if IdeTokEq(base, startCol, tokLen, "UInt64") then return IDE_KW_FG; end if;
+    if IdeTokEq(base, startCol, tokLen, "Bool") then return IDE_KW_FG; end if;
+    if IdeTokEq(base, startCol, tokLen, "true") then return IDE_KW_FG; end if;
+    if IdeTokEq(base, startCol, tokLen, "false") then return IDE_KW_FG; end if;
+    if IdeTokEq(base, startCol, tokLen, "procedure") then return IDE_KW_FG; end if;
+    if IdeTokEq(base, startCol, tokLen, "function") then return IDE_KW_FG; end if;
+
+    if IdeTokEq(base, startCol, tokLen, "Print") then return IDE_BUILTIN_FG; end if;
+    if IdeTokEq(base, startCol, tokLen, "PrintLn") then return IDE_BUILTIN_FG; end if;
+    if IdeTokEq(base, startCol, tokLen, "PrintDec") then return IDE_BUILTIN_FG; end if;
+    if IdeTokEq(base, startCol, tokLen, "Exit") then return IDE_BUILTIN_FG; end if;
+    return IDE_TEXT_FG;
+end IdeClassifyIdent;
+
+procedure IdeDrawBtn(bx: Int32; by: Int32; bw: Int32; label: CStr; borderCol: UInt32; fgCol: UInt32) is
+var
+    len: Int32;
+    tx: Int32;
+begin
+    FbFillRect(bx, by, bw, 18, IDE_BTN_BG);
+    FbDrawRectBorder(bx, by, bw, 18, borderCol);
+    len := 0;
+    while label[len] <> '\0' do
+        len := len + 1;
+    end while;
+    tx := bx + ((bw - (len * 8)) div 2);
+    FbDrawText(tx, by + 1, label, fgCol, IDE_BTN_BG);
+end IdeDrawBtn;
+
+procedure IdeDrawRawBytes(px: Int32; py: Int32; bufAddr: USize; len: Int32; fg: UInt32; bg: UInt32) is
+var
+    i: Int32;
+    p: ^UInt8;
+    b: UInt8;
+begin
+    i := 0;
+    unsafe
+        while i < len do
+            p := PtrFromAddr<UInt8>(bufAddr + (i as USize));
+            b := p^;
+            if (b >= 32) and (b <= 126) then
+                FbDrawChar(px + (i * 8), py, b as Char, fg, bg);
+            end if;
+            i := i + 1;
+        end while;
+    end unsafe;
+end IdeDrawRawBytes;
+
+procedure IdeDrawDec(px: Int32; py: Int32; val: Int32; fg: UInt32; bg: UInt32) is
+var
+    tmp: array[12] of UInt8 := Default(array[12] of UInt8);
+    len: Int32;
+    n: Int32;
+    i: Int32;
+begin
+    n := val;
+    if n <= 0 then
+        FbDrawChar(px, py, '0', fg, bg);
+        return;
+    end if;
+    len := 0;
+    while (n > 0) and (len < 12) do
+        tmp[len] := (48 + (n mod 10)) as UInt8;
+        n := n div 10;
+        len := len + 1;
+    end while;
+    i := 0;
+    while len > 0 do
+        len := len - 1;
+        FbDrawChar(px + (i * 8), py, tmp[len] as Char, fg, bg);
+        i := i + 1;
+    end while;
+end IdeDrawDec;
+
+procedure IdeRenderCodeLine(px: Int32; py: Int32; lineIdx: Int32; visCols: Int32; bg: UInt32) is
+var
+    base: Int32;
+    len: Int32;
+    col: Int32;
+    startCol: Int32;
+    b: UInt8;
+    tokFg: UInt32;
+begin
+    base := lineIdx * IDE_LINE_COLS;
+    len := IdeLineLen[lineIdx];
+    if len > visCols then len := visCols; end if;
+
+    col := 0;
+    while col < len do
+        b := IdeLines[base + col];
+        // Line comment //
+        if (b = 47) and ((col + 1) < len) and (IdeLines[base + col + 1] = 47) then
+            while col < len do
+                FbDrawChar(px + (col * 8), py, IdeLines[base + col] as Char, IDE_COM_FG, bg);
+                col := col + 1;
+            end while;
+            break;
+        end if;
+        // String literal "..."
+        if b = 34 then
+            FbDrawChar(px + (col * 8), py, '"', IDE_STR_FG, bg);
+            col := col + 1;
+            while col < len do
+                b := IdeLines[base + col];
+                FbDrawChar(px + (col * 8), py, b as Char, IDE_STR_FG, bg);
+                col := col + 1;
+                if b = 34 then
+                    break;
+                end if;
+            end while;
+        else if IdeIsDigit(b) then
+            while (col < len) and IdeIsDigit(IdeLines[base + col]) do
+                FbDrawChar(px + (col * 8), py, IdeLines[base + col] as Char, IDE_NUM_FG, bg);
+                col := col + 1;
+            end while;
+        else if IdeIsAlpha(b) then
+            startCol := col;
+            while (col < len) and (IdeIsAlpha(IdeLines[base + col]) or IdeIsDigit(IdeLines[base + col])) do
+                col := col + 1;
+            end while;
+            tokFg := IdeClassifyIdent(base, startCol, col - startCol);
+            while startCol < col do
+                FbDrawChar(px + (startCol * 8), py, IdeLines[base + startCol] as Char, tokFg, bg);
+                startCol := startCol + 1;
+            end while;
+        else
+            FbDrawChar(px + (col * 8), py, b as Char, IDE_TEXT_FG, bg);
+            col := col + 1;
+        end if;
+    end while;
+end IdeRenderCodeLine;
+
+procedure IdeRender(wx: Int32; wy: Int32; ww: Int32; wh: Int32; focused: Bool) is
+var
+    ty: Int32;
+    py: Int32;
+    codeTop: Int32;
+    codeBot: Int32;
+    visRows: Int32;
+    visCols: Int32;
+    row: Int32;
+    lineIdx: Int32;
+    rowY: Int32;
+    rowBg: UInt32;
+    outTop: Int32;
+    outRows: Int32;
+    startOut: Int32;
+    r: Int32;
+    outFg: UInt32;
+    nameX: Int32;
+    nameLen: Int32;
+begin
+    ty := wy + 24;
+    IdeDrawBtn(wx + 6, ty, 42, "New", IDE_BORDER, IDE_TEXT_FG);
+    IdeDrawBtn(wx + 52, ty, 50, "Open", IDE_KW_FG, IDE_KW_FG);
+    IdeDrawBtn(wx + 106, ty, 50, "Save", IDE_BUILTIN_FG, IDE_BUILTIN_FG);
+    IdeDrawBtn(wx + 160, ty, 72, "Compile", IDE_KW_FG, IDE_TEXT_FG);
+    IdeDrawBtn(wx + 236, ty, 44, "Run", IDE_BUILTIN_FG, IDE_TEXT_FG);
+    IdeDrawBtn(wx + 284, ty, 92, "Build&Run", IDE_STR_FG, IDE_STR_FG);
+
+    nameX := wx + 386;
+    nameLen := IdeFilenameLen;
+    if nameLen > 17 then nameLen := 17; end if;
+    unsafe
+        IdeDrawRawBytes(nameX, ty + 1, AddrOf(@IdeFilename[0]), nameLen, IDE_TEXT_FG, IDE_BG);
+    end unsafe;
+    if IdeDirty then
+        FbDrawChar(nameX + (nameLen * 8), ty + 1, '*', IDE_STR_FG, IDE_BG);
+    end if;
+
+    // Info / Open-file prompt bar
+    py := wy + 44;
+    FbFillRect(wx + 2, py, ww - 4, 18, IDE_BAR_BG);
+    if IdeMode = IDE_MODE_OPEN then
+        FbDrawText(wx + 6, py + 1, "Open: ", IDE_KW_FG, IDE_BAR_BG);
+        unsafe
+            IdeDrawRawBytes(wx + 54, py + 1, AddrOf(@IdePromptBuf[0]), IdePromptLen, IDE_TEXT_FG, IDE_BAR_BG);
+        end unsafe;
+        FbFillRect(wx + 54 + (IdePromptLen * 8), py + 13, 7, 2, IDE_KW_FG);
+    else
+        FbDrawText(wx + 6, py + 1, "Ln ", IDE_TEXT_DIM, IDE_BAR_BG);
+        IdeDrawDec(wx + 30, py + 1, IdeCurLine + 1, IDE_KW_FG, IDE_BAR_BG);
+        FbDrawText(wx + 58, py + 1, "Col ", IDE_TEXT_DIM, IDE_BAR_BG);
+        IdeDrawDec(wx + 90, py + 1, IdeCurCol + 1, IDE_KW_FG, IDE_BAR_BG);
+        FbDrawText(wx + 126, py + 1, "Mini-DelSafe -> delscc.elf", IDE_COM_FG, IDE_BAR_BG);
+    end if;
+
+    // Code editor area with gutter and syntax highlighting
+    codeTop := wy + 64;
+    codeBot := wy + wh - 94;
+    visRows := (codeBot - codeTop) div IDE_ROW_H;
+    if visRows < 1 then visRows := 1; end if;
+    visCols := (ww - IDE_GUTTER_W - 8) div 8;
+    if visCols > IDE_LINE_COLS then visCols := IDE_LINE_COLS; end if;
+
+    FbFillRect(wx + 2, codeTop, IDE_GUTTER_W, codeBot - codeTop, IDE_GUTTER_BG);
+    FbFillRect(wx + 2 + IDE_GUTTER_W, codeTop, ww - IDE_GUTTER_W - 4, codeBot - codeTop, IDE_BG);
+
+    row := 0;
+    while (row < visRows) and ((IdeScrollLine + row) < IdeLineCount) do
+        lineIdx := IdeScrollLine + row;
+        rowY := codeTop + (row * IDE_ROW_H);
+        if lineIdx = IdeCurLine then
+            rowBg := IDE_CUR_LINE_BG;
+            FbFillRect(wx + 2 + IDE_GUTTER_W, rowY, ww - IDE_GUTTER_W - 4, IDE_ROW_H, rowBg);
+        else
+            rowBg := IDE_BG;
+        end if;
+
+        IdeDrawDec(wx + 6, rowY, lineIdx + 1, IDE_TEXT_DIM, IDE_GUTTER_BG);
+        IdeRenderCodeLine(wx + IDE_GUTTER_W + 4, rowY, lineIdx, visCols, rowBg);
+
+        if focused and (IdeMode = IDE_MODE_EDIT) and (lineIdx = IdeCurLine) and (IdeCurCol < visCols) then
+            FbFillRect(wx + IDE_GUTTER_W + 4 + (IdeCurCol * 8), rowY + 13, 7, 2, IDE_KW_FG);
+        end if;
+        row := row + 1;
+    end while;
+
+    // Integrated bottom output pane
+    outTop := wy + wh - 92;
+    FbFillRect(wx + 2, outTop, ww - 4, 72, IDE_OUT_BG);
+    FbFillRect(wx + 2, outTop, ww - 4, 16, IDE_BAR_BG);
+    FbDrawText(wx + 8, outTop, "Output (delscc.elf / Ring 3)", IDE_KW_FG, IDE_BAR_BG);
+
+    outRows := 3;
+    startOut := IdeOutCount - outRows;
+    if startOut < 0 then startOut := 0; end if;
+    r := 0;
+    while (startOut + r) < IdeOutCount do
+        if IdeBufContainsCStr((startOut + r) * IDE_OUT_COLS, IdeOutLen[startOut + r], "Error", true) or
+           IdeBufContainsCStr((startOut + r) * IDE_OUT_COLS, IdeOutLen[startOut + r], "Failed", true) then
+            outFg := IDE_ERR_FG;
+        else if IdeBufContainsCStr((startOut + r) * IDE_OUT_COLS, IdeOutLen[startOut + r], "OK", true) or
+                IdeBufContainsCStr((startOut + r) * IDE_OUT_COLS, IdeOutLen[startOut + r], "Compiled", true) then
+            outFg := IDE_BUILTIN_FG;
+        else
+            outFg := IDE_TEXT_FG;
+        end if;
+        unsafe
+            IdeDrawRawBytes(
+                wx + 8,
+                outTop + 18 + (r * 16),
+                AddrOf(@IdeOutBuf[(startOut + r) * IDE_OUT_COLS]),
+                IdeOutLen[startOut + r],
+                outFg,
+                IDE_OUT_BG
+            );
+        end unsafe;
+        r := r + 1;
+    end while;
+
+    // Status footer
+    FbFillRect(wx + 2, wy + wh - 18, ww - 4, 16, IDE_BAR_BG);
+    unsafe
+        IdeDrawRawBytes(wx + 8, wy + wh - 18, AddrOf(@IdeStatus[0]), IdeStatusLen, IDE_TEXT_DIM, IDE_BAR_BG);
+    end unsafe;
+end IdeRender;
+
+procedure IdeEnsureCursorVisible(visRows: Int32) is
+begin
+    if IdeCurLine < IdeScrollLine then
+        IdeScrollLine := IdeCurLine;
+    end if;
+    if IdeCurLine >= (IdeScrollLine + visRows) then
+        IdeScrollLine := IdeCurLine - visRows + 1;
+    end if;
+    if IdeScrollLine < 0 then
+        IdeScrollLine := 0;
+    end if;
+end IdeEnsureCursorVisible;
+
+function IdeHandleClick(wx: Int32; wy: Int32; ww: Int32; wh: Int32; mx: Int32; my: Int32) return Int32 is
+var
+    ty: Int32;
+    codeTop: Int32;
+    codeBot: Int32;
+    clickedLine: Int32;
+    clickedCol: Int32;
+begin
+    ty := wy + 24;
+    if (my >= ty) and (my < (ty + 18)) then
+        if (mx >= (wx + 6)) and (mx < (wx + 48)) then
+            IdeNewTemplate();
+            return IDE_ACT_NONE;
+        else if (mx >= (wx + 52)) and (mx < (wx + 102)) then
+            IdeMode := IDE_MODE_OPEN;
+            IdePromptLen := 0;
+            IdeSetStatus("Type filename + Enter.");
+            return IDE_ACT_NONE;
+        else if (mx >= (wx + 106)) and (mx < (wx + 156)) then
+            IdeSaveFile();
+            return IDE_ACT_NONE;
+        else if (mx >= (wx + 160)) and (mx < (wx + 232)) then
+            IdeSaveFile();
+            IdeClearOutput();
+            IdeSetStatus("Compiling...");
+            return IDE_ACT_COMPILE;
+        else if (mx >= (wx + 236)) and (mx < (wx + 280)) then
+            IdeClearOutput();
+            IdeSetStatus("Running...");
+            return IDE_ACT_RUN;
+        else if (mx >= (wx + 284)) and (mx < (wx + 376)) then
+            IdeSaveFile();
+            IdeClearOutput();
+            IdeSetStatus("Building & running...");
+            return IDE_ACT_BUILD_RUN;
+        end if;
+    end if;
+
+    codeTop := wy + 64;
+    codeBot := wy + wh - 94;
+    if (my >= codeTop) and (my < codeBot) and (mx >= (wx + IDE_GUTTER_W)) and (mx < (wx + ww - 2)) then
+        clickedLine := IdeScrollLine + ((my - codeTop) div IDE_ROW_H);
+        if clickedLine < 0 then clickedLine := 0; end if;
+        if clickedLine >= IdeLineCount then clickedLine := IdeLineCount - 1; end if;
+        clickedCol := (mx - (wx + IDE_GUTTER_W + 4)) div 8;
+        if clickedCol < 0 then clickedCol := 0; end if;
+        if clickedCol > IdeLineLen[clickedLine] then clickedCol := IdeLineLen[clickedLine]; end if;
+        IdeCurLine := clickedLine;
+        IdeCurCol := clickedCol;
+        IdeMode := IDE_MODE_EDIT;
+    end if;
+    return IDE_ACT_NONE;
+end IdeHandleClick;
+
+function IdeHandleKey(ch: Char) return Int32 is
+var
+    code: UInt8;
+    base: Int32;
+    len: Int32;
+    i: Int32;
+    r: Int32;
+    srcBase: Int32;
+    dstBase: Int32;
+    tailLen: Int32;
+begin
+    code := ch as UInt8;
+
+    // Open-file prompt mode
+    if IdeMode = IDE_MODE_OPEN then
+        if code = 27 then
+            IdeMode := IDE_MODE_EDIT;
+            IdeSetStatus("Open cancelled.");
+        else if (ch = '\n') or (ch = '\r') then
+            if IdePromptLen > 0 then
+                IdeLoadFile(SubSpan(SpanFromArray(IdePromptBuf), 0, IdePromptLen));
+            end if;
+            IdeMode := IDE_MODE_EDIT;
+        else if (ch = '\b') or (code = 127) then
+            if IdePromptLen > 0 then
+                IdePromptLen := IdePromptLen - 1;
+            end if;
+        else if (code >= 33) and (code <= 126) then
+            if IdePromptLen < 46 then
+                IdePromptBuf[IdePromptLen] := code;
+                IdePromptLen := IdePromptLen + 1;
+            end if;
+        end if;
+        return IDE_ACT_NONE;
+    end if;
+
+    // Ctrl+S saves current file
+    if code = 19 then
+        IdeSaveFile();
+        return IDE_ACT_NONE;
+    end if;
+
+    if code = KEY_UP then
+        if IdeCurLine > 0 then
+            IdeCurLine := IdeCurLine - 1;
+            if IdeCurCol > IdeLineLen[IdeCurLine] then
+                IdeCurCol := IdeLineLen[IdeCurLine];
+            end if;
+        end if;
+    else if code = KEY_DOWN then
+        if (IdeCurLine + 1) < IdeLineCount then
+            IdeCurLine := IdeCurLine + 1;
+            if IdeCurCol > IdeLineLen[IdeCurLine] then
+                IdeCurCol := IdeLineLen[IdeCurLine];
+            end if;
+        end if;
+    else if code = KEY_LEFT then
+        if IdeCurCol > 0 then
+            IdeCurCol := IdeCurCol - 1;
+        end if;
+    else if code = KEY_RIGHT then
+        if IdeCurCol < IdeLineLen[IdeCurLine] then
+            IdeCurCol := IdeCurCol + 1;
+        end if;
+    else if code = KEY_HOME then
+        IdeCurCol := 0;
+    else if code = KEY_END then
+        IdeCurCol := IdeLineLen[IdeCurLine];
+    else if code = KEY_PGUP then
+        IdeCurLine := IdeCurLine - 10;
+        if IdeCurLine < 0 then IdeCurLine := 0; end if;
+        if IdeCurCol > IdeLineLen[IdeCurLine] then IdeCurCol := IdeLineLen[IdeCurLine]; end if;
+    else if code = KEY_PGDN then
+        IdeCurLine := IdeCurLine + 10;
+        if IdeCurLine >= IdeLineCount then IdeCurLine := IdeLineCount - 1; end if;
+        if IdeCurCol > IdeLineLen[IdeCurLine] then IdeCurCol := IdeLineLen[IdeCurLine]; end if;
+    else if (ch = '\n') or (ch = '\r') then
+        if IdeLineCount < IDE_MAX_LINES then
+            // Shift lines down
+            r := IdeLineCount;
+            while r > (IdeCurLine + 1) do
+                dstBase := r * IDE_LINE_COLS;
+                srcBase := (r - 1) * IDE_LINE_COLS;
+                for i := 0 to IDE_LINE_COLS - 1 do
+                    IdeLines[dstBase + i] := IdeLines[srcBase + i];
+                end for;
+                IdeLineLen[r] := IdeLineLen[r - 1];
+                r := r - 1;
+            end while;
+            IdeClearLineSlot(IdeCurLine + 1);
+            // Move tail after cursor to next line
+            base := IdeCurLine * IDE_LINE_COLS;
+            tailLen := IdeLineLen[IdeCurLine] - IdeCurCol;
+            dstBase := (IdeCurLine + 1) * IDE_LINE_COLS;
+            for i := 0 to tailLen - 1 do
+                IdeLines[dstBase + i] := IdeLines[base + IdeCurCol + i];
+                IdeLines[base + IdeCurCol + i] := 32;
+            end for;
+            IdeLineLen[IdeCurLine] := IdeCurCol;
+            IdeLineLen[IdeCurLine + 1] := tailLen;
+            IdeLineCount := IdeLineCount + 1;
+            IdeCurLine := IdeCurLine + 1;
+            IdeCurCol := 0;
+            IdeDirty := true;
+        end if;
+    else if ch = '\b' then
+        if IdeCurCol > 0 then
+            base := IdeCurLine * IDE_LINE_COLS;
+            len := IdeLineLen[IdeCurLine];
+            i := IdeCurCol - 1;
+            while i < (len - 1) do
+                IdeLines[base + i] := IdeLines[base + i + 1];
+                i := i + 1;
+            end while;
+            IdeLines[base + len - 1] := 32;
+            IdeLineLen[IdeCurLine] := len - 1;
+            IdeCurCol := IdeCurCol - 1;
+            IdeDirty := true;
+        end if;
+    else if code = 127 then
+        base := IdeCurLine * IDE_LINE_COLS;
+        len := IdeLineLen[IdeCurLine];
+        if IdeCurCol < len then
+            i := IdeCurCol;
+            while i < (len - 1) do
+                IdeLines[base + i] := IdeLines[base + i + 1];
+                i := i + 1;
+            end while;
+            IdeLines[base + len - 1] := 32;
+            IdeLineLen[IdeCurLine] := len - 1;
+            IdeDirty := true;
+        end if;
+    else if (code >= 32) and (code <= 126) then
+        base := IdeCurLine * IDE_LINE_COLS;
+        len := IdeLineLen[IdeCurLine];
+        if len < (IDE_LINE_COLS - 1) then
+            i := len;
+            while i > IdeCurCol do
+                IdeLines[base + i] := IdeLines[base + i - 1];
+                i := i - 1;
+            end while;
+            IdeLines[base + IdeCurCol] := code;
+            IdeLineLen[IdeCurLine] := len + 1;
+            IdeCurCol := IdeCurCol + 1;
+            IdeDirty := true;
+        end if;
+    end if;
+
+    IdeEnsureCursorVisible(15);
+    return IDE_ACT_NONE;
+end IdeHandleKey;
+
+end ide.

@@ -11,12 +11,15 @@ uses
 
 const
   DISKFS_MAGIC = $53414646;
-  DISKFS_VERSION = 1;
-  DISKFS_MAX_FILES = 16;
-  DISKFS_SECTORS_PER_FILE = 8;
-  DISKFS_MAX_FILE_BYTES = 4096;
+  DISKFS_VERSION = 2;
+  DISKFS_MAX_FILES = 32;
+  DISKFS_BLOCK_SECTORS = 8;
+  DISKFS_MAX_BLOCKS_PER_FILE = 8;
+  DISKFS_MAX_FILE_BYTES = 32768;
+  DISKFS_TOTAL_BLOCKS = 248;
   DISKFS_NAME_MAX = 48;
   DISKFS_DATA_START_LBA = 16;
+  DISKFS_CACHE_SLOTS = 8;
 
 type
   PDiskFsSuperblock = ^TDiskFsSuperblock;
@@ -27,17 +30,18 @@ type
     magic: UInt32;
     version: UInt32;
     maxFiles: UInt32;
-    sectorsPerFile: UInt32;
-    reserved: array[0..495] of UInt8;
+    blockSectors: UInt32;
+    totalBlocks: UInt32;
+    reserved: array[0..491] of UInt8;
   end;
 
   TDiskFsEntry = packed record
     used: UInt8;
     nameLen: UInt8;
-    reserved: UInt16;
+    blockCount: UInt8;
+    reserved: UInt8;
     size: UInt32;
-    startLba: UInt32;
-    reserved2: UInt32;
+    blocks: array[0..7] of UInt8;
     name: array[0..47] of UInt8;
   end;
 
@@ -46,6 +50,10 @@ type
   TDelSafeCFn_P4_DED78E1C = vfs.TDelSafeCFn_P4_DED78E1C;
 
   TDelSafeCFn_P1_D28C2F06 = vfs.TDelSafeCFn_P1_D28C2F06;
+
+  TDelSafeCFn_P2_5867960C = vfs.TDelSafeCFn_P2_5867960C;
+
+  TDelSafeCFn_P3_94CB94FC = vfs.TDelSafeCFn_P3_94CB94FC;
 
   PDelSafeSpanElem_UInt8 = vfs.PDelSafeSpanElem_UInt8;
   TDelSafeSpan_UInt8 = vfs.TDelSafeSpan_UInt8;
@@ -58,25 +66,45 @@ function DiskFsVerifyLayout(): Boolean;
 function DiskFsMount(): Int32;
 function DiskFsIsMounted(): Boolean;
 function DiskFsWasFormatted(): Boolean;
+function DiskFsGetVersion(): UInt32;
+function DiskFsGetMaxFileBytes(): PtrUInt;
+function DiskFsGetCacheHits(): UInt64;
+function DiskFsGetCacheMisses(): UInt64;
 
 implementation
 
 var
-  DiskFsEntries: array[0..15] of TDiskFsEntry;
+  DiskFsEntries: array[0..31] of TDiskFsEntry;
+  BlockUsed: array[0..247] of UInt8;
   DiskFsMounted: Boolean;
   DiskFsFormatted: Boolean;
   DiskFsSectorBuf: array[0..511] of UInt8;
+  CacheValid: array[0..7] of Boolean;
+  CacheLba: array[0..7] of UInt32;
+  CacheData: array[0..4095] of UInt8;
+  CacheNextSlot: Int32;
+  DiskFsCacheHits: UInt64;
+  DiskFsCacheMisses: UInt64;
 
 procedure DelSafePanic(const msg: PChar; const file_name: PChar; const line: Int32); cdecl; external name 'DelSafePanic';
 
 procedure DiskFsClearSectorBuf(); forward;
+procedure DiskFsCacheReset(); forward;
 procedure DiskFsCopyBytes(const srcAddr: PtrUInt; const dstAddr: PtrUInt; const len: PtrUInt); forward;
+function DiskFsReadSectorCached(const lba: UInt32; const dstAddr: PtrUInt): Boolean; forward;
+function DiskFsWriteSectorCached(const lba: UInt32; const srcAddr: PtrUInt): Boolean; forward;
+procedure DiskFsRebuildBlockMap(); forward;
+function DiskFsAllocBlock(): Int32; forward;
+procedure DiskFsFreeEntryBlocks(const slot: Int32); forward;
 function DiskFsSaveDir(): Boolean; forward;
 function DiskFsLoadDir(): Boolean; forward;
-function DiskFsWriteSlotData(const slot: Int32; const src: PUInt8; const len: PtrUInt): Boolean; forward;
+function DiskFsBlockSectorLba(const blkNum: UInt8; const secInBlk: UInt32): UInt32; forward;
+function DiskFsWriteRange(const slot: Int32; const offset: PtrUInt; const src: PUInt8; const len: PtrUInt): Boolean; forward;
 function DiskFsReadCallback(const nodeId: Int32; const offset: PtrUInt; const dst: PUInt8; const maxLen: PtrUInt): PtrUInt; cdecl; forward;
 function DiskFsWriteCallback(const nodeId: Int32; const offset: PtrUInt; const src: PUInt8; const len: PtrUInt): PtrUInt; cdecl; forward;
 function DiskFsCreateCallback(const namePtr: PUInt8; const nameLen: Int32; const src: PUInt8; const len: PtrUInt): Int32; cdecl; forward;
+function DiskFsMkdirCallback(const namePtr: PUInt8; const nameLen: Int32): Int32; cdecl; forward;
+function DiskFsRenameCallback(const backendId: Int32; const newNamePtr: PUInt8; const newNameLen: Int32): Boolean; cdecl; forward;
 function DiskFsRemoveCallback(const backendId: Int32): Boolean; cdecl; forward;
 procedure DiskFsClearEntries(); forward;
 
@@ -125,6 +153,7 @@ begin
   FillChar(tmpName, SizeOf(tmpName), 0);
   DiskFsMounted := false;
   DiskFsFormatted := false;
+  DiskFsCacheReset();
   DiskFsClearEntries();
   if (not AtaIsPresent()) then
   begin
@@ -133,7 +162,7 @@ begin
   DiskFsClearSectorBuf();
   // unsafe block
   begin
-    if (not AtaReadSector(0, PtrUInt((@DiskFsSectorBuf[0])))) then
+    if (not DiskFsReadSectorCached(0, PtrUInt((@DiskFsSectorBuf[0])))) then
     begin
       Exit(0);
     end;
@@ -150,8 +179,9 @@ begin
       sb^.magic := DISKFS_MAGIC;
       sb^.version := DISKFS_VERSION;
       sb^.maxFiles := DISKFS_MAX_FILES;
-      sb^.sectorsPerFile := DISKFS_SECTORS_PER_FILE;
-      if (not AtaWriteSector(0, PtrUInt((@DiskFsSectorBuf[0])))) then
+      sb^.blockSectors := DISKFS_BLOCK_SECTORS;
+      sb^.totalBlocks := DISKFS_TOTAL_BLOCKS;
+      if (not DiskFsWriteSectorCached(0, PtrUInt((@DiskFsSectorBuf[0])))) then
       begin
         Exit(0);
       end;
@@ -164,14 +194,17 @@ begin
     DiskFsMounted := true;
     DiskFsFormatted := true;
     VfsSetWritableBackend(TDelSafeCFn_P4_DED78E1C(@DiskFsCreateCallback), TDelSafeCFn_P1_D28C2F06(@DiskFsRemoveCallback), TDelSafeCFn_P4_400F366A(@DiskFsReadCallback), TDelSafeCFn_P4_400F366A(@DiskFsWriteCallback));
+    VfsSetHierarchyBackend(TDelSafeCFn_P2_5867960C(@DiskFsMkdirCallback), TDelSafeCFn_P3_94CB94FC(@DiskFsRenameCallback));
     Exit(0);
   end;
   if (not DiskFsLoadDir()) then
   begin
     Exit(0);
   end;
+  DiskFsRebuildBlockMap();
   DiskFsMounted := true;
   VfsSetWritableBackend(TDelSafeCFn_P4_DED78E1C(@DiskFsCreateCallback), TDelSafeCFn_P1_D28C2F06(@DiskFsRemoveCallback), TDelSafeCFn_P4_400F366A(@DiskFsReadCallback), TDelSafeCFn_P4_400F366A(@DiskFsWriteCallback));
+  VfsSetHierarchyBackend(TDelSafeCFn_P2_5867960C(@DiskFsMkdirCallback), TDelSafeCFn_P3_94CB94FC(@DiskFsRenameCallback));
   mounted := 0;
   for i := 0 to (DISKFS_MAX_FILES - 1) do
   begin
@@ -184,7 +217,14 @@ begin
         begin
           tmpName[j] := DiskFsEntries[i].name[j];
         end;
-        vfsIdx := VfsRegisterWritableFile(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((tmpName)[0]), PtrUInt(Length(tmpName))), Int64(0), Int64(nLen), PChar('diskfs'#0), 392), PtrUInt(DiskFsEntries[i].size), i, TDelSafeCFn_P4_400F366A(@DiskFsReadCallback), TDelSafeCFn_P4_400F366A(@DiskFsWriteCallback));
+        if (DiskFsEntries[i].used = 2) then
+        begin
+          vfsIdx := VfsRegisterDir(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((tmpName)[0]), PtrUInt(Length(tmpName))), Int64(0), Int64(nLen), PChar('diskfs'#0), 712), i);
+        end
+        else
+        begin
+          vfsIdx := VfsRegisterWritableFile(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((tmpName)[0]), PtrUInt(Length(tmpName))), Int64(0), Int64(nLen), PChar('diskfs'#0), 715), PtrUInt(DiskFsEntries[i].size), i, TDelSafeCFn_P4_400F366A(@DiskFsReadCallback), TDelSafeCFn_P4_400F366A(@DiskFsWriteCallback));
+        end;
         if (vfsIdx >= 0) then
         begin
           mounted := (mounted + 1);
@@ -205,6 +245,26 @@ begin
   Exit(DiskFsFormatted);
 end;
 
+function DiskFsGetVersion(): UInt32;
+begin
+  Exit(DISKFS_VERSION);
+end;
+
+function DiskFsGetMaxFileBytes(): PtrUInt;
+begin
+  Exit(DISKFS_MAX_FILE_BYTES);
+end;
+
+function DiskFsGetCacheHits(): UInt64;
+begin
+  Exit(DiskFsCacheHits);
+end;
+
+function DiskFsGetCacheMisses(): UInt64;
+begin
+  Exit(DiskFsCacheMisses);
+end;
+
 procedure DiskFsClearSectorBuf();
 var
   i: Int32;
@@ -213,6 +273,20 @@ begin
   begin
     DiskFsSectorBuf[i] := 0;
   end;
+end;
+
+procedure DiskFsCacheReset();
+var
+  i: Int32;
+begin
+  for i := 0 to (DISKFS_CACHE_SLOTS - 1) do
+  begin
+    CacheValid[i] := false;
+    CacheLba[i] := 0;
+  end;
+  CacheNextSlot := 0;
+  DiskFsCacheHits := 0;
+  DiskFsCacheMisses := 0;
 end;
 
 procedure DiskFsCopyBytes(const srcAddr: PtrUInt; const dstAddr: PtrUInt; const len: PtrUInt);
@@ -236,75 +310,290 @@ begin
   end;
 end;
 
+function DiskFsReadSectorCached(const lba: UInt32; const dstAddr: PtrUInt): Boolean;
+var
+  i: Int32;
+  slot: Int32;
+begin
+  for i := 0 to (DISKFS_CACHE_SLOTS - 1) do
+  begin
+    if (CacheValid[i] and (CacheLba[i] = lba)) then
+    begin
+      DiskFsCacheHits := (DiskFsCacheHits + 1);
+      // unsafe block
+      begin
+        DiskFsCopyBytes(PtrUInt((@CacheData[(i * 512)])), dstAddr, 512);
+      end;
+      Exit(true);
+    end;
+  end;
+  DiskFsCacheMisses := (DiskFsCacheMisses + 1);
+  slot := CacheNextSlot;
+  // unsafe block
+  begin
+    if (not AtaReadSector(lba, PtrUInt((@CacheData[(slot * 512)])))) then
+    begin
+      Exit(false);
+    end;
+    CacheValid[slot] := true;
+    CacheLba[slot] := lba;
+    DiskFsCopyBytes(PtrUInt((@CacheData[(slot * 512)])), dstAddr, 512);
+  end;
+  CacheNextSlot := ((slot + 1) mod DISKFS_CACHE_SLOTS);
+  Exit(true);
+end;
+
+function DiskFsWriteSectorCached(const lba: UInt32; const srcAddr: PtrUInt): Boolean;
+var
+  i: Int32;
+  slot: Int32;
+begin
+  if (not AtaWriteSector(lba, srcAddr)) then
+  begin
+    Exit(false);
+  end;
+  slot := (- 1);
+  for i := 0 to (DISKFS_CACHE_SLOTS - 1) do
+  begin
+    if (CacheValid[i] and (CacheLba[i] = lba)) then
+    begin
+      slot := i;
+      break;
+    end;
+  end;
+  if (slot < 0) then
+  begin
+    slot := CacheNextSlot;
+    CacheNextSlot := ((slot + 1) mod DISKFS_CACHE_SLOTS);
+  end;
+  CacheValid[slot] := true;
+  CacheLba[slot] := lba;
+  // unsafe block
+  begin
+    DiskFsCopyBytes(srcAddr, PtrUInt((@CacheData[(slot * 512)])), 512);
+  end;
+  Exit(true);
+end;
+
+procedure DiskFsRebuildBlockMap();
+var
+  i: Int32;
+  b: Int32;
+  blk: UInt8;
+begin
+  for i := 0 to (DISKFS_TOTAL_BLOCKS - 1) do
+  begin
+    BlockUsed[i] := 0;
+  end;
+  for i := 0 to (DISKFS_MAX_FILES - 1) do
+  begin
+    if (DiskFsEntries[i].used = 1) then
+    begin
+      b := 0;
+      while ((b < Int32(DiskFsEntries[i].blockCount)) and (b < DISKFS_MAX_BLOCKS_PER_FILE)) do
+      begin
+        blk := DiskFsEntries[i].blocks[b];
+        if (Int32(blk) < DISKFS_TOTAL_BLOCKS) then
+        begin
+          BlockUsed[blk] := 1;
+        end;
+        b := (b + 1);
+      end;
+    end;
+  end;
+end;
+
+function DiskFsAllocBlock(): Int32;
+var
+  i: Int32;
+begin
+  for i := 0 to (DISKFS_TOTAL_BLOCKS - 1) do
+  begin
+    if (BlockUsed[i] = 0) then
+    begin
+      BlockUsed[i] := 1;
+      Exit(i);
+    end;
+  end;
+  Exit((- 1));
+end;
+
+procedure DiskFsFreeEntryBlocks(const slot: Int32);
+var
+  b: Int32;
+  blk: UInt8;
+begin
+  b := 0;
+  while (b < DISKFS_MAX_BLOCKS_PER_FILE) do
+  begin
+    if (b < Int32(DiskFsEntries[slot].blockCount)) then
+    begin
+      blk := DiskFsEntries[slot].blocks[b];
+      if (Int32(blk) < DISKFS_TOTAL_BLOCKS) then
+      begin
+        BlockUsed[blk] := 0;
+      end;
+    end;
+    DiskFsEntries[slot].blocks[b] := 0;
+    b := (b + 1);
+  end;
+  DiskFsEntries[slot].blockCount := 0;
+end;
+
 function DiskFsSaveDir(): Boolean;
 var
   ok1: Boolean;
   ok2: Boolean;
+  ok3: Boolean;
+  ok4: Boolean;
 begin
   // unsafe block
   begin
-    ok1 := AtaWriteSector(1, PtrUInt((@DiskFsEntries[0])));
-    ok2 := AtaWriteSector(2, PtrUInt((@DiskFsEntries[8])));
+    ok1 := DiskFsWriteSectorCached(1, PtrUInt((@DiskFsEntries[0])));
+    ok2 := DiskFsWriteSectorCached(2, PtrUInt((@DiskFsEntries[8])));
+    ok3 := DiskFsWriteSectorCached(3, PtrUInt((@DiskFsEntries[16])));
+    ok4 := DiskFsWriteSectorCached(4, PtrUInt((@DiskFsEntries[24])));
   end;
-  Exit((ok1 and ok2));
+  Exit((((ok1 and ok2) and ok3) and ok4));
 end;
 
 function DiskFsLoadDir(): Boolean;
 var
   ok1: Boolean;
   ok2: Boolean;
+  ok3: Boolean;
+  ok4: Boolean;
 begin
   // unsafe block
   begin
-    ok1 := AtaReadSector(1, PtrUInt((@DiskFsEntries[0])));
-    ok2 := AtaReadSector(2, PtrUInt((@DiskFsEntries[8])));
+    ok1 := DiskFsReadSectorCached(1, PtrUInt((@DiskFsEntries[0])));
+    ok2 := DiskFsReadSectorCached(2, PtrUInt((@DiskFsEntries[8])));
+    ok3 := DiskFsReadSectorCached(3, PtrUInt((@DiskFsEntries[16])));
+    ok4 := DiskFsReadSectorCached(4, PtrUInt((@DiskFsEntries[24])));
   end;
-  Exit((ok1 and ok2));
+  Exit((((ok1 and ok2) and ok3) and ok4));
 end;
 
-function DiskFsWriteSlotData(const slot: Int32; const src: PUInt8; const len: PtrUInt): Boolean;
+function DiskFsBlockSectorLba(const blkNum: UInt8; const secInBlk: UInt32): UInt32;
+begin
+  Exit(((UInt32(DISKFS_DATA_START_LBA) + (UInt32(blkNum) * DISKFS_BLOCK_SECTORS)) + secInBlk));
+end;
+
+function DiskFsWriteRange(const slot: Int32; const offset: PtrUInt; const src: PUInt8; const len: PtrUInt): Boolean;
 var
-  secIdx: Int32;
-  baseLba: UInt32;
-  fileOff: PtrUInt;
+  endPos: PtrUInt;
+  neededBlocks: Int32;
+  curBlocks: Int32;
+  newBlk: Int32;
+  done: PtrUInt;
+  curPos: PtrUInt;
+  blkIdx: Int32;
+  secInBlk: UInt32;
+  secOff: PtrUInt;
   chunk: PtrUInt;
+  lba: UInt32;
   i: PtrUInt;
   s: PUInt8;
+  b: Int32;
+  blkNum: UInt8;
 begin
   s := nil;
-  baseLba := DiskFsEntries[slot].startLba;
-  for secIdx := 0 to (DISKFS_SECTORS_PER_FILE - 1) do
+  if (offset >= DISKFS_MAX_FILE_BYTES) then
   begin
-    fileOff := (PtrUInt(secIdx) * 512);
-    if ((fileOff < len) or (secIdx = 0)) then
+    Exit(false);
+  end;
+  endPos := (offset + len);
+  if (endPos > DISKFS_MAX_FILE_BYTES) then
+  begin
+    endPos := DISKFS_MAX_FILE_BYTES;
+  end;
+  if (endPos = 0) then
+  begin
+    neededBlocks := 0;
+  end
+  else
+  begin
+    neededBlocks := Int32(((endPos + 4095) shr 12));
+  end;
+  if (neededBlocks > DISKFS_MAX_BLOCKS_PER_FILE) then
+  begin
+    neededBlocks := DISKFS_MAX_BLOCKS_PER_FILE;
+  end;
+  curBlocks := Int32(DiskFsEntries[slot].blockCount);
+  while (curBlocks < neededBlocks) do
+  begin
+    newBlk := DiskFsAllocBlock();
+    if (newBlk < 0) then
     begin
-      DiskFsClearSectorBuf();
-      if ((src <> nil) and (fileOff < len)) then
+      Exit(false);
+    end;
+    DiskFsEntries[slot].blocks[curBlocks] := UInt8(newBlk);
+    curBlocks := (curBlocks + 1);
+    DiskFsEntries[slot].blockCount := UInt8(curBlocks);
+  end;
+  if ((offset = 0) and (neededBlocks < curBlocks)) then
+  begin
+    b := neededBlocks;
+    while (b < curBlocks) do
+    begin
+      blkNum := DiskFsEntries[slot].blocks[b];
+      if (Int32(blkNum) < DISKFS_TOTAL_BLOCKS) then
       begin
-        chunk := (len - fileOff);
-        if (chunk > 512) then
-        begin
-          chunk := 512;
-        end;
-        // unsafe block
-        begin
-          i := 0;
-          while (i < chunk) do
-          begin
-            s := PUInt8(PtrUInt(((PtrUInt(PtrUInt(src)) + fileOff) + i)));
-            DiskFsSectorBuf[i] := s^;
-            i := (i + 1);
-          end;
-        end;
+        BlockUsed[blkNum] := 0;
       end;
+      DiskFsEntries[slot].blocks[b] := 0;
+      b := (b + 1);
+    end;
+    DiskFsEntries[slot].blockCount := UInt8(neededBlocks);
+  end;
+  done := 0;
+  while ((offset + done) < endPos) do
+  begin
+    curPos := (offset + done);
+    blkIdx := Int32((curPos shr 12));
+    secInBlk := UInt32(((curPos shr 9) and 7));
+    secOff := (curPos and 511);
+    chunk := (512 - secOff);
+    if (chunk > (endPos - curPos)) then
+    begin
+      chunk := (endPos - curPos);
+    end;
+    lba := DiskFsBlockSectorLba(DiskFsEntries[slot].blocks[blkIdx], secInBlk);
+    if ((secOff <> 0) or (chunk < 512)) then
+    begin
       // unsafe block
       begin
-        if (not AtaWriteSector((baseLba + UInt32(secIdx)), PtrUInt((@DiskFsSectorBuf[0])))) then
+        if (not DiskFsReadSectorCached(lba, PtrUInt((@DiskFsSectorBuf[0])))) then
         begin
-          Exit(false);
+          DiskFsClearSectorBuf();
+        end;
+      end;
+    end
+    else
+    begin
+      DiskFsClearSectorBuf();
+    end;
+    if (src <> nil) then
+    begin
+      // unsafe block
+      begin
+        i := 0;
+        while (i < chunk) do
+        begin
+          s := PUInt8(PtrUInt(((PtrUInt(PtrUInt(src)) + done) + i)));
+          DiskFsSectorBuf[(secOff + i)] := s^;
+          i := (i + 1);
         end;
       end;
     end;
+    // unsafe block
+    begin
+      if (not DiskFsWriteSectorCached(lba, PtrUInt((@DiskFsSectorBuf[0])))) then
+      begin
+        Exit(false);
+      end;
+    end;
+    done := (done + chunk);
   end;
   Exit(true);
 end;
@@ -315,9 +604,11 @@ var
   toRead: PtrUInt;
   done: PtrUInt;
   curPos: PtrUInt;
-  secIdx: UInt32;
+  blkIdx: Int32;
+  secInBlk: UInt32;
   secOff: PtrUInt;
   chunk: PtrUInt;
+  lba: UInt32;
   i: PtrUInt;
   d: PUInt8;
 begin
@@ -326,7 +617,7 @@ begin
   begin
     Exit(0);
   end;
-  if (DiskFsEntries[nodeId].used = 0) then
+  if (DiskFsEntries[nodeId].used <> 1) then
   begin
     Exit(0);
   end;
@@ -344,11 +635,17 @@ begin
   while (done < toRead) do
   begin
     curPos := (offset + done);
-    secIdx := UInt32((curPos shr 9));
+    blkIdx := Int32((curPos shr 12));
+    if (blkIdx >= Int32(DiskFsEntries[nodeId].blockCount)) then
+    begin
+      break;
+    end;
+    secInBlk := UInt32(((curPos shr 9) and 7));
     secOff := (curPos and 511);
+    lba := DiskFsBlockSectorLba(DiskFsEntries[nodeId].blocks[blkIdx], secInBlk);
     // unsafe block
     begin
-      if (not AtaReadSector((DiskFsEntries[nodeId].startLba + secIdx), PtrUInt((@DiskFsSectorBuf[0])))) then
+      if (not DiskFsReadSectorCached(lba, PtrUInt((@DiskFsSectorBuf[0])))) then
       begin
         Exit(done);
       end;
@@ -376,25 +673,30 @@ end;
 function DiskFsWriteCallback(const nodeId: Int32; const offset: PtrUInt; const src: PUInt8; const len: PtrUInt): PtrUInt; cdecl;
 var
   writeLen: PtrUInt;
+  endPos: PtrUInt;
 begin
   if (((not DiskFsMounted) or (nodeId < 0)) or (nodeId >= DISKFS_MAX_FILES)) then
   begin
     Exit(0);
   end;
-  if ((DiskFsEntries[nodeId].used = 0) or (offset <> 0)) then
+  if ((DiskFsEntries[nodeId].used <> 1) or (offset >= DISKFS_MAX_FILE_BYTES)) then
   begin
     Exit(0);
   end;
   writeLen := len;
-  if (writeLen > DISKFS_MAX_FILE_BYTES) then
+  if ((offset + writeLen) > DISKFS_MAX_FILE_BYTES) then
   begin
-    writeLen := DISKFS_MAX_FILE_BYTES;
+    writeLen := (DISKFS_MAX_FILE_BYTES - offset);
   end;
-  if (not DiskFsWriteSlotData(nodeId, src, writeLen)) then
+  if (not DiskFsWriteRange(nodeId, offset, src, writeLen)) then
   begin
     Exit(0);
   end;
-  DiskFsEntries[nodeId].size := UInt32(writeLen);
+  endPos := (offset + writeLen);
+  if ((offset = 0) or (endPos > PtrUInt(DiskFsEntries[nodeId].size))) then
+  begin
+    DiskFsEntries[nodeId].size := UInt32(endPos);
+  end;
   if (not DiskFsSaveDir()) then
   begin
     Exit(0);
@@ -434,10 +736,13 @@ begin
   end;
   DiskFsEntries[slot].used := 1;
   DiskFsEntries[slot].nameLen := UInt8(nameLen);
+  DiskFsEntries[slot].blockCount := 0;
   DiskFsEntries[slot].reserved := 0;
   DiskFsEntries[slot].size := UInt32(writeLen);
-  DiskFsEntries[slot].startLba := UInt32((DISKFS_DATA_START_LBA + (slot * DISKFS_SECTORS_PER_FILE)));
-  DiskFsEntries[slot].reserved2 := 0;
+  for i := 0 to (DISKFS_MAX_BLOCKS_PER_FILE - 1) do
+  begin
+    DiskFsEntries[slot].blocks[i] := 0;
+  end;
   for i := 0 to (DISKFS_NAME_MAX - 1) do
   begin
     if (i < nameLen) then
@@ -453,10 +758,68 @@ begin
       DiskFsEntries[slot].name[i] := 0;
     end;
   end;
-  if (not DiskFsWriteSlotData(slot, src, writeLen)) then
+  if (not DiskFsWriteRange(slot, 0, src, writeLen)) then
   begin
+    DiskFsFreeEntryBlocks(slot);
     DiskFsEntries[slot].used := 0;
     Exit((- 1));
+  end;
+  if (not DiskFsSaveDir()) then
+  begin
+    DiskFsFreeEntryBlocks(slot);
+    DiskFsEntries[slot].used := 0;
+    Exit((- 1));
+  end;
+  Exit(slot);
+end;
+
+function DiskFsMkdirCallback(const namePtr: PUInt8; const nameLen: Int32): Int32; cdecl;
+var
+  slot: Int32;
+  i: Int32;
+  p: PUInt8;
+begin
+  p := nil;
+  if ((((not DiskFsMounted) or (namePtr = nil)) or (nameLen <= 0)) or (nameLen >= DISKFS_NAME_MAX)) then
+  begin
+    Exit((- 1));
+  end;
+  slot := (- 1);
+  for i := 0 to (DISKFS_MAX_FILES - 1) do
+  begin
+    if (DiskFsEntries[i].used = 0) then
+    begin
+      slot := i;
+      break;
+    end;
+  end;
+  if (slot < 0) then
+  begin
+    Exit((- 1));
+  end;
+  DiskFsEntries[slot].used := 2;
+  DiskFsEntries[slot].nameLen := UInt8(nameLen);
+  DiskFsEntries[slot].blockCount := 0;
+  DiskFsEntries[slot].reserved := 0;
+  DiskFsEntries[slot].size := 0;
+  for i := 0 to (DISKFS_MAX_BLOCKS_PER_FILE - 1) do
+  begin
+    DiskFsEntries[slot].blocks[i] := 0;
+  end;
+  for i := 0 to (DISKFS_NAME_MAX - 1) do
+  begin
+    if (i < nameLen) then
+    begin
+      // unsafe block
+      begin
+        p := PUInt8(PtrUInt((PtrUInt(PtrUInt(namePtr)) + PtrUInt(i))));
+        DiskFsEntries[slot].name[i] := p^;
+      end;
+    end
+    else
+    begin
+      DiskFsEntries[slot].name[i] := 0;
+    end;
   end;
   if (not DiskFsSaveDir()) then
   begin
@@ -464,6 +827,39 @@ begin
     Exit((- 1));
   end;
   Exit(slot);
+end;
+
+function DiskFsRenameCallback(const backendId: Int32; const newNamePtr: PUInt8; const newNameLen: Int32): Boolean; cdecl;
+var
+  i: Int32;
+  p: PUInt8;
+begin
+  p := nil;
+  if (((not DiskFsMounted) or (backendId < 0)) or (backendId >= DISKFS_MAX_FILES)) then
+  begin
+    Exit(false);
+  end;
+  if ((((DiskFsEntries[backendId].used = 0) or (newNamePtr = nil)) or (newNameLen <= 0)) or (newNameLen >= DISKFS_NAME_MAX)) then
+  begin
+    Exit(false);
+  end;
+  DiskFsEntries[backendId].nameLen := UInt8(newNameLen);
+  for i := 0 to (DISKFS_NAME_MAX - 1) do
+  begin
+    if (i < newNameLen) then
+    begin
+      // unsafe block
+      begin
+        p := PUInt8(PtrUInt((PtrUInt(PtrUInt(newNamePtr)) + PtrUInt(i))));
+        DiskFsEntries[backendId].name[i] := p^;
+      end;
+    end
+    else
+    begin
+      DiskFsEntries[backendId].name[i] := 0;
+    end;
+  end;
+  Exit(DiskFsSaveDir());
 end;
 
 function DiskFsRemoveCallback(const backendId: Int32): Boolean; cdecl;
@@ -477,6 +873,10 @@ begin
   if (DiskFsEntries[backendId].used = 0) then
   begin
     Exit(false);
+  end;
+  if (DiskFsEntries[backendId].used = 1) then
+  begin
+    DiskFsFreeEntryBlocks(backendId);
   end;
   DiskFsEntries[backendId].used := 0;
   DiskFsEntries[backendId].nameLen := 0;
@@ -497,14 +897,21 @@ begin
   begin
     DiskFsEntries[i].used := 0;
     DiskFsEntries[i].nameLen := 0;
+    DiskFsEntries[i].blockCount := 0;
     DiskFsEntries[i].reserved := 0;
     DiskFsEntries[i].size := 0;
-    DiskFsEntries[i].startLba := UInt32((DISKFS_DATA_START_LBA + (i * DISKFS_SECTORS_PER_FILE)));
-    DiskFsEntries[i].reserved2 := 0;
+    for j := 0 to (DISKFS_MAX_BLOCKS_PER_FILE - 1) do
+    begin
+      DiskFsEntries[i].blocks[j] := 0;
+    end;
     for j := 0 to (DISKFS_NAME_MAX - 1) do
     begin
       DiskFsEntries[i].name[j] := 0;
     end;
+  end;
+  for i := 0 to (DISKFS_TOTAL_BLOCKS - 1) do
+  begin
+    BlockUsed[i] := 0;
   end;
 end;
 

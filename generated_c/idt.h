@@ -10,9 +10,11 @@
 #include "pic.h"
 #include "pit.h"
 #include "keyboard.h"
+#include "mouse.h"
 #include "serial.h"
 #include "console.h"
 #include "vmm.h"
+#include "apic.h"
 #include "sched.h"
 #include "syscall.h"
 
