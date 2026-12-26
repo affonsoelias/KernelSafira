@@ -5,12 +5,15 @@ interface
 import vfs;
 import fb;
 import keyboard;
+import clipboard;
 
 const
     FILES_ACT_NONE       = 0;
     FILES_ACT_OPEN_TRASH = 1;
     FILES_ACT_RUN_CMD    = 2;
     FILES_ACT_OPEN_IDE   = 3;
+    FILES_ACT_OPEN_IMG   = 4;
+    FILES_ACT_OPEN_MEL   = 5;
 
     FILES_MODE_BROWSE    = 0;
     FILES_MODE_NEWDIR    = 1;
@@ -30,6 +33,9 @@ function FilesGetEntryCount return Int32;
 function FilesGetMode return Int32;
 function FilesGetPendingCmd(outBuf: Span<UInt8>) return Int32;
 function TrashGetEntryCount return Int32;
+procedure FilesCopySelectedPath;
+function FilesEnterOrOpenSelected return Int32;
+procedure FilesDeleteSelected;
 
 implementation
 
@@ -427,6 +433,37 @@ begin
            (nameBuf[nLen - 1] = 102);
 end FilesEndsWithElf;
 
+function FilesEndsWithImg(nameBuf: Span<UInt8>; nLen: Int32) return Bool is
+begin
+    if nLen < 4 then return false; end if;
+    if (nameBuf[nLen - 4] = 46) and (nameBuf[nLen - 3] = 98) and (nameBuf[nLen - 2] = 109) and (nameBuf[nLen - 1] = 112) then
+        return true; // .bmp
+    end if;
+    if (nameBuf[nLen - 4] = 46) and (nameBuf[nLen - 3] = 112) and (nameBuf[nLen - 2] = 112) and (nameBuf[nLen - 1] = 109) then
+        return true; // .ppm
+    end if;
+    return false;
+end FilesEndsWithImg;
+
+function FilesEndsWithMel(nameBuf: Span<UInt8>; nLen: Int32) return Bool is
+var
+    c1: UInt8;
+    c2: UInt8;
+    c3: UInt8;
+begin
+    if nLen < 4 then return false; end if;
+    if nameBuf[nLen - 4] <> 46 then return false; end if;
+    c1 := nameBuf[nLen - 3];
+    c2 := nameBuf[nLen - 2];
+    c3 := nameBuf[nLen - 1];
+    if (c1 >= 97) and (c1 <= 122) then c1 := (c1 - 32) as UInt8; end if;
+    if (c2 >= 97) and (c2 <= 122) then c2 := (c2 - 32) as UInt8; end if;
+    if (c3 >= 97) and (c3 <= 122) then c3 := (c3 - 32) as UInt8; end if;
+    // .mel or .wav
+    return ((c1 = 77) and (c2 = 69) and (c3 = 76)) or
+           ((c1 = 87) and (c2 = 65) and (c3 = 86));
+end FilesEndsWithMel;
+
 procedure FilesSetPendingCmd(prefix: CStr; pathBuf: Span<UInt8>; pathLen: Int32) is
 var
     pos: Int32;
@@ -481,6 +518,14 @@ begin
         FilesSetPendingCmd("exec ", SpanFromArray(nameBuf), nLen);
         FilesSetStatus("Running ELF in Terminal.");
         return FILES_ACT_RUN_CMD;
+    else if FilesEndsWithImg(SpanFromArray(nameBuf), nLen) then
+        FilesSetPendingCmd("", SpanFromArray(nameBuf), nLen);
+        FilesSetStatus("Opened in Image Viewer.");
+        return FILES_ACT_OPEN_IMG;
+    else if FilesEndsWithMel(SpanFromArray(nameBuf), nLen) then
+        FilesSetPendingCmd("", SpanFromArray(nameBuf), nLen);
+        FilesSetStatus("Playing in Music Player.");
+        return FILES_ACT_OPEN_MEL;
     end if;
     FilesSetPendingCmd("", SpanFromArray(nameBuf), nLen);
     FilesSetStatus("Opened in DelSafe IDE.");
@@ -537,6 +582,25 @@ begin
     FilesMode := FILES_MODE_BROWSE;
     FilesInputLen := 0;
 end FilesCommitInput;
+
+procedure FilesCopySelectedPath is
+var
+    nodeIdx: Int32;
+    nameBuf: array[64] of UInt8 := Default(array[64] of UInt8);
+    nLen: Int32;
+begin
+    if (FilesEntryCount <= 0) or (FilesSelected < 0) or (FilesSelected >= FilesEntryCount) then
+        return;
+    end if;
+    nodeIdx := FilesEntryIdx[FilesSelected];
+    nLen := VfsGetNodeName(nodeIdx, SpanFromArray(nameBuf));
+    if nLen > 0 then
+        unsafe
+            ClipboardSet(AddrOf(@nameBuf[0]), nLen);
+        end unsafe;
+        FilesSetStatus("Path copied to clipboard.");
+    end if;
+end FilesCopySelectedPath;
 
 procedure FilesDeleteSelected is
 var
@@ -809,6 +873,8 @@ begin
         end if;
     else if (ch = '\n') or (ch = '\r') then
         return FilesEnterOrOpenSelected();
+    else if code = 3 then
+        FilesCopySelectedPath();
     else if code = 127 then
         FilesDeleteSelected();
     else if ch = '\b' then

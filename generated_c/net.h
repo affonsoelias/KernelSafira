@@ -9,6 +9,7 @@
 #include "ports.h"
 #include "pit.h"
 #include "e1000.h"
+#include "firewall.h"
 
 #ifndef DELSAFE_BITPACKED
 #if defined(_WIN32) && defined(__GNUC__) && !defined(__clang__)

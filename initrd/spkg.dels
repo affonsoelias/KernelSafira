@@ -1,0 +1,492 @@
+module spkg;
+
+// pacman-style native Ring 3 package manager compiled by delscc.elf v3.
+
+const
+    DB_CAP    = 1024;
+    CHUNK_CAP = 1024;
+
+var
+    argsBuf: array[64] of UInt8;
+    repoBuf: array[DB_CAP] of UInt8;
+    instBuf: array[DB_CAP] of UInt8;
+    outBuf: array[DB_CAP] of UInt8;
+    chunkBuf: array[CHUNK_CAP] of UInt8;
+    pkgArg: array[32] of UInt8;
+    depBuf: array[32] of UInt8;
+    cmdBuf: array[80] of UInt8;
+    numBuf: array[16] of UInt8;
+    argLen: Int64;
+    pkgLen: Int64;
+    repoLen: Int64;
+    instLen: Int64;
+    lnStart: Int64;
+    lnEnd: Int64;
+    fldStart: Int64;
+    fldLen: Int64;
+    exitBuf: Int64;
+    i: Int64;
+    j: Int64;
+
+function LoadRepo return Int64 is
+begin
+    repoLen := FileRead(StrPtr("sys/pkg/repo.db"), 15, AddrOf(repoBuf), DB_CAP - 1);
+    if repoLen <= 0 then
+        repoLen := FileRead(StrPtr("repo.db"), 7, AddrOf(repoBuf), DB_CAP - 1);
+    end if;
+    if repoLen < 0 then repoLen := 0; end if;
+    return repoLen;
+end LoadRepo;
+
+function LoadInst return Int64 is
+begin
+    instLen := FileRead(StrPtr("sys/pkg/installed.db"), 20, AddrOf(instBuf), DB_CAP - 1);
+    if instLen < 0 then instLen := 0; end if;
+    return instLen;
+end LoadInst;
+
+procedure GetField(bufAddr: Int64; s: Int64; e: Int64; targetIdx: Int64) is
+var
+    cur: Int64;
+    p: Int64;
+    fs: Int64;
+begin
+    cur := 0;
+    fs := s;
+    p := s;
+    fldStart := s;
+    fldLen := 0;
+    while p <= e do
+        if (p = e) or (Peek8(bufAddr + p) = '|') then
+            if cur = targetIdx then
+                fldStart := fs;
+                fldLen := p - fs;
+                return;
+            end if;
+            cur := cur + 1;
+            fs := p + 1;
+        end if;
+        p := p + 1;
+    end while;
+end GetField;
+
+function MemEq(a: Int64; aLen: Int64; b: Int64; bLen: Int64) return Int64 is
+var
+    k: Int64;
+begin
+    if aLen <> bLen then return 0; end if;
+    for k := 0 to aLen - 1 do
+        if Peek8(a + k) <> Peek8(b + k) then return 0; end if;
+    end for;
+    return 1;
+end MemEq;
+
+function FindByName(bufAddr: Int64; bLen: Int64; nameAddr: Int64; nLen: Int64) return Int64 is
+var
+    p: Int64;
+    ls: Int64;
+    le: Int64;
+begin
+    p := 0;
+    while p < bLen do
+        ls := p;
+        while (p < bLen) and (Peek8(bufAddr + p) <> 10) and (Peek8(bufAddr + p) <> 13) do
+            p := p + 1;
+        end while;
+        le := p;
+        while (p < bLen) and ((Peek8(bufAddr + p) = 10) or (Peek8(bufAddr + p) = 13)) do
+            p := p + 1;
+        end while;
+        if le <= ls then continue; end if;
+        GetField(bufAddr, ls, le, 0);
+        if MemEq(bufAddr + fldStart, fldLen, nameAddr, nLen) = 1 then
+            lnStart := ls;
+            lnEnd := le;
+            return 1;
+        end if;
+    end while;
+    return 0;
+end FindByName;
+
+function HashFileFnv1a(pathAddr: Int64; pathLen: Int64) return Int64 is
+var
+    fd: Int64;
+    got: Int64;
+    h: Int64;
+    k: Int64;
+begin
+    fd := Syscall(18, pathAddr, pathLen, 0);
+    if fd < 0 then return -1; end if;
+    h := $811C9DC5;
+    while true do
+        got := Syscall(9, fd, AddrOf(chunkBuf), CHUNK_CAP);
+        if got <= 0 then break; end if;
+        for k := 0 to got - 1 do
+            h := BitAnd((h xor chunkBuf[k]) * 16777619, $FFFFFFFF);
+        end for;
+    end while;
+    Syscall(11, fd);
+    return h;
+end HashFileFnv1a;
+
+function ParseDec(addr: Int64; len: Int64) return Int64 is
+var
+    v: Int64;
+    k: Int64;
+    b: Int64;
+begin
+    v := 0;
+    for k := 0 to len - 1 do
+        b := Peek8(addr + k);
+        if (b >= '0') and (b <= '9') then
+            v := (v * 10) + (b - '0');
+        end if;
+    end for;
+    return v;
+end ParseDec;
+
+procedure AppendDec(val: Int64; posAddr: Int64) is
+var
+    v: Int64;
+    dLen: Int64;
+    p: Int64;
+begin
+    v := val;
+    p := Peek64(posAddr);
+    if v = 0 then
+        outBuf[p] := '0';
+        Poke64(posAddr, p + 1);
+        return;
+    end if;
+    dLen := 0;
+    while (v > 0) and (dLen < 14) do
+        numBuf[dLen] := '0' + (v mod 10);
+        v := v div 10;
+        dLen := dLen + 1;
+    end while;
+    while dLen > 0 do
+        dLen := dLen - 1;
+        outBuf[p] := numBuf[dLen];
+        p := p + 1;
+    end while;
+    Poke64(posAddr, p);
+end AppendDec;
+
+function CompileAndRecord(nameAddr: Int64; nLen: Int64) return Int64 is
+var
+    rS: Int64;
+    rE: Int64;
+    srcS: Int64;
+    srcL: Int64;
+    binS: Int64;
+    binL: Int64;
+    verS: Int64;
+    verL: Int64;
+    dpS: Int64;
+    dpL: Int64;
+    cLen: Int64;
+    tid: Int64;
+    h: Int64;
+    wPos: Int64;
+    k: Int64;
+begin
+    LoadInst();
+    if FindByName(AddrOf(instBuf), instLen, nameAddr, nLen) = 1 then
+        return 0;
+    end if;
+    if FindByName(AddrOf(repoBuf), repoLen, nameAddr, nLen) = 0 then
+        PrintLn("[SPKG] Package not found.");
+        return 1;
+    end if;
+    rS := lnStart; rE := lnEnd;
+    GetField(AddrOf(repoBuf), rS, rE, 1); verS := fldStart; verL := fldLen;
+    GetField(AddrOf(repoBuf), rS, rE, 2); srcS := fldStart; srcL := fldLen;
+    GetField(AddrOf(repoBuf), rS, rE, 3); binS := fldStart; binL := fldLen;
+    GetField(AddrOf(repoBuf), rS, rE, 4); dpS := fldStart; dpL := fldLen;
+
+    MkDir(StrPtr("sys"), 3);
+    MkDir(StrPtr("sys/pkg"), 7);
+    MkDir(StrPtr("bin"), 3);
+
+    // Build "<src> <bin>" argument string for delscc.elf
+    cLen := 0;
+    for k := 0 to srcL - 1 do cmdBuf[cLen] := repoBuf[srcS + k]; cLen := cLen + 1; end for;
+    cmdBuf[cLen] := ' '; cLen := cLen + 1;
+    for k := 0 to binL - 1 do cmdBuf[cLen] := repoBuf[binS + k]; cLen := cLen + 1; end for;
+
+    tid := Spawn(StrPtr("delscc.elf"), 10, AddrOf(cmdBuf), cLen);
+    if tid <= 0 then
+        PrintLn("[SPKG] Failed to spawn delscc.elf.");
+        return 1;
+    end if;
+    exitBuf := -1;
+    WaitPid(tid, AddrOf(exitBuf));
+    if Peek32(AddrOf(exitBuf)) <> 0 then
+        PrintLn("[SPKG] Compilation failed.");
+        return 1;
+    end if;
+
+    h := HashFileFnv1a(AddrOf(repoBuf) + binS, binL);
+    if h < 0 then
+        PrintLn("[SPKG] Hash failed.");
+        return 1;
+    end if;
+
+    // Append "name|ver|bin|dep|fnv1a\n" to installed.db
+    LoadInst();
+    wPos := 0;
+    for k := 0 to instLen - 1 do outBuf[wPos] := instBuf[k]; wPos := wPos + 1; end for;
+    for k := 0 to nLen - 1 do outBuf[wPos] := Peek8(nameAddr + k); wPos := wPos + 1; end for;
+    outBuf[wPos] := '|'; wPos := wPos + 1;
+    for k := 0 to verL - 1 do outBuf[wPos] := repoBuf[verS + k]; wPos := wPos + 1; end for;
+    outBuf[wPos] := '|'; wPos := wPos + 1;
+    for k := 0 to binL - 1 do outBuf[wPos] := repoBuf[binS + k]; wPos := wPos + 1; end for;
+    outBuf[wPos] := '|'; wPos := wPos + 1;
+    for k := 0 to dpL - 1 do outBuf[wPos] := repoBuf[dpS + k]; wPos := wPos + 1; end for;
+    outBuf[wPos] := '|'; wPos := wPos + 1;
+    AppendDec(h, AddrOf(wPos));
+    outBuf[wPos] := 10; wPos := wPos + 1;
+
+    FileWrite(StrPtr("sys/pkg/installed.db"), 20, AddrOf(outBuf), wPos);
+    Print("[SPKG] Installed ");
+    PrintBuf(nameAddr, nLen);
+    Print(" (fnv1a=");
+    PrintDec(h);
+    PrintLn(").");
+    return 0;
+end CompileAndRecord;
+
+procedure DoInstall is
+var
+    depLen: Int64;
+    k: Int64;
+begin
+    LoadRepo();
+    if FindByName(AddrOf(repoBuf), repoLen, AddrOf(pkgArg), pkgLen) = 0 then
+        PrintLn("[SPKG] Package not in repo.");
+        Exit(1);
+    end if;
+    // Check dependency first (2-step non-recursive install)
+    GetField(AddrOf(repoBuf), lnStart, lnEnd, 4);
+    depLen := fldLen;
+    if (depLen > 0) and (not ((depLen = 1) and (repoBuf[fldStart] = '-'))) then
+        for k := 0 to depLen - 1 do depBuf[k] := repoBuf[fldStart + k]; end for;
+        if CompileAndRecord(AddrOf(depBuf), depLen) <> 0 then
+            Exit(1);
+        end if;
+    end if;
+    Exit(CompileAndRecord(AddrOf(pkgArg), pkgLen));
+end DoInstall;
+
+procedure DoSync is
+var
+    cnt: Int64;
+    p: Int64;
+begin
+    MkDir(StrPtr("sys"), 3);
+    MkDir(StrPtr("sys/pkg"), 7);
+    if pkgLen > 0 then
+        pkgArg[pkgLen] := 0;
+        repoLen := NetHttpGet(AddrOf(pkgArg), StrPtr("/repo.db"), AddrOf(repoBuf), DB_CAP - 1);
+    else
+        repoLen := FileRead(StrPtr("repo.db"), 7, AddrOf(repoBuf), DB_CAP - 1);
+    end if;
+    if repoLen <= 0 then
+        PrintLn("[SPKG] Sync failed.");
+        Exit(1);
+    end if;
+    FileWrite(StrPtr("sys/pkg/repo.db"), 15, AddrOf(repoBuf), repoLen);
+    cnt := 0; p := 0;
+    while p < repoLen do
+        if repoBuf[p] = 10 then cnt := cnt + 1; end if;
+        p := p + 1;
+    end while;
+    Print("[SPKG] Synced "); PrintDec(cnt); PrintLn(" packages.");
+    Exit(0);
+end DoSync;
+
+procedure DoSearch is
+var
+    p: Int64;
+    ls: Int64;
+    le: Int64;
+    hit: Int64;
+    k: Int64;
+    cnt: Int64;
+begin
+    LoadRepo();
+    cnt := 0; p := 0;
+    while p < repoLen do
+        ls := p;
+        while (p < repoLen) and (repoBuf[p] <> 10) and (repoBuf[p] <> 13) do p := p + 1; end while;
+        le := p;
+        while (p < repoLen) and ((repoBuf[p] = 10) or (repoBuf[p] = 13)) do p := p + 1; end while;
+        if le <= ls then continue; end if;
+        hit := 0;
+        if (le - ls) >= pkgLen then
+            for i := ls to le - pkgLen do
+                hit := 1;
+                for k := 0 to pkgLen - 1 do
+                    if repoBuf[i + k] <> pkgArg[k] then hit := 0; break; end if;
+                end for;
+                if hit = 1 then break; end if;
+            end for;
+        end if;
+        if hit = 1 then
+            PrintBuf(AddrOf(repoBuf) + ls, le - ls);
+            PrintLn("");
+            cnt := cnt + 1;
+        end if;
+    end while;
+    Print("[SPKG] matches="); PrintDec(cnt); PrintLn("");
+    Exit(0);
+end DoSearch;
+
+procedure DoQuery is
+var
+    p: Int64;
+    cnt: Int64;
+    ls: Int64;
+    le: Int64;
+begin
+    LoadInst();
+    cnt := 0; p := 0;
+    while p < instLen do
+        ls := p;
+        while (p < instLen) and (instBuf[p] <> 10) and (instBuf[p] <> 13) do p := p + 1; end while;
+        le := p;
+        while (p < instLen) and ((instBuf[p] = 10) or (instBuf[p] = 13)) do p := p + 1; end while;
+        if le <= ls then continue; end if;
+        cnt := cnt + 1;
+    end while;
+    Print("[SPKG] installed="); PrintDec(cnt); PrintLn("");
+    Exit(cnt);
+end DoQuery;
+
+procedure DoQueryInfo is
+var
+    rS: Int64;
+    rE: Int64;
+begin
+    LoadInst();
+    if FindByName(AddrOf(instBuf), instLen, AddrOf(pkgArg), pkgLen) = 0 then
+        PrintLn("[SPKG] Not installed.");
+        Exit(1);
+    end if;
+    rS := lnStart; rE := lnEnd;
+    Print("[SPKG] "); PrintBuf(AddrOf(instBuf) + rS, rE - rS); PrintLn("");
+    Exit(0);
+end DoQueryInfo;
+
+procedure DoVerify is
+var
+    p: Int64;
+    ls: Int64;
+    le: Int64;
+    total: Int64;
+    ok: Int64;
+    binS: Int64;
+    binL: Int64;
+    expH: Int64;
+    gotH: Int64;
+begin
+    LoadInst();
+    total := 0; ok := 0; p := 0;
+    while p < instLen do
+        ls := p;
+        while (p < instLen) and (instBuf[p] <> 10) and (instBuf[p] <> 13) do p := p + 1; end while;
+        le := p;
+        while (p < instLen) and ((instBuf[p] = 10) or (instBuf[p] = 13)) do p := p + 1; end while;
+        if le <= ls then continue; end if;
+        total := total + 1;
+        GetField(AddrOf(instBuf), ls, le, 2); binS := fldStart; binL := fldLen;
+        GetField(AddrOf(instBuf), ls, le, 4); expH := ParseDec(AddrOf(instBuf) + fldStart, fldLen);
+        gotH := HashFileFnv1a(AddrOf(instBuf) + binS, binL);
+        if gotH = expH then ok := ok + 1; end if;
+    end while;
+    Print("[SPKG] Verified "); PrintDec(ok); Print("/"); PrintDec(total); PrintLn(" OK.");
+    if ok = total then Exit(0); end if;
+    Exit(1);
+end DoVerify;
+
+procedure DoRemove is
+var
+    p: Int64;
+    ls: Int64;
+    le: Int64;
+    wPos: Int64;
+    k: Int64;
+    found: Int64;
+begin
+    LoadInst();
+    // Reverse dependency check
+    p := 0;
+    while p < instLen do
+        ls := p;
+        while (p < instLen) and (instBuf[p] <> 10) and (instBuf[p] <> 13) do p := p + 1; end while;
+        le := p;
+        while (p < instLen) and ((instBuf[p] = 10) or (instBuf[p] = 13)) do p := p + 1; end while;
+        if le <= ls then continue; end if;
+        GetField(AddrOf(instBuf), ls, le, 3);
+        if MemEq(AddrOf(instBuf) + fldStart, fldLen, AddrOf(pkgArg), pkgLen) = 1 then
+            PrintLn("[SPKG] Blocked: required by another package.");
+            Exit(2);
+        end if;
+    end while;
+
+    found := 0; wPos := 0; p := 0;
+    while p < instLen do
+        ls := p;
+        while (p < instLen) and (instBuf[p] <> 10) and (instBuf[p] <> 13) do p := p + 1; end while;
+        le := p;
+        while (p < instLen) and ((instBuf[p] = 10) or (instBuf[p] = 13)) do p := p + 1; end while;
+        if le <= ls then continue; end if;
+        GetField(AddrOf(instBuf), ls, le, 0);
+        if MemEq(AddrOf(instBuf) + fldStart, fldLen, AddrOf(pkgArg), pkgLen) = 1 then
+            GetField(AddrOf(instBuf), ls, le, 2);
+            FileRemove(AddrOf(instBuf) + fldStart, fldLen);
+            found := 1;
+        else
+            for k := ls to le - 1 do outBuf[wPos] := instBuf[k]; wPos := wPos + 1; end for;
+            outBuf[wPos] := 10; wPos := wPos + 1;
+        end if;
+    end while;
+    if found = 0 then
+        PrintLn("[SPKG] Not installed.");
+        Exit(1);
+    end if;
+    if wPos = 0 then
+        FileRemove(StrPtr("sys/pkg/installed.db"), 20);
+    else
+        FileWrite(StrPtr("sys/pkg/installed.db"), 20, AddrOf(outBuf), wPos);
+    end if;
+    Print("[SPKG] Removed "); PrintBuf(AddrOf(pkgArg), pkgLen); PrintLn(".");
+    Exit(0);
+end DoRemove;
+
+program Main;
+begin
+    argLen := GetArgs(AddrOf(argsBuf), 64);
+    i := 0;
+    while (i < argLen) and (argsBuf[i] <> ' ') do i := i + 1; end while;
+    j := i;
+    while (j < argLen) and (argsBuf[j] = ' ') do j := j + 1; end while;
+    pkgLen := 0;
+    while (j < argLen) and (argsBuf[j] <> ' ') and (pkgLen < 31) do
+        pkgArg[pkgLen] := argsBuf[j];
+        pkgLen := pkgLen + 1;
+        j := j + 1;
+    end while;
+
+    if (i = 3) and (argsBuf[0] = '-') and (argsBuf[1] = 'S') and (argsBuf[2] = 'y') then DoSync();
+    else if (i = 3) and (argsBuf[0] = '-') and (argsBuf[1] = 'S') and (argsBuf[2] = 's') then DoSearch();
+    else if (i = 2) and (argsBuf[0] = '-') and (argsBuf[1] = 'S') then DoInstall();
+    else if (i = 3) and (argsBuf[0] = '-') and (argsBuf[1] = 'Q') and (argsBuf[2] = 'i') then DoQueryInfo();
+    else if (i = 2) and (argsBuf[0] = '-') and (argsBuf[1] = 'Q') then DoQuery();
+    else if (i = 2) and (argsBuf[0] = '-') and (argsBuf[1] = 'V') then DoVerify();
+    else if (i = 2) and (argsBuf[0] = '-') and (argsBuf[1] = 'R') then DoRemove();
+    end if;
+
+    PrintLn("Usage: spkg <-Sy [host]|-Ss <q>|-S <pkg>|-Q|-Qi <pkg>|-V|-R <pkg>>");
+    Exit(1);
+end spkg.

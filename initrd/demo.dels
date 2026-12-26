@@ -1,12 +1,13 @@
-// Mini-DelSafe demo compiled natively inside Kernel Safira by delscc.elf!
+// Strict DelSafe v0.7.0 demo compiled natively inside Kernel Safira by delscc.elf!
 // Try:
 //   safira> compile demo.dels demo.elf
 //   safira> exec demo.elf
-program demo;
+module demo;
 
 var
     i, sum: Int64;
 
+program Main;
 begin
     i := 1;
     sum := 0;
@@ -19,4 +20,4 @@ begin
     PrintDec(sum);
     PrintLn("");
     Exit(sum);
-end.
+end demo.

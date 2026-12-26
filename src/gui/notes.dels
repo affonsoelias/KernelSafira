@@ -1,0 +1,607 @@
+module notes;
+
+interface
+
+import fb;
+import vfs;
+import keyboard;
+import clipboard;
+
+const
+    NOTES_MAX_LINES = 32;
+    NOTES_MAX_COLS  = 48;
+    NOTES_BUF_BYTES = 1536;
+
+procedure NotesInit;
+procedure NotesClear;
+function NotesLoad return Bool;
+function NotesSave return Bool;
+procedure NotesRender(wx: Int32; wy: Int32; ww: Int32; wh: Int32; focused: Bool);
+procedure NotesHandleClick(wx: Int32; wy: Int32; ww: Int32; wh: Int32; mx: Int32; my: Int32);
+procedure NotesHandleKey(ch: Char);
+function NotesGetLineCount return Int32;
+function NotesIsDirty return Bool;
+function NotesLineStartsWith(lineIdx: Int32; prefix: CStr) return Bool;
+
+implementation
+
+const
+    NT_EDITOR_BG = $000B1424;
+    NT_BAR_BG    = $00162236;
+    NT_BTN_BG    = $001E293B;
+    NT_BORDER    = $00334155;
+    NT_TEXT_FG   = $00F1F5F9;
+    NT_TEXT_DIM  = $0094A3B8;
+    NT_ACCENT    = $00FACC15;
+    NT_GREEN     = $004ADE80;
+    NT_CYAN      = $0038BDF8;
+    NT_RED       = $00EF4444;
+
+var
+    NotesBuf: array[1536] of UInt8;
+    NotesLineLen: array[32] of Int32;
+    NotesIoBuf: array[1600] of UInt8;
+    NotesLineCount: Int32;
+    NotesCurLine: Int32;
+    NotesCurCol: Int32;
+    NotesScroll: Int32;
+    NotesDirty: Bool;
+    NotesStatus: array[48] of UInt8;
+    NotesStatusLen: Int32;
+    NotesStatusErr: Bool;
+
+procedure NotesSetStatus(msg: CStr; isErr: Bool) is
+var
+    i: Int32;
+begin
+    i := 0;
+    while (msg[i] <> '\0') and (i < 47) do
+        NotesStatus[i] := msg[i] as UInt8;
+        i := i + 1;
+    end while;
+    NotesStatus[i] := 0;
+    NotesStatusLen := i;
+    NotesStatusErr := isErr;
+end NotesSetStatus;
+
+procedure NotesClear is
+var
+    i: Int32;
+begin
+    i := 0;
+    while i < NOTES_BUF_BYTES do
+        NotesBuf[i] := 0;
+        i := i + 1;
+    end while;
+    i := 0;
+    while i < NOTES_MAX_LINES do
+        NotesLineLen[i] := 0;
+        i := i + 1;
+    end while;
+    NotesLineCount := 1;
+    NotesCurLine := 0;
+    NotesCurCol := 0;
+    NotesScroll := 0;
+    NotesDirty := false;
+    NotesSetStatus("Empty buffer", false);
+end NotesClear;
+
+procedure NotesInit is
+begin
+    NotesClear();
+    NotesSetStatus("Ready (notes.txt)", false);
+end NotesInit;
+
+function NotesGetLineCount return Int32 is
+begin
+    return NotesLineCount;
+end NotesGetLineCount;
+
+function NotesIsDirty return Bool is
+begin
+    return NotesDirty;
+end NotesIsDirty;
+
+function NotesLineStartsWith(lineIdx: Int32; prefix: CStr) return Bool is
+var
+    base: Int32;
+    i: Int32;
+    lLen: Int32;
+begin
+    if (lineIdx < 0) or (lineIdx >= NotesLineCount) or (prefix = nil) then
+        return false;
+    end if;
+    base := lineIdx * NOTES_MAX_COLS;
+    lLen := NotesLineLen[lineIdx];
+    i := 0;
+    while prefix[i] <> '\0' do
+        if i >= lLen then
+            return false;
+        end if;
+        if NotesBuf[base + i] <> (prefix[i] as UInt8) then
+            return false;
+        end if;
+        i := i + 1;
+    end while;
+    return true;
+end NotesLineStartsWith;
+
+procedure NotesFillFileName(outBuf: Span<UInt8>) is
+var
+    s: CStr;
+    i: Int32;
+begin
+    s := "notes.txt";
+    i := 0;
+    while (s[i] <> '\0') and (i < (outBuf.len as Int32)) do
+        outBuf[i] := s[i] as UInt8;
+        i := i + 1;
+    end while;
+end NotesFillFileName;
+
+procedure NotesEnsureCursorVisible(visRows: Int32) is
+var
+    rows: Int32;
+begin
+    rows := visRows;
+    if rows < 1 then rows := 1; end if;
+    if NotesCurLine < NotesScroll then
+        NotesScroll := NotesCurLine;
+    end if;
+    if NotesCurLine >= (NotesScroll + rows) then
+        NotesScroll := NotesCurLine - rows + 1;
+    end if;
+    if NotesScroll < 0 then
+        NotesScroll := 0;
+    end if;
+end NotesEnsureCursorVisible;
+
+function NotesSave return Bool is
+var
+    nameBuf: array[16] of UInt8 := Default(array[16] of UInt8);
+    total: Int32;
+    line: Int32;
+    col: Int32;
+    base: Int32;
+    res: Int32;
+begin
+    total := 0;
+    line := 0;
+    while line < NotesLineCount do
+        base := line * NOTES_MAX_COLS;
+        col := 0;
+        while (col < NotesLineLen[line]) and (total < 1598) do
+            NotesIoBuf[total] := NotesBuf[base + col];
+            total := total + 1;
+            col := col + 1;
+        end while;
+        if (line < (NotesLineCount - 1)) and (total < 1599) then
+            NotesIoBuf[total] := 10;
+            total := total + 1;
+        end if;
+        line := line + 1;
+    end while;
+
+    NotesFillFileName(SpanFromArray(nameBuf));
+    unsafe
+        res := VfsCreateAndWrite(
+            SubSpan(SpanFromArray(nameBuf), 0, 9),
+            PtrFromAddr<UInt8>(AddrOf(@NotesIoBuf[0])),
+            total as USize
+        );
+    end unsafe;
+    if res >= 0 then
+        NotesDirty := false;
+        NotesSetStatus("Saved notes.txt", false);
+        return true;
+    end if;
+    NotesSetStatus("Save failed", true);
+    return false;
+end NotesSave;
+
+function NotesLoad return Bool is
+var
+    nameBuf: array[16] of UInt8 := Default(array[16] of UInt8);
+    node: Int32;
+    nRead: USize;
+    i: Int32;
+    b: UInt8;
+    line: Int32;
+    col: Int32;
+begin
+    NotesFillFileName(SpanFromArray(nameBuf));
+    node := VfsFindBySpan(SubSpan(SpanFromArray(nameBuf), 0, 9));
+    if node < 0 then
+        NotesSetStatus("notes.txt not found", true);
+        return false;
+    end if;
+
+    unsafe
+        nRead := VfsRead(node, 0, PtrFromAddr<UInt8>(AddrOf(@NotesIoBuf[0])), 1600);
+    end unsafe;
+
+    NotesClear();
+    line := 0;
+    col := 0;
+    i := 0;
+    while i < (nRead as Int32) do
+        b := NotesIoBuf[i];
+        if b = 13 then
+            // skip CR
+        else if b = 10 then
+            NotesLineLen[line] := col;
+            if (line + 1) < NOTES_MAX_LINES then
+                line := line + 1;
+                col := 0;
+            else
+                break;
+            end if;
+        else if (b >= 32) and (b <= 126) then
+            if col < NOTES_MAX_COLS then
+                NotesBuf[(line * NOTES_MAX_COLS) + col] := b;
+                col := col + 1;
+            end if;
+        end if;
+        i := i + 1;
+    end while;
+    NotesLineLen[line] := col;
+    NotesLineCount := line + 1;
+    NotesCurLine := 0;
+    NotesCurCol := 0;
+    NotesScroll := 0;
+    NotesDirty := false;
+    NotesSetStatus("Loaded notes.txt", false);
+    return true;
+end NotesLoad;
+
+procedure NotesCopyLine is
+var
+    base: Int32;
+    lLen: Int32;
+begin
+    base := NotesCurLine * NOTES_MAX_COLS;
+    lLen := NotesLineLen[NotesCurLine];
+    if lLen > 0 then
+        unsafe
+            ClipboardSet(AddrOf(@NotesBuf[base]), lLen);
+        end unsafe;
+        NotesSetStatus("Copied line", false);
+    else
+        ClipboardClear();
+    end if;
+end NotesCopyLine;
+
+procedure NotesInsertChar(b: UInt8) is
+var
+    base: Int32;
+    lLen: Int32;
+    j: Int32;
+begin
+    base := NotesCurLine * NOTES_MAX_COLS;
+    lLen := NotesLineLen[NotesCurLine];
+    if lLen >= NOTES_MAX_COLS then
+        return;
+    end if;
+    j := lLen;
+    while j > NotesCurCol do
+        NotesBuf[base + j] := NotesBuf[base + j - 1];
+        j := j - 1;
+    end while;
+    NotesBuf[base + NotesCurCol] := b;
+    NotesLineLen[NotesCurLine] := lLen + 1;
+    NotesCurCol := NotesCurCol + 1;
+    NotesDirty := true;
+end NotesInsertChar;
+
+procedure NotesPaste is
+var
+    clipBuf: array[64] of UInt8 := Default(array[64] of UInt8);
+    cLen: Int32;
+    i: Int32;
+    b: UInt8;
+begin
+    cLen := ClipboardGet(SpanFromArray(clipBuf));
+    i := 0;
+    while i < cLen do
+        b := clipBuf[i];
+        if (b >= 32) and (b <= 126) then
+            NotesInsertChar(b);
+        end if;
+        i := i + 1;
+    end while;
+    if cLen > 0 then
+        NotesSetStatus("Pasted clipboard", false);
+    end if;
+end NotesPaste;
+
+procedure NotesSplitLine is
+var
+    r: Int32;
+    c: Int32;
+    srcBase: Int32;
+    dstBase: Int32;
+    tailLen: Int32;
+begin
+    if NotesLineCount >= NOTES_MAX_LINES then
+        return;
+    end if;
+    // Shift lines below cursor down by 1
+    r := NotesLineCount;
+    while r > (NotesCurLine + 1) do
+        srcBase := (r - 1) * NOTES_MAX_COLS;
+        dstBase := r * NOTES_MAX_COLS;
+        c := 0;
+        while c < NOTES_MAX_COLS do
+            NotesBuf[dstBase + c] := NotesBuf[srcBase + c];
+            c := c + 1;
+        end while;
+        NotesLineLen[r] := NotesLineLen[r - 1];
+        r := r - 1;
+    end while;
+
+    srcBase := NotesCurLine * NOTES_MAX_COLS;
+    dstBase := (NotesCurLine + 1) * NOTES_MAX_COLS;
+    tailLen := NotesLineLen[NotesCurLine] - NotesCurCol;
+    if tailLen < 0 then tailLen := 0; end if;
+    c := 0;
+    while c < tailLen do
+        NotesBuf[dstBase + c] := NotesBuf[srcBase + NotesCurCol + c];
+        c := c + 1;
+    end while;
+    NotesLineLen[NotesCurLine + 1] := tailLen;
+    NotesLineLen[NotesCurLine] := NotesCurCol;
+    NotesLineCount := NotesLineCount + 1;
+    NotesCurLine := NotesCurLine + 1;
+    NotesCurCol := 0;
+    NotesDirty := true;
+    NotesEnsureCursorVisible(13);
+end NotesSplitLine;
+
+procedure NotesBackspace is
+var
+    base: Int32;
+    prevBase: Int32;
+    prevLen: Int32;
+    curLen: Int32;
+    j: Int32;
+    r: Int32;
+    srcBase: Int32;
+    dstBase: Int32;
+begin
+    if NotesCurCol > 0 then
+        base := NotesCurLine * NOTES_MAX_COLS;
+        curLen := NotesLineLen[NotesCurLine];
+        j := NotesCurCol - 1;
+        while j < (curLen - 1) do
+            NotesBuf[base + j] := NotesBuf[base + j + 1];
+            j := j + 1;
+        end while;
+        NotesLineLen[NotesCurLine] := curLen - 1;
+        NotesCurCol := NotesCurCol - 1;
+        NotesDirty := true;
+    else if NotesCurLine > 0 then
+        prevBase := (NotesCurLine - 1) * NOTES_MAX_COLS;
+        base := NotesCurLine * NOTES_MAX_COLS;
+        prevLen := NotesLineLen[NotesCurLine - 1];
+        curLen := NotesLineLen[NotesCurLine];
+        j := 0;
+        while (j < curLen) and ((prevLen + j) < NOTES_MAX_COLS) do
+            NotesBuf[prevBase + prevLen + j] := NotesBuf[base + j];
+            j := j + 1;
+        end while;
+        NotesLineLen[NotesCurLine - 1] := prevLen + j;
+        r := NotesCurLine;
+        while r < (NotesLineCount - 1) do
+            srcBase := (r + 1) * NOTES_MAX_COLS;
+            dstBase := r * NOTES_MAX_COLS;
+            j := 0;
+            while j < NOTES_MAX_COLS do
+                NotesBuf[dstBase + j] := NotesBuf[srcBase + j];
+                j := j + 1;
+            end while;
+            NotesLineLen[r] := NotesLineLen[r + 1];
+            r := r + 1;
+        end while;
+        NotesLineLen[NotesLineCount - 1] := 0;
+        NotesLineCount := NotesLineCount - 1;
+        NotesCurLine := NotesCurLine - 1;
+        NotesCurCol := prevLen;
+        NotesDirty := true;
+        NotesEnsureCursorVisible(13);
+    end if;
+end NotesBackspace;
+
+procedure NotesDrawBtn(bx: Int32; by: Int32; bw: Int32; bh: Int32; label: CStr; borderCol: UInt32; fgCol: UInt32) is
+var
+    len: Int32;
+    tx: Int32;
+    ty: Int32;
+begin
+    FbFillRect(bx, by, bw, bh, NT_BTN_BG);
+    FbDrawRectBorder(bx, by, bw, bh, borderCol);
+    len := 0;
+    while label[len] <> '\0' do
+        len := len + 1;
+    end while;
+    tx := bx + ((bw - (len * 8)) div 2);
+    ty := by + ((bh - 16) div 2);
+    FbDrawText(tx, ty, label, fgCol, NT_BTN_BG);
+end NotesDrawBtn;
+
+procedure NotesRender(wx: Int32; wy: Int32; ww: Int32; wh: Int32; focused: Bool) is
+var
+    visRows: Int32;
+    row: Int32;
+    lineIdx: Int32;
+    base: Int32;
+    lLen: Int32;
+    col: Int32;
+    py: Int32;
+    maxCols: Int32;
+    curX: Int32;
+    sbY: Int32;
+    stFg: UInt32;
+    i: Int32;
+    fnCol: UInt32;
+begin
+    // Toolbar
+    FbFillRect(wx + 1, wy + 22, ww - 2, 32, NT_BAR_BG);
+    NotesDrawBtn(wx + 8, wy + 27, 56, 22, "Load", NT_CYAN, NT_TEXT_FG);
+    NotesDrawBtn(wx + 70, wy + 27, 56, 22, "Save", NT_GREEN, NT_GREEN);
+    NotesDrawBtn(wx + 132, wy + 27, 60, 22, "Clear", NT_RED, NT_TEXT_FG);
+    NotesDrawBtn(wx + 198, wy + 27, 56, 22, "Copy", NT_ACCENT, NT_TEXT_FG);
+    NotesDrawBtn(wx + 260, wy + 27, 60, 22, "Paste", NT_ACCENT, NT_TEXT_FG);
+
+    // Editor background
+    visRows := (wh - 78) div 16;
+    if visRows < 1 then visRows := 1; end if;
+    NotesEnsureCursorVisible(visRows);
+    FbFillRect(wx + 6, wy + 56, ww - 12, wh - 78, NT_EDITOR_BG);
+    FbDrawRectBorder(wx + 6, wy + 56, ww - 12, wh - 78, NT_BORDER);
+
+    maxCols := (ww - 24) div 8;
+    if maxCols > NOTES_MAX_COLS then maxCols := NOTES_MAX_COLS; end if;
+    row := 0;
+    while (row < visRows) and ((NotesScroll + row) < NotesLineCount) do
+        lineIdx := NotesScroll + row;
+        py := wy + 58 + (row * 16);
+        base := lineIdx * NOTES_MAX_COLS;
+        lLen := NotesLineLen[lineIdx];
+        if lLen > maxCols then lLen := maxCols; end if;
+        col := 0;
+        while col < lLen do
+            FbDrawChar(wx + 12 + (col * 8), py, NotesBuf[base + col] as Char, NT_TEXT_FG, NT_EDITOR_BG);
+            col := col + 1;
+        end while;
+        if focused and (lineIdx = NotesCurLine) and (NotesCurCol <= maxCols) then
+            curX := wx + 12 + (NotesCurCol * 8);
+            FbFillRect(curX, py + 12, 7, 2, NT_ACCENT);
+        end if;
+        row := row + 1;
+    end while;
+
+    // Status bar
+    sbY := wy + wh - 20;
+    FbFillRect(wx + 1, sbY, ww - 2, 19, NT_BAR_BG);
+    if NotesDirty then
+        fnCol := NT_ACCENT;
+        FbDrawText(wx + 8, sbY + 1, "notes.txt*", fnCol, NT_BAR_BG);
+    else
+        fnCol := NT_GREEN;
+        FbDrawText(wx + 8, sbY + 1, "notes.txt ", fnCol, NT_BAR_BG);
+    end if;
+    FbDrawText(wx + 96, sbY + 1, "L", NT_TEXT_DIM, NT_BAR_BG);
+    FbDrawChar(wx + 104, sbY + 1, (48 + (((NotesCurLine + 1) div 10) mod 10)) as Char, NT_TEXT_FG, NT_BAR_BG);
+    FbDrawChar(wx + 112, sbY + 1, (48 + ((NotesCurLine + 1) mod 10)) as Char, NT_TEXT_FG, NT_BAR_BG);
+    FbDrawChar(wx + 120, sbY + 1, ':', NT_TEXT_DIM, NT_BAR_BG);
+    FbDrawChar(wx + 128, sbY + 1, (48 + (((NotesCurCol + 1) div 10) mod 10)) as Char, NT_TEXT_FG, NT_BAR_BG);
+    FbDrawChar(wx + 136, sbY + 1, (48 + ((NotesCurCol + 1) mod 10)) as Char, NT_TEXT_FG, NT_BAR_BG);
+
+    if NotesStatusErr then
+        stFg := NT_RED;
+    else
+        stFg := NT_TEXT_DIM;
+    end if;
+    i := 0;
+    while (i < NotesStatusLen) and ((156 + (i * 8)) < (ww - 8)) do
+        FbDrawChar(wx + 156 + (i * 8), sbY + 1, NotesStatus[i] as Char, stFg, NT_BAR_BG);
+        i := i + 1;
+    end while;
+end NotesRender;
+
+procedure NotesHandleClick(wx: Int32; wy: Int32; ww: Int32; wh: Int32; mx: Int32; my: Int32) is
+var
+    row: Int32;
+    col: Int32;
+    lineIdx: Int32;
+begin
+    // Toolbar buttons
+    if (my >= (wy + 27)) and (my < (wy + 49)) then
+        if (mx >= (wx + 8)) and (mx < (wx + 64)) then
+            NotesLoad();
+            return;
+        else if (mx >= (wx + 70)) and (mx < (wx + 126)) then
+            NotesSave();
+            return;
+        else if (mx >= (wx + 132)) and (mx < (wx + 192)) then
+            NotesClear();
+            return;
+        else if (mx >= (wx + 198)) and (mx < (wx + 254)) then
+            NotesCopyLine();
+            return;
+        else if (mx >= (wx + 260)) and (mx < (wx + 320)) then
+            NotesPaste();
+            return;
+        end if;
+    end if;
+
+    // Click inside editor positions cursor
+    if (mx >= (wx + 6)) and (mx < (wx + ww - 6)) and
+       (my >= (wy + 58)) and (my < (wy + wh - 22)) then
+        row := (my - (wy + 58)) div 16;
+        lineIdx := NotesScroll + row;
+        if lineIdx >= NotesLineCount then
+            lineIdx := NotesLineCount - 1;
+        end if;
+        if lineIdx < 0 then lineIdx := 0; end if;
+        col := (mx - (wx + 12)) div 8;
+        if col < 0 then col := 0; end if;
+        if col > NotesLineLen[lineIdx] then col := NotesLineLen[lineIdx]; end if;
+        NotesCurLine := lineIdx;
+        NotesCurCol := col;
+    end if;
+end NotesHandleClick;
+
+procedure NotesHandleKey(ch: Char) is
+var
+    code: UInt8;
+begin
+    code := ch as UInt8;
+    if code = 19 then
+        NotesSave();
+    else if code = 3 then
+        NotesCopyLine();
+    else if code = 22 then
+        NotesPaste();
+    else if code = KEY_UP then
+        if NotesCurLine > 0 then
+            NotesCurLine := NotesCurLine - 1;
+            if NotesCurCol > NotesLineLen[NotesCurLine] then
+                NotesCurCol := NotesLineLen[NotesCurLine];
+            end if;
+        end if;
+    else if code = KEY_DOWN then
+        if NotesCurLine < (NotesLineCount - 1) then
+            NotesCurLine := NotesCurLine + 1;
+            if NotesCurCol > NotesLineLen[NotesCurLine] then
+                NotesCurCol := NotesLineLen[NotesCurLine];
+            end if;
+        end if;
+    else if code = KEY_LEFT then
+        if NotesCurCol > 0 then
+            NotesCurCol := NotesCurCol - 1;
+        else if NotesCurLine > 0 then
+            NotesCurLine := NotesCurLine - 1;
+            NotesCurCol := NotesLineLen[NotesCurLine];
+        end if;
+    else if code = KEY_RIGHT then
+        if NotesCurCol < NotesLineLen[NotesCurLine] then
+            NotesCurCol := NotesCurCol + 1;
+        else if NotesCurLine < (NotesLineCount - 1) then
+            NotesCurLine := NotesCurLine + 1;
+            NotesCurCol := 0;
+        end if;
+    else if code = KEY_HOME then
+        NotesCurCol := 0;
+    else if code = KEY_END then
+        NotesCurCol := NotesLineLen[NotesCurLine];
+    else if (ch = '\n') or (ch = '\r') then
+        NotesSplitLine();
+    else if (ch = '\b') or (code = 127) then
+        NotesBackspace();
+    else if (code >= 32) and (code <= 126) then
+        NotesInsertChar(code);
+    end if;
+end NotesHandleKey;
+
+end notes.

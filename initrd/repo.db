@@ -1,0 +1,9 @@
+calc|1.0.0|calc_app.dels|bin/calc.elf|-|Graphical Ring 3 calculator
+notes|1.0.0|notes_app.dels|bin/notes.elf|-|Persistent Ring 3 notes editor
+media|1.0.0|media_app.dels|bin/media.elf|-|PPM image viewer and AC97 player
+taskmgr|1.0.0|taskmgr_app.dels|bin/taskmgr.elf|-|Ring 3 process task manager
+web|1.0.0|safira_web.dels|bin/web.elf|-|Native Ring 3 graphical browser
+fw|1.0.0|safira_fw.dels|bin/fw.elf|-|Kernel packet firewall CLI/GUI
+av|1.0.0|safira_av.dels|bin/av.elf|-|Antivirus integrity monitor and vaccine
+demo|1.0.0|vfs_demo.dels|bin/demo.elf|calc|VFS demo package (depends on calc)
+heartbeat|1.0.0|heartbeat.dels|bin/heartbeat.elf|-|Background heartbeat service daemon

@@ -1,0 +1,68 @@
+// Strict DelSafe v0.7.0 + Inline x86_64 Assembly showcase!
+// Try inside Safira:
+//   safira> compile asm_demo.dels asm_demo.elf
+//   safira> exec asm_demo.elf
+module asm_demo;
+
+var
+    arr: array[4] of Int64;
+    i, sum, asmRes, rawPid, sysPid, pidOk: Int64;
+
+function Fib(n: Int64) return Int64 is
+begin
+    if n <= 0 then
+        return 0;
+    else if n = 1 then
+        return 1;
+    else
+        return Fib(n - 1) + Fib(n - 2);
+    end if;
+end Fib;
+
+program Main;
+begin
+    for i := 0 to 3 do
+        arr[i] := (i + 1) * 3;
+    end for;
+
+    sum := 0;
+    for i := 0 to 3 do
+        sum := sum + arr[i];
+    end for;
+
+    // Raw kernel syscall via DelSafe builtin (SYS_GETPID = 4)
+    sysPid := Syscall(4);
+
+    // Inline x86_64 Assembly (Ring 3 safe + raw int $80 syscall)
+    asm
+        mov rax, 10
+        add rax, 11
+        shl rax, 1
+        db $90
+        mov asmRes, rax
+        push rbx
+        xor rax, rax
+        cpuid
+        pop rbx
+        mov eax, 4
+        int $80
+        mov rawPid, rax
+    end asm;
+
+    if (rawPid = sysPid) and (rawPid > 0) then
+        pidOk := 1;
+    else
+        pidOk := 0;
+    end if;
+
+    Print("[ASM-DEMO] fib6=");
+    PrintDec(Fib(6));
+    Print(" arr=");
+    PrintDec(sum);
+    Print(" asm=");
+    PrintDec(asmRes);
+    Print(" pid_ok=");
+    PrintDec(pidOk);
+    PrintLn("");
+    Exit(99);
+end asm_demo.

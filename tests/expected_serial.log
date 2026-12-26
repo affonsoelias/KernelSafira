@@ -39,7 +39,7 @@ user> exit
 [INFO] Linear framebuffer (BGA 640x480x32) and 8x16 bitmap font console active.
 [EDIT] Saved edtest.txt (2 B).
 [INFO] Phase 16A (SYS_GET_ARGS, file/console syscalls, extended keys, and edit.elf) verified.
-[DELSCC] Compiled jit.dels -> jit.elf (504 B ELF64).
+[DELSCC] Compiled jit.dels -> jit.elf (596 B ELF64).
 [JIT] sum=55 OK!
 [INFO] Phase 16B (delscc.elf native Mini-DelSafe -> x86_64 ELF64 compiler) verified.
 [INFO] Phase 17 (Gateway routing, UDP, DNS 10.0.2.3, and TCP/HTTP client) verified.
@@ -58,5 +58,91 @@ user> exit
 [INFO] Phase 25 (GUI File Manager, /trash soft-delete, restore & empty-trash) verified.
 [INFO] Phase 26 (DelSafe Graphical IDE: syntax highlight, editor, delscc Build & Run) verified.
 [INFO] Phase 27 (Control Panel, live themes, dynamic 800x600x32 BGA) verified.
-[INFO] Phase 27 (v3.0) initialization complete. Interactive shell running in dedicated task.
+[INFO] Phase 28 (CMOS RTC, SYS_TIME, date/cal/tz, taskbar clock & GUI Calendar) verified.
+[INFO] Phase 29 (Persistent sys/config.ini, system clipboard & right-click menus) verified.
+[INFO] Phase 30 (v3.3) GUI Utilities (Calculator, Task Manager, Notes) verified.
+[DELSCC] Compiled asm_demo.dels -> asm_demo.elf (1284 B ELF64).
+[ASM-DEMO] fib6=8 arr=30 asm=42 pid_ok=1
+[INFO] Phase 31 (v3.4) Native Compiler v2 (delscc: funcs, arrays, for, syscalls, inline asm) verified.
+[SASM] Assembled hello_asm.s -> hello_asm.elf (212 B ELF64).
+[SASM] Hello from pure x86_64 Intel ASM!
+[DELSCC] Compiled mix.dels -> mix.sobj (470 B SOBJ).
+[SASM] Assembled math.s -> math.sobj (109 B SOBJ).
+[SLINK] Linked 2 objects -> mix.elf (547 B ELF64).
+[MIX] SomaEChama(10,11)=42
+[INFO] Phase 32 (v3.5) Toolchain (strict DelSafe v0.7.0, sasm.elf, slink.elf, .sobj) verified.
+[SNAKE] Ring 3 graphical Snake demo OK (score=1 len=4 beep=1).
+[INFO] Phase 33 (v3.6) PC Speaker (PIT Ch2, SYS_BEEP, beep) & Ring 3 Snake verified.
+[INFO] Phase 34 (v4.0) Graphical HTTP/Text Browser & boot_gui=1 persistence verified.
+[INFO] Phase 35 (v4.1) Image Viewer (BMP/PPM) & Chiptune Music Player (.mel) verified.
+[INFO] Phase 36 (v4.2) Intel AC97 PCI DMA audio driver & .wav PCM player verified.
+[DELSCC] Compiled vfs_demo.dels -> vfs_demo.elf (2392 B ELF64).
+[VFS-DEMO] read=9 found=1 crc=575 data=SAFIRA_V3
+[INFO] Phase 37 (v4.3) delscc v3 (16 KB, UInt8 arrays, const, StrPtr, break/cont) & VFS syscalls (26..29) verified.
+[DELSCC] Compiled safira_fw.dels -> safira_fw.elf (9705 B ELF64).
+[SAFIRA-FW] allow=1 dns=1 block_icmp=1 block_tcp=1 rules=2
+[INFO] Phase 38 (v4.4) Kernel Packet Firewall, Ring 3 net syscalls (30..33) & safira_fw verified.
+[DELSCC] Compiled safira_web.dels -> safira_web.elf (8186 B ELF64).
+[SAFIRA-WEB] gui=1 mouse=1 key=1 audio=1 dns=1
+[INFO] Phase 39 (v4.5) Ring 3 GUI/Mouse/Audio SDK (34..37) & native safira_web browser verified.
+[DELSCC] Compiled safira_av.dels -> safira_av.elf (12806 B ELF64).
+[SAFIRA-AV] baseline=2
+[DELSCC] Compiled sim_sample.dels -> sim_sample.elf (2999 B ELF64).
+[SIM-SAMPLE] marked=2 skipped_vac=0
+[SAFIRA-AV] scanned=2 infected=2 vaccinated=0
+[SAFIRA-AV] cleaned=2
+[SAFIRA-AV] vaccinated=2
+[SIM-SAMPLE] marked=0 skipped_vac=2
+[SIM-SAMPLE] marked=1 skipped_vac=2
+[SAFIRA-AV] quarantined=1
+[SAFIRA-AV] gui=1
+[DELSCC] Compiled safira_fw.dels -> safira_fw.elf (9705 B ELF64).
+[SAFIRA-FW] gui=1
+[INFO] Phase 40 (v4.6) Security Lab (sim_sample, safira_av + vaccine/quarantine, fw --gui) verified.
+[DELSCC] Compiled notes_app.dels -> notes_app.elf (4798 B ELF64).
+[NOTES-APP] gui=1 len=17
+[DELSCC] Compiled media_app.dels -> media_app.elf (4741 B ELF64).
+[MEDIA-APP] gui=1 ppm=16x16 audio=1
+[DELSCC] Compiled taskmgr_app.dels -> taskmgr_app.elf (3454 B ELF64).
+[TASKMGR-APP] gui=1 active=2 protect=1
+[DELSCC] Compiled calc_app.dels -> calc_app.elf (9623 B ELF64).
+[CALC-APP] gui=1 res=84
+[INFO] Phase 41 (v4.7) Process syscalls (38..39), Ring 3 apps (calc/notes/media/taskmgr) & WM ELF launcher verified.
+[DELSCC] Compiled spkg.dels -> spkg.elf (16362 B ELF64).
+[SPKG] Synced 9 packages.
+calc|1.0.0|calc_app.dels|bin/calc.elf|-|Graphical Ring 3 calculator
+demo|1.0.0|vfs_demo.dels|bin/demo.elf|calc|VFS demo package (depends on calc)
+[SPKG] matches=2
+[DELSCC] Compiled calc_app.dels -> bin/calc.elf (9623 B ELF64).
+[SPKG] Installed calc (fnv1a=908906145).
+[DELSCC] Compiled vfs_demo.dels -> bin/demo.elf (2392 B ELF64).
+[SPKG] Installed demo (fnv1a=700997753).
+[SPKG] installed=2
+[SPKG] demo|1.0.0|bin/demo.elf|calc|700997753
+[SPKG] Verified 2/2 OK.
+[SPKG] Blocked: required by another package.
+[SPKG] Removed demo.
+[SPKG] Removed calc.
+[SPKG] installed=0
+[INFO] Phase 42 (v4.8) pacman-style package manager spkg (-Sy/-Ss/-S/-Q/-Qi/-V/-R, depends) verified.
+[DELSCC] Compiled heartbeat.dels -> bin/heartbeat.elf (982 B ELF64).
+[DELSCC] Compiled safirad.dels -> safirad.elf (15417 B ELF64).
+[DELSCC] Compiled svcctl.dels -> svcctl.elf (13160 B ELF64).
+[SAFIRAD] Booted 2 services.
+[SAFIRAD] Restarted crash_svc (count=1).
+[SAFIRAD] tick alive=1 restarted=1
+heartbeat running restarts=0
+crash_svc running restarts=1
+[SVCCTL] units=2
+[SVCCTL] crash_svc status=running exec=bin/heartbeat.elf restart=on-failure restarts=1
+[SVCCTL] Restarted heartbeat.
+[SAFIRAD] START heartbeat
+[SAFIRAD] START crash_svc
+[SAFIRAD] RESTART crash_svc count=1
+[SVCCTL] RESTART heartbeat
+[SVCCTL] Stopped heartbeat.
+[SVCCTL] Stopped crash_svc.
+[SAFIRAD] Stopped 0 services.
+[INFO] Phase 43 (v5.0) systemd-style Service Manager (safirad, svcctl, WNOHANG, .svc, auto-restart) verified.
+[INFO] Phase 43 (v5.0) initialization complete. Interactive shell running in dedicated task.
 safira>

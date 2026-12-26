@@ -6,18 +6,23 @@ import ports;
 import serial;
 import console;
 import pit;
+import speaker;
+import rtc;
 import keyboard;
 import mouse;
 import pci;
 import virtio;
+import ac97;
 import pmm;
 import heap;
 import vmm;
 import acpi;
 import apic;
 import fb;
+import settings;
 import wm;
 import e1000;
+import firewall;
 import net;
 import dns;
 import tcp;
@@ -81,11 +86,22 @@ const
     CMD_MV       = 31;
     CMD_WC       = 32;
     CMD_VIRTIO   = 33;
+    CMD_DATE     = 34;
+    CMD_CAL      = 35;
+    CMD_TZ       = 36;
+    CMD_SASM     = 37;
+    CMD_SLINK    = 38;
+    CMD_BEEP     = 39;
+    CMD_PLAY     = 40;
+    CMD_FW       = 41;
+    CMD_SPKG     = 42;
+    CMD_SVCCTL   = 43;
     CMD_UNKNOWN  = -1;
     SHELL_HEX_DIGITS: CStr = "0123456789ABCDEF";
 
 var
     ShellHttpBuf: array[2048] of UInt8;
+    ShellWavBuf: array[32768] of UInt8;
     StressDoneCount: UInt32;
     ShellCwd: array[48] of UInt8;
     ShellCwdLen: Int32;
@@ -359,6 +375,20 @@ begin
         return CMD_EDIT;
     else if ShellSpanEqualsCStr(cmdTok, "compile") then
         return CMD_COMPILE;
+    else if ShellSpanEqualsCStr(cmdTok, "sasm") then
+        return CMD_SASM;
+    else if ShellSpanEqualsCStr(cmdTok, "slink") then
+        return CMD_SLINK;
+    else if ShellSpanEqualsCStr(cmdTok, "beep") then
+        return CMD_BEEP;
+    else if ShellSpanEqualsCStr(cmdTok, "play") then
+        return CMD_PLAY;
+    else if ShellSpanEqualsCStr(cmdTok, "fw") then
+        return CMD_FW;
+    else if ShellSpanEqualsCStr(cmdTok, "spkg") then
+        return CMD_SPKG;
+    else if ShellSpanEqualsCStr(cmdTok, "svcctl") then
+        return CMD_SVCCTL;
     else if ShellSpanEqualsCStr(cmdTok, "nslookup") then
         return CMD_NSLOOKUP;
     else if ShellSpanEqualsCStr(cmdTok, "httpget") then
@@ -383,6 +413,12 @@ begin
         return CMD_WC;
     else if ShellSpanEqualsCStr(cmdTok, "virtio") then
         return CMD_VIRTIO;
+    else if ShellSpanEqualsCStr(cmdTok, "date") then
+        return CMD_DATE;
+    else if ShellSpanEqualsCStr(cmdTok, "cal") then
+        return CMD_CAL;
+    else if ShellSpanEqualsCStr(cmdTok, "tz") then
+        return CMD_TZ;
     end if;
     return CMD_UNKNOWN;
 end ShellMatchCommandId;
@@ -405,7 +441,14 @@ begin
     ShellWriteBothLn("  exec <elf> [args] - Load and execute an ELF64 binary in Ring 3");
     ShellWriteBothLn("  execbg <elf> [a]  - Spawn an ELF64 binary in the background (Ring 3)");
     ShellWriteBothLn("  edit <file>       - Open a file in the full-screen Ring 3 editor");
-    ShellWriteBothLn("  compile <s> [out] - Compile Mini-DelSafe source to native x86_64 ELF64");
+    ShellWriteBothLn("  compile <s> [out] - Compile DelSafe v0.7.0 source to ELF64 or .sobj");
+    ShellWriteBothLn("  sasm <s> [out]    - Assemble Intel x86_64 .s to ELF64 or .sobj");
+    ShellWriteBothLn("  slink <o...> <e>  - Link .sobj object files into a Ring 3 ELF64");
+    ShellWriteBothLn("  beep [hz] [ms]    - Play a PC Speaker tone (0 silences, default 440 120)");
+    ShellWriteBothLn("  play <file.wav>   - Play a PCM .wav file via Intel AC97 DMA (or 'play stop')");
+    ShellWriteBothLn("  fw [cmd]          - Kernel firewall (status/on/off/clear/deny-icmp/deny-http)");
+    ShellWriteBothLn("  spkg <flags> [p]  - pacman-style pkg mgr (-Sy/-Ss/-S/-Q/-Qi/-V/-R)");
+    ShellWriteBothLn("  svcctl <cmd> [n]  - Service manager (list/status/start/stop/restart/logs/boot/tick/stop-all)");
     ShellWriteBothLn("  write <f> <txt> - Create or overwrite a file on persistent DiskFS");
     ShellWriteBothLn("  rm <file>  - Remove a file from persistent DiskFS");
     ShellWriteBothLn("  lspci      - List enumerated PCI devices (Bus 0)");
@@ -417,7 +460,10 @@ begin
     ShellWriteBothLn("  cpuinfo    - Display ACPI, Local APIC/IOAPIC, and SMP status");
     ShellWriteBothLn("  stress     - Run 2 SMP worker tasks across online CPU cores");
     ShellWriteBothLn("  fbinfo     - Display BGA linear framebuffer and font status");
-    ShellWriteBothLn("  gui        - Launch Safira v3.0 Desktop (Terminal, IDE, Files, Trash, Prefs)");
+    ShellWriteBothLn("  gui        - Launch Safira v5.0 Desktop (Services, spkg, Ring 3 Apps, Web)");
+    ShellWriteBothLn("  date       - Show current CMOS RTC date and time (UTC offset)");
+    ShellWriteBothLn("  cal [m] [y]- Print a Gregorian calendar month (default: current month)");
+    ShellWriteBothLn("  tz [off]   - View or set UTC timezone offset (-12..+14)");
     ShellWriteBothLn("  mouse      - Display PS/2 mouse position, buttons, and packet count");
     ShellWriteBothLn("  clear      - Clear the console");
     ShellWriteBothLn("  test       - Run live PMM + Heap self-check");
@@ -1130,6 +1176,412 @@ begin
     end if;
 end ShellCmdCompile;
 
+procedure ShellCmdSasm(argSpan: Span<UInt8>) is
+var
+    elfNameBuf: array[8] of UInt8 := Default(array[8] of UInt8);
+    tid: Int32;
+    code: Int32;
+begin
+    if (argSpan.len as Int32) = 0 then
+        ShellWriteBothLn("Usage: sasm <src.s> [out.elf | out.sobj]");
+        return;
+    end if;
+    elfNameBuf[0] := 115; elfNameBuf[1] := 97; elfNameBuf[2] := 115; elfNameBuf[3] := 109;
+    elfNameBuf[4] := 46; elfNameBuf[5] := 101; elfNameBuf[6] := 108; elfNameBuf[7] := 102;
+    tid := Elf64SpawnFromVfsWithArgs(SpanFromArray(elfNameBuf), argSpan);
+    if tid <= 0 then
+        ShellWriteBothLn("Failed to load sasm.elf from VFS.");
+        return;
+    end if;
+    while SchedGetTaskState(tid) <> TASK_FINISHED do
+        TaskYield();
+        HaltCpu();
+    end while;
+    code := SchedGetTaskExitCode(tid);
+    SchedReapFinished();
+    if code <> 0 then
+        ShellWriteBothStr("[SASM] Failed (exit=");
+        ShellWriteBothDec(code as UInt64);
+        ShellWriteBothLn(").");
+    end if;
+end ShellCmdSasm;
+
+procedure ShellCmdSlink(argSpan: Span<UInt8>) is
+var
+    elfNameBuf: array[9] of UInt8 := Default(array[9] of UInt8);
+    tid: Int32;
+    code: Int32;
+begin
+    if (argSpan.len as Int32) = 0 then
+        ShellWriteBothLn("Usage: slink <in1.sobj> [in2.sobj ...] <out.elf>");
+        return;
+    end if;
+    elfNameBuf[0] := 115; elfNameBuf[1] := 108; elfNameBuf[2] := 105; elfNameBuf[3] := 110;
+    elfNameBuf[4] := 107; elfNameBuf[5] := 46; elfNameBuf[6] := 101; elfNameBuf[7] := 108; elfNameBuf[8] := 102;
+    tid := Elf64SpawnFromVfsWithArgs(SpanFromArray(elfNameBuf), argSpan);
+    if tid <= 0 then
+        ShellWriteBothLn("Failed to load slink.elf from VFS.");
+        return;
+    end if;
+    while SchedGetTaskState(tid) <> TASK_FINISHED do
+        TaskYield();
+        HaltCpu();
+    end while;
+    code := SchedGetTaskExitCode(tid);
+    SchedReapFinished();
+    if code <> 0 then
+        ShellWriteBothStr("[SLINK] Failed (exit=");
+        ShellWriteBothDec(code as UInt64);
+        ShellWriteBothLn(").");
+    end if;
+end ShellCmdSlink;
+
+procedure ShellCmdBeep(argSpan: Span<UInt8>) is
+var
+    hz: UInt32;
+    ms: UInt32;
+    pos: Int32;
+    len: Int32;
+    tok1: UInt64;
+    tok2: UInt64;
+    hasTok1: Bool;
+    hasTok2: Bool;
+    b: UInt8;
+begin
+    hz := 440;
+    ms := 120;
+    len := argSpan.len as Int32;
+    pos := 0;
+    while (pos < len) and (argSpan[pos] = 32) do pos := pos + 1; end while;
+    tok1 := 0;
+    hasTok1 := false;
+    while (pos < len) and (argSpan[pos] >= 48) and (argSpan[pos] <= 57) do
+        b := argSpan[pos];
+        tok1 := (tok1 * 10) + ((b - 48) as UInt64);
+        hasTok1 := true;
+        pos := pos + 1;
+    end while;
+    if hasTok1 then
+        hz := tok1 as UInt32;
+    end if;
+
+    while (pos < len) and (argSpan[pos] = 32) do pos := pos + 1; end while;
+    tok2 := 0;
+    hasTok2 := false;
+    while (pos < len) and (argSpan[pos] >= 48) and (argSpan[pos] <= 57) do
+        b := argSpan[pos];
+        tok2 := (tok2 * 10) + ((b - 48) as UInt64);
+        hasTok2 := true;
+        pos := pos + 1;
+    end while;
+    if hasTok2 then
+        ms := tok2 as UInt32;
+    end if;
+
+    if hz = 0 then
+        SpeakerStop();
+        ShellWriteBothLn("[SPEAKER] Silenced.");
+        return;
+    end if;
+    if hz < SPEAKER_MIN_HZ then hz := SPEAKER_MIN_HZ; end if;
+    if hz > SPEAKER_MAX_HZ then hz := SPEAKER_MAX_HZ; end if;
+    if ms < 10 then ms := 10; end if;
+    if ms > SPEAKER_MAX_MS then ms := SPEAKER_MAX_MS; end if;
+
+    SpeakerBeep(hz, ms);
+    ShellWriteBothStr("[SPEAKER] Beep ");
+    ShellWriteBothDec(hz as UInt64);
+    ShellWriteBothStr(" Hz (");
+    ShellWriteBothDec(ms as UInt64);
+    ShellWriteBothLn(" ms).");
+end ShellCmdBeep;
+
+procedure ShellCmdPlay(argSpan: Span<UInt8>) is
+var
+    trimmed: Span<UInt8>;
+    pathBuf: array[64] of UInt8 := Default(array[64] of UInt8);
+    pathLen: Int32;
+    nodeIdx: Int32;
+    fSize: USize;
+    got: USize;
+    i: Int32;
+begin
+    trimmed := ShellTrimSpan(argSpan);
+    if ((trimmed.len as Int32) = 0) or ShellSpanEqualsCStr(trimmed, "stop") then
+        Ac97Stop();
+        ShellWriteBothLn("[AC97] Playback stopped.");
+        return;
+    end if;
+
+    if not Ac97IsPresent() then
+        ShellWriteBothLn("[AC97] Intel AC97 audio device not present.");
+        return;
+    end if;
+
+    pathLen := ShellResolvePath(trimmed, SpanFromArray(pathBuf));
+    nodeIdx := VfsFindBySpan(SubSpan(SpanFromArray(pathBuf), 0, pathLen));
+    if (nodeIdx < 0) or VfsIsDir(nodeIdx) then
+        ShellWriteBothLn("[AC97] WAV file not found in VFS.");
+        return;
+    end if;
+
+    fSize := VfsGetNodeSize(nodeIdx);
+    if (fSize < 44) or (fSize > 32768) then
+        ShellWriteBothLn("[AC97] Unsupported WAV size (expected 44..32768 bytes).");
+        return;
+    end if;
+
+    unsafe
+        got := VfsRead(nodeIdx, 0, PtrFromAddr<UInt8>(AddrOf(@ShellWavBuf[0])), fSize);
+    end unsafe;
+    if got < 44 then
+        ShellWriteBothLn("[AC97] Failed to read WAV file.");
+        return;
+    end if;
+
+    unsafe
+        if not Ac97PlayWavBuffer(AddrOf(@ShellWavBuf[0]), got as Int32) then
+            ShellWriteBothLn("[AC97] Invalid or unsupported PCM WAV file.");
+            return;
+        end if;
+    end unsafe;
+
+    ShellWriteBothStr("[AC97] Playing ");
+    i := 0;
+    while i < pathLen do
+        ShellWriteBothChar(pathBuf[i] as Char);
+        i := i + 1;
+    end while;
+    ShellWriteBothStr(" (");
+    ShellWriteBothDec(Ac97GetSampleRate() as UInt64);
+    ShellWriteBothStr(" Hz, ");
+    ShellWriteBothDec(Ac97GetLastSamples() as UInt64);
+    ShellWriteBothLn(" samples).");
+end ShellCmdPlay;
+
+procedure ShellCmdFw(argSpan: Span<UInt8>) is
+var
+    trimmed: Span<UInt8>;
+    st: FwStats;
+    rl: FwRule;
+    i: Int32;
+    idx: Int32;
+begin
+    trimmed := ShellTrimSpan(argSpan);
+    if ShellSpanEqualsCStr(trimmed, "on") then
+        FwSetEnabled(true);
+        ShellWriteBothLn("[FW] Firewall enabled.");
+        return;
+    else if ShellSpanEqualsCStr(trimmed, "off") then
+        FwSetEnabled(false);
+        ShellWriteBothLn("[FW] Firewall disabled.");
+        return;
+    else if ShellSpanEqualsCStr(trimmed, "clear") then
+        FwClearRules();
+        ShellWriteBothLn("[FW] All firewall rules and logs cleared.");
+        return;
+    else if ShellSpanEqualsCStr(trimmed, "deny-icmp") then
+        idx := FwAddRule(FW_DIR_OUT, FW_PROTO_ICMP, FW_ACT_DENY, 0, 0, 0, 0, 0);
+        if idx >= 0 then
+            ShellWriteBothStr("[FW] Added rule #");
+            ShellWriteBothDec(idx as UInt64);
+            ShellWriteBothLn(": OUT ICMP DENY.");
+        else
+            ShellWriteBothLn("[FW] Rule table full.");
+        end if;
+        return;
+    else if ShellSpanEqualsCStr(trimmed, "deny-http") then
+        idx := FwAddRule(FW_DIR_OUT, FW_PROTO_TCP, FW_ACT_DENY, 0, 0, 0, 0, 80);
+        if idx >= 0 then
+            ShellWriteBothStr("[FW] Added rule #");
+            ShellWriteBothDec(idx as UInt64);
+            ShellWriteBothLn(": OUT TCP port 80 DENY.");
+        else
+            ShellWriteBothLn("[FW] Rule table full.");
+        end if;
+        return;
+    end if;
+
+    unsafe
+        FwGetStats(@st);
+    end unsafe;
+    ShellWriteBothStr("[FW] enabled=");
+    ShellWriteBothDec(st.enabled as UInt64);
+    ShellWriteBothStr(" rules=");
+    ShellWriteBothDec(st.ruleCount as UInt64);
+    ShellWriteBothStr(" allowed=");
+    ShellWriteBothDec(st.allowedPkts);
+    ShellWriteBothStr(" dropped=");
+    ShellWriteBothDec(st.droppedPkts);
+    ShellWriteBothNewLine();
+
+    i := 0;
+    while i < FW_MAX_RULES do
+        unsafe
+            if FwGetRule(i, @rl) then
+                ShellWriteBothStr("  #");
+                ShellWriteBothDec(i as UInt64);
+                ShellWriteBothStr(" dir=");
+                ShellWriteBothDec(rl.dir as UInt64);
+                ShellWriteBothStr(" proto=");
+                ShellWriteBothDec(rl.proto as UInt64);
+                ShellWriteBothStr(" act=");
+                if rl.action = FW_ACT_DENY then ShellWriteBothStr("DENY"); else ShellWriteBothStr("ALLOW"); end if;
+                ShellWriteBothStr(" port=");
+                ShellWriteBothDec(rl.port as UInt64);
+                ShellWriteBothStr(" hits=");
+                ShellWriteBothDec(rl.hits as UInt64);
+                ShellWriteBothNewLine();
+            end if;
+        end unsafe;
+        i := i + 1;
+    end while;
+end ShellCmdFw;
+
+procedure ShellCmdSpkg(argSpan: Span<UInt8>) is
+var
+    elfBuf: array[16] of UInt8 := Default(array[16] of UInt8);
+    ccBuf: array[16] of UInt8 := Default(array[16] of UInt8);
+    ccArgs: array[32] of UInt8 := Default(array[32] of UInt8);
+    eLen: Int32;
+    cLen: Int32;
+    aLen: Int32;
+    tid: Int32;
+    guard: Int32;
+begin
+    eLen := ShellLoadTestSpan(SpanFromArray(elfBuf), "spkg.elf");
+    if VfsFindBySpan(SubSpan(SpanFromArray(elfBuf), 0, eLen)) < 0 then
+        cLen := ShellLoadTestSpan(SpanFromArray(ccBuf), "delscc.elf");
+        aLen := ShellLoadTestSpan(SpanFromArray(ccArgs), "spkg.dels spkg.elf");
+        tid := Elf64SpawnFromVfsWithArgs(
+            SubSpan(SpanFromArray(ccBuf), 0, cLen),
+            SubSpan(SpanFromArray(ccArgs), 0, aLen)
+        );
+        if tid <= 0 then
+            ShellWriteBothLn("[SPKG] Failed to spawn delscc.elf.");
+            return;
+        end if;
+        guard := 0;
+        while (SchedGetTaskState(tid) <> TASK_FINISHED) and (guard < 2400) do
+            HaltCpu(); guard := guard + 1;
+        end while;
+        if SchedGetTaskExitCode(tid) <> 0 then
+            SchedReapFinished();
+            ShellWriteBothLn("[SPKG] Failed to compile spkg.dels.");
+            return;
+        end if;
+        SchedReapFinished();
+    end if;
+
+    tid := Elf64SpawnFromVfsWithArgs(SubSpan(SpanFromArray(elfBuf), 0, eLen), argSpan);
+    if tid <= 0 then
+        ShellWriteBothLn("[SPKG] Failed to launch spkg.elf.");
+        return;
+    end if;
+    guard := 0;
+    while (SchedGetTaskState(tid) <> TASK_FINISHED) and (guard < 4000) do
+        HaltCpu(); guard := guard + 1;
+    end while;
+    SchedReapFinished();
+end ShellCmdSpkg;
+
+procedure ShellCmdSvcctl(argSpan: Span<UInt8>) is
+var
+    trimmed: Span<UInt8>;
+    tLen: Int32;
+    tokBuf: array[16] of UInt8 := Default(array[16] of UInt8);
+    tokLen: Int32;
+    elfBuf: array[16] of UInt8 := Default(array[16] of UInt8);
+    ccBuf: array[16] of UInt8 := Default(array[16] of UInt8);
+    ccArgs: array[40] of UInt8 := Default(array[40] of UInt8);
+    runArgsBuf: array[64] of UInt8 := Default(array[64] of UInt8);
+    eLen: Int32;
+    cLen: Int32;
+    aLen: Int32;
+    rLen: Int32;
+    isDaemonCmd: Bool;
+    tid: Int32;
+    guard: Int32;
+    i: Int32;
+begin
+    trimmed := ShellTrimSpan(argSpan);
+    tLen := trimmed.len as Int32;
+    if tLen <= 0 then
+        ShellWriteBothLn("Usage: svcctl <list|status|start|stop|restart|logs|boot|tick|stop-all> [name]");
+        return;
+    end if;
+
+    tokLen := 0;
+    while (tokLen < tLen) and (tokLen < 15) and (trimmed[tokLen] <> 32) and (trimmed[tokLen] <> 9) do
+        tokBuf[tokLen] := trimmed[tokLen];
+        tokLen := tokLen + 1;
+    end while;
+
+    isDaemonCmd := false;
+    rLen := 0;
+    if ShellSpanEqualsCStr(SubSpan(SpanFromArray(tokBuf), 0, tokLen), "boot") then
+        isDaemonCmd := true;
+        rLen := ShellLoadTestSpan(SpanFromArray(runArgsBuf), "--boot");
+    else if ShellSpanEqualsCStr(SubSpan(SpanFromArray(tokBuf), 0, tokLen), "tick") then
+        isDaemonCmd := true;
+        rLen := ShellLoadTestSpan(SpanFromArray(runArgsBuf), "--tick");
+    else if ShellSpanEqualsCStr(SubSpan(SpanFromArray(tokBuf), 0, tokLen), "stop-all") then
+        isDaemonCmd := true;
+        rLen := ShellLoadTestSpan(SpanFromArray(runArgsBuf), "--stop-all");
+    end if;
+
+    if isDaemonCmd then
+        eLen := ShellLoadTestSpan(SpanFromArray(elfBuf), "safirad.elf");
+        aLen := ShellLoadTestSpan(SpanFromArray(ccArgs), "safirad.dels safirad.elf");
+    else
+        eLen := ShellLoadTestSpan(SpanFromArray(elfBuf), "svcctl.elf");
+        aLen := ShellLoadTestSpan(SpanFromArray(ccArgs), "svcctl.dels svcctl.elf");
+        rLen := tLen;
+        if rLen > 63 then rLen := 63; end if;
+        i := 0;
+        while i < rLen do
+            runArgsBuf[i] := trimmed[i];
+            i := i + 1;
+        end while;
+    end if;
+
+    if VfsFindBySpan(SubSpan(SpanFromArray(elfBuf), 0, eLen)) < 0 then
+        cLen := ShellLoadTestSpan(SpanFromArray(ccBuf), "delscc.elf");
+        tid := Elf64SpawnFromVfsWithArgs(
+            SubSpan(SpanFromArray(ccBuf), 0, cLen),
+            SubSpan(SpanFromArray(ccArgs), 0, aLen)
+        );
+        if tid <= 0 then
+            ShellWriteBothLn("[SVCCTL] Failed to spawn delscc.elf.");
+            return;
+        end if;
+        guard := 0;
+        while (SchedGetTaskState(tid) <> TASK_FINISHED) and (guard < 2400) do
+            HaltCpu(); guard := guard + 1;
+        end while;
+        if SchedGetTaskExitCode(tid) <> 0 then
+            SchedReapTask(tid);
+            ShellWriteBothLn("[SVCCTL] Failed to compile service tool.");
+            return;
+        end if;
+        SchedReapTask(tid);
+    end if;
+
+    tid := Elf64SpawnFromVfsWithArgs(
+        SubSpan(SpanFromArray(elfBuf), 0, eLen),
+        SubSpan(SpanFromArray(runArgsBuf), 0, rLen)
+    );
+    if tid <= 0 then
+        ShellWriteBothLn("[SVCCTL] Failed to launch service tool.");
+        return;
+    end if;
+    guard := 0;
+    while (SchedGetTaskState(tid) <> TASK_FINISHED) and (guard < 4000) do
+        HaltCpu(); guard := guard + 1;
+    end while;
+    SchedReapTask(tid);
+end ShellCmdSvcctl;
+
 procedure ShellCmdWrite(argSpan: Span<UInt8>) is
 var
     nameTok: Span<UInt8>;
@@ -1595,6 +2047,183 @@ begin
     end if;
 end ShellCmdFbInfo;
 
+procedure ShellWriteDec2(v: Int32) is
+begin
+    ShellWriteBothChar((48 + ((v div 10) mod 10)) as Char);
+    ShellWriteBothChar((48 + (v mod 10)) as Char);
+end ShellWriteDec2;
+
+function ShellParseSignedInt(sp: Span<UInt8>; outVal: ^Int32) return Bool is
+var
+    i: Int32;
+    len: Int32;
+    neg: Bool;
+    acc: Int32;
+    b: UInt8;
+begin
+    len := sp.len as Int32;
+    if len <= 0 then
+        return false;
+    end if;
+    i := 0;
+    neg := false;
+    if sp[0] = 45 then
+        neg := true;
+        i := 1;
+    else if sp[0] = 43 then
+        i := 1;
+    end if;
+    if i >= len then
+        return false;
+    end if;
+    acc := 0;
+    while i < len do
+        b := sp[i];
+        if (b < 48) or (b > 57) then
+            return false;
+        end if;
+        acc := (acc * 10) + ((b - 48) as Int32);
+        i := i + 1;
+    end while;
+    if neg then
+        acc := -acc;
+    end if;
+    unsafe
+        outVal^ := acc;
+    end unsafe;
+    return true;
+end ShellParseSignedInt;
+
+procedure ShellCmdDate is
+var
+    dt: RtcDateTime;
+    tz: Int32;
+begin
+    unsafe
+        RtcGetDateTime(@dt);
+    end unsafe;
+    ShellWriteBothDec(dt.year as UInt64);
+    ShellWriteBothChar('-');
+    ShellWriteDec2(dt.month as Int32);
+    ShellWriteBothChar('-');
+    ShellWriteDec2(dt.day as Int32);
+    ShellWriteBothChar(' ');
+    ShellWriteDec2(dt.hour as Int32);
+    ShellWriteBothChar(':');
+    ShellWriteDec2(dt.minute as Int32);
+    ShellWriteBothChar(':');
+    ShellWriteDec2(dt.second as Int32);
+    ShellWriteBothStr(" UTC");
+    tz := RtcGetTzOffset();
+    if tz >= 0 then
+        ShellWriteBothChar('+');
+        ShellWriteDec2(tz);
+    else
+        ShellWriteBothChar('-');
+        ShellWriteDec2(-tz);
+    end if;
+    ShellWriteBothNewLine();
+end ShellCmdDate;
+
+procedure ShellCmdCal(argSpan: Span<UInt8>) is
+var
+    dt: RtcDateTime;
+    mTok: Span<UInt8>;
+    yTok: Span<UInt8>;
+    month: Int32;
+    year: Int32;
+    firstDow: Int32;
+    daysInMon: Int32;
+    col: Int32;
+    d: Int32;
+begin
+    unsafe
+        RtcGetDateTime(@dt);
+    end unsafe;
+    month := dt.month as Int32;
+    year := dt.year as Int32;
+
+    mTok := ShellFirstToken(argSpan);
+    if (mTok.len as Int32) > 0 then
+        unsafe
+            if (not ShellParseSignedInt(mTok, @month)) or (month < 1) or (month > 12) then
+                ShellWriteBothLn("Usage: cal [1..12] [year]");
+                return;
+            end if;
+        end unsafe;
+        yTok := ShellFirstToken(ShellArgsAfterFirstToken(argSpan));
+        if (yTok.len as Int32) > 0 then
+            unsafe
+                if (not ShellParseSignedInt(yTok, @year)) or (year < 1900) or (year > 2199) then
+                    ShellWriteBothLn("Usage: cal [1..12] [1900..2199]");
+                    return;
+                end if;
+            end unsafe;
+        end if;
+    end if;
+
+    ShellWriteBothStr("   ");
+    ShellWriteBothStr(RtcMonthName(month));
+    ShellWriteBothChar(' ');
+    ShellWriteBothDec(year as UInt64);
+    ShellWriteBothNewLine();
+    ShellWriteBothLn("Su Mo Tu We Th Fr Sa");
+
+    firstDow := RtcDayOfWeek(year, month, 1);
+    daysInMon := RtcDaysInMonth(year, month);
+    col := 0;
+    while col < firstDow do
+        ShellWriteBothStr("   ");
+        col := col + 1;
+    end while;
+
+    d := 1;
+    while d <= daysInMon do
+        if d < 10 then
+            ShellWriteBothChar(' ');
+            ShellWriteBothChar((48 + d) as Char);
+        else
+            ShellWriteDec2(d);
+        end if;
+        col := col + 1;
+        if (col = 7) or (d = daysInMon) then
+            ShellWriteBothNewLine();
+            col := 0;
+        else
+            ShellWriteBothChar(' ');
+        end if;
+        d := d + 1;
+    end while;
+end ShellCmdCal;
+
+procedure ShellCmdTz(argSpan: Span<UInt8>) is
+var
+    tok: Span<UInt8>;
+    val: Int32;
+    tz: Int32;
+begin
+    tok := ShellFirstToken(argSpan);
+    if (tok.len as Int32) > 0 then
+        unsafe
+            if not ShellParseSignedInt(tok, @val) then
+                ShellWriteBothLn("Usage: tz [-12..+14]");
+                return;
+            end if;
+        end unsafe;
+        RtcSetTzOffset(val);
+    end if;
+    tz := RtcGetTzOffset();
+    ShellWriteBothStr("Timezone offset: UTC");
+    if tz >= 0 then
+        ShellWriteBothChar('+');
+        ShellWriteDec2(tz);
+    else
+        ShellWriteBothChar('-');
+        ShellWriteDec2(-tz);
+    end if;
+    ShellWriteBothNewLine();
+end ShellCmdTz;
+
 procedure ShellCmdMouse is
 begin
     ShellWriteBothStr("Mouse PS/2: present=");
@@ -1640,7 +2269,7 @@ begin
         end if;
         ConsoleClear();
         ConsoleSetColor(COLOR_LIGHT_CYAN, COLOR_BLUE);
-        ConsoleWriteLn(" KERNEL SAFIRA v3.0 - Interactive Shell (Ring 0 + Ring 3 ELF64)");
+        ConsoleWriteLn(" KERNEL SAFIRA v5.0 - Interactive Shell (Ring 0 + Ring 3 ELF64)");
         ConsoleSetColor(COLOR_WHITE, COLOR_BLUE);
         return true;
     else if cmdId = CMD_TEST then
@@ -1718,6 +2347,34 @@ begin
         argSpan := ShellArgsAfterFirstToken(trimmed);
         ShellCmdCompile(argSpan);
         return true;
+    else if cmdId = CMD_SASM then
+        argSpan := ShellArgsAfterFirstToken(trimmed);
+        ShellCmdSasm(argSpan);
+        return true;
+    else if cmdId = CMD_SLINK then
+        argSpan := ShellArgsAfterFirstToken(trimmed);
+        ShellCmdSlink(argSpan);
+        return true;
+    else if cmdId = CMD_BEEP then
+        argSpan := ShellArgsAfterFirstToken(trimmed);
+        ShellCmdBeep(argSpan);
+        return true;
+    else if cmdId = CMD_PLAY then
+        argSpan := ShellArgsAfterFirstToken(trimmed);
+        ShellCmdPlay(argSpan);
+        return true;
+    else if cmdId = CMD_FW then
+        argSpan := ShellArgsAfterFirstToken(trimmed);
+        ShellCmdFw(argSpan);
+        return true;
+    else if cmdId = CMD_SPKG then
+        argSpan := ShellArgsAfterFirstToken(trimmed);
+        ShellCmdSpkg(argSpan);
+        return true;
+    else if cmdId = CMD_SVCCTL then
+        argSpan := ShellArgsAfterFirstToken(trimmed);
+        ShellCmdSvcctl(argSpan);
+        return true;
     else if cmdId = CMD_NSLOOKUP then
         argSpan := ShellArgsAfterFirstToken(trimmed);
         ShellCmdNslookup(argSpan);
@@ -1737,11 +2394,22 @@ begin
         ShellRegisterGuiHooks();
         WmRunInteractive();
         ConsoleSetColor(COLOR_LIGHT_CYAN, COLOR_BLUE);
-        ConsoleWriteLn(" KERNEL SAFIRA v3.0 - Interactive Shell (Ring 0 + Ring 3 ELF64)");
+        ConsoleWriteLn(" KERNEL SAFIRA v5.0 - Interactive Shell (Ring 0 + Ring 3 ELF64)");
         ConsoleSetColor(COLOR_WHITE, COLOR_BLUE);
         return true;
     else if cmdId = CMD_MOUSE then
         ShellCmdMouse();
+        return true;
+    else if cmdId = CMD_DATE then
+        ShellCmdDate();
+        return true;
+    else if cmdId = CMD_CAL then
+        argSpan := ShellArgsAfterFirstToken(trimmed);
+        ShellCmdCal(argSpan);
+        return true;
+    else if cmdId = CMD_TZ then
+        argSpan := ShellArgsAfterFirstToken(trimmed);
+        ShellCmdTz(argSpan);
         return true;
     else if cmdId = CMD_SHUTDOWN then
         ShellWriteBothLn("Shutting down system via ACPI S5...");
@@ -2010,6 +2678,27 @@ begin
     testLen := ShellLoadTestSpan(SpanFromArray(testBuf), "compile demo.dels demo.elf");
     Assert(ShellMatchCommandId(SubSpan(SpanFromArray(testBuf), 0, testLen)) = CMD_COMPILE, "Span match compile failed");
 
+    testLen := ShellLoadTestSpan(SpanFromArray(testBuf), "sasm hello_asm.s hello_asm.elf");
+    Assert(ShellMatchCommandId(SubSpan(SpanFromArray(testBuf), 0, testLen)) = CMD_SASM, "Span match sasm failed");
+
+    testLen := ShellLoadTestSpan(SpanFromArray(testBuf), "slink mix.sobj math.sobj mix.elf");
+    Assert(ShellMatchCommandId(SubSpan(SpanFromArray(testBuf), 0, testLen)) = CMD_SLINK, "Span match slink failed");
+
+    testLen := ShellLoadTestSpan(SpanFromArray(testBuf), "beep 440 100");
+    Assert(ShellMatchCommandId(SubSpan(SpanFromArray(testBuf), 0, testLen)) = CMD_BEEP, "Span match beep failed");
+
+    testLen := ShellLoadTestSpan(SpanFromArray(testBuf), "play chime.wav");
+    Assert(ShellMatchCommandId(SubSpan(SpanFromArray(testBuf), 0, testLen)) = CMD_PLAY, "Span match play failed");
+
+    testLen := ShellLoadTestSpan(SpanFromArray(testBuf), "fw");
+    Assert(ShellMatchCommandId(SubSpan(SpanFromArray(testBuf), 0, testLen)) = CMD_FW, "Span match fw failed");
+
+    testLen := ShellLoadTestSpan(SpanFromArray(testBuf), "spkg -Q");
+    Assert(ShellMatchCommandId(SubSpan(SpanFromArray(testBuf), 0, testLen)) = CMD_SPKG, "Span match spkg failed");
+
+    testLen := ShellLoadTestSpan(SpanFromArray(testBuf), "svcctl list");
+    Assert(ShellMatchCommandId(SubSpan(SpanFromArray(testBuf), 0, testLen)) = CMD_SVCCTL, "Span match svcctl failed");
+
     testLen := ShellLoadTestSpan(SpanFromArray(testBuf), "nslookup example.com");
     Assert(ShellMatchCommandId(SubSpan(SpanFromArray(testBuf), 0, testLen)) = CMD_NSLOOKUP, "Span match nslookup failed");
 
@@ -2048,6 +2737,15 @@ begin
 
     testLen := ShellLoadTestSpan(SpanFromArray(testBuf), "virtio");
     Assert(ShellMatchCommandId(SubSpan(SpanFromArray(testBuf), 0, testLen)) = CMD_VIRTIO, "Span match virtio failed");
+
+    testLen := ShellLoadTestSpan(SpanFromArray(testBuf), "date");
+    Assert(ShellMatchCommandId(SubSpan(SpanFromArray(testBuf), 0, testLen)) = CMD_DATE, "Span match date failed");
+
+    testLen := ShellLoadTestSpan(SpanFromArray(testBuf), "cal 2 2024");
+    Assert(ShellMatchCommandId(SubSpan(SpanFromArray(testBuf), 0, testLen)) = CMD_CAL, "Span match cal failed");
+
+    testLen := ShellLoadTestSpan(SpanFromArray(testBuf), "tz -3");
+    Assert(ShellMatchCommandId(SubSpan(SpanFromArray(testBuf), 0, testLen)) = CMD_TZ, "Span match tz failed");
 
     testLen := ShellLoadTestSpan(SpanFromArray(testBuf), "   ");
     Assert(ShellMatchCommandId(SubSpan(SpanFromArray(testBuf), 0, testLen)) = CMD_EMPTY, "Span match empty failed");
@@ -2174,6 +2872,11 @@ begin
     lineLen := 0;
     histNav := -1;
     ch := '\0';
+
+    if SettingsLoadConfig() and SettingsIsBootGuiEnabled() and FbIsActive() then
+        ShellRegisterGuiHooks();
+        WmRunInteractive();
+    end if;
 
     ShellWriteBothStr("safira> ");
 

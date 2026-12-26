@@ -7,10 +7,10 @@ unit wm;
 interface
 
 uses
-  ports, pit, pmm, acpi, apic, keyboard, serial, mouse, fb, console, files, ide, settings;
+  ports, pit, rtc, pmm, acpi, apic, keyboard, serial, mouse, fb, console, sched, elf64, clipboard, files, ide, settings, calendar, calc, taskmgr, notes, browser, imgview, player;
 
 const
-  WM_MAX_WINDOWS = 8;
+  WM_MAX_WINDOWS = 15;
   WM_TITLEBAR_H = 22;
   WM_TASKBAR_H = 26;
   WM_DESKTOP_H = 454;
@@ -25,10 +25,22 @@ const
   WM_APP_TRASH = 5;
   WM_APP_IDE = 6;
   WM_APP_SETTINGS = 7;
+  WM_APP_CALENDAR = 8;
+  WM_APP_CALC = 9;
+  WM_APP_TASKMGR = 10;
+  WM_APP_NOTES = 11;
+  WM_APP_BROWSER = 12;
+  WM_APP_IMGVIEW = 13;
+  WM_APP_PLAYER = 14;
   WM_ACT_NONE = 0;
   WM_ACT_EXIT = 1;
   WM_ACT_REBOOT = 2;
   WM_ACT_SHUTDOWN = 3;
+  WM_ACT_LAUNCH_ELF = 4;
+  WM_CTX_NONE = 0;
+  WM_CTX_DESKTOP = 1;
+  WM_CTX_FILES = 2;
+  WM_CTX_IDE = 3;
   WM_TERM_MAX_LINES = 64;
   WM_TERM_COLS = 76;
   WM_TERM_CELLS = 4864;
@@ -65,9 +77,9 @@ type
     textBuf: array[0..319] of UInt8;
   end;
 
-  TDelSafeCFn_P4_400F366A = function(const _p0: Int32; const _p1: PtrUInt; const _p2: PUInt8; const _p3: PtrUInt): PtrUInt; cdecl;
+  TDelSafeCFn_P1_2776E65A = sched.TDelSafeCFn_P1_2776E65A;
 
-  TDelSafeCFn_P1_2776E65A = procedure(const _p0: PtrUInt); cdecl;
+  TDelSafeCFn_P4_400F366A = function(const _p0: Int32; const _p1: PtrUInt; const _p2: PUInt8; const _p3: PtrUInt): PtrUInt; cdecl;
 
   TDelSafeCFn_P4_E9C120DA = function(const _p0: PtrUInt; const _p1: Int32; const _p2: PtrUInt; const _p3: Int32): Int32; cdecl;
 
@@ -83,14 +95,11 @@ type
 
   TDelSafeCFn_P3_94CB94FC = function(const _p0: Int32; const _p1: PUInt8; const _p2: Int32): Boolean; cdecl;
 
-  PDelSafeSpanElem_UInt8 = files.PDelSafeSpanElem_UInt8;
-  TDelSafeSpan_UInt8 = files.TDelSafeSpan_UInt8;
+  PDelSafeSpanElem_USize = sched.PDelSafeSpanElem_USize;
+  TDelSafeSpan_USize = sched.TDelSafeSpan_USize;
 
-  PDelSafeSpanElem_USize = ^PtrUInt;
-  TDelSafeSpan_USize = record
-    ptr: PDelSafeSpanElem_USize;
-    len: PtrUInt;
-  end;
+  PDelSafeSpanElem_UInt8 = sched.PDelSafeSpanElem_UInt8;
+  TDelSafeSpan_UInt8 = sched.TDelSafeSpan_UInt8;
 
 
 function WmShellHooks(const A_execFn: TDelSafeCFn_P4_E9C120DA): TWmShellHooks;
@@ -116,6 +125,8 @@ function WmIsWindowOpen(const winId: Int32): Boolean;
 function WmIsMinimized(const winId: Int32): Boolean;
 function WmIsMaximized(const winId: Int32): Boolean;
 function WmIsStartMenuOpen(): Boolean;
+function WmIsContextMenuOpen(): Boolean;
+function WmGetContextMenuKind(): Int32;
 function WmGetPendingAction(): Int32;
 procedure WmClearPendingAction();
 function WmGetFrameCount(): UInt64;
@@ -131,6 +142,9 @@ function WmTermGetHistCount(): Int32;
 function WmTermGetCmdCount(): UInt64;
 function WmTermContainsText(const needle: PChar): Boolean;
 procedure WmRenderFrame();
+function WmLaunchElf(const elfSpan: TDelSafeSpan_UInt8; const argsSpan: TDelSafeSpan_UInt8): Int32;
+function WmLaunchElfCStr(const elfName: PChar; const argsStr: PChar): Int32;
+function WmGetLaunchedElfCount(): UInt32;
 procedure WmRunInteractive();
 
 implementation
@@ -160,21 +174,25 @@ const
   WM_TABS_X = 74;
   WM_TAB_W = 76;
   WM_TAB_STRIDE = 80;
-  WM_MAX_TABS = 5;
+  WM_MAX_TABS = 4;
   WM_MENU_X = 4;
   WM_MENU_W = 168;
   WM_MENU_ITEM_H = 22;
-  WM_MENU_ITEMS = 10;
-  WM_MENU_H = 228;
+  WM_MENU_ITEMS = 17;
+  WM_MENU_H = 382;
   WM_ICON_X = 12;
   WM_ICON_W = 58;
   WM_ICON_H = 48;
   WM_ICON_Y0 = 14;
   WM_ICON_STRIDE = 60;
   WM_ICON_COUNT = 7;
+  WM_CTX_W = 144;
+  WM_CTX_ITEM_H = 20;
+  WM_CTX_ITEMS = 4;
+  WM_CTX_H = 88;
 
 var
-  WmWindows: array[0..7] of TWmWindow;
+  WmWindows: array[0..14] of TWmWindow;
   WmFocusedId: Int32;
   WmDragWinId: Int32;
   WmDragOffX: Int32;
@@ -184,6 +202,9 @@ var
   WmFrameCount: UInt64;
   WmStartMenuOpen: Boolean;
   WmPendingAction: Int32;
+  WmCtxKind: Int32;
+  WmCtxX: Int32;
+  WmCtxY: Int32;
   WmShellCb: TWmShellHooks;
   WmHasShellCb: Boolean;
   WmTermBuf: array[0..4863] of UInt8;
@@ -200,6 +221,7 @@ var
   WmTermHistNav: Int32;
   WmTermOutBuf: array[0..4095] of UInt8;
   WmTermCmdCount: UInt64;
+  WmLaunchedElfCount: UInt32;
 
 procedure DelSafePanic(const msg: PChar; const file_name: PChar; const line: Int32); cdecl; external name 'DelSafePanic';
 
@@ -224,9 +246,16 @@ procedure WmBufAppendDec(const buf: TDelSafeSpan_UInt8; const pos: PInt32; const
 procedure WmUpdateMonitorWindow(const winId: Int32); forward;
 procedure WmRunFilesPendingCmd(); forward;
 procedure WmOpenFilesPendingInIde(); forward;
+procedure WmOpenFilesPendingInImgView(); forward;
+procedure WmOpenFilesPendingInPlayer(); forward;
 procedure WmHandleIdeAction(const act: Int32); forward;
 procedure WmHandleSettingsAction(const act: Int32); forward;
+procedure WmHandleTaskMgrAction(const act: Int32); forward;
+procedure WmToggleCalendar(); forward;
 procedure WmDispatchStartMenuItem(const idx: Int32); forward;
+procedure WmDispatchContextItem(const kind: Int32; const idx: Int32); forward;
+procedure WmTermCopyToClipboard(); forward;
+procedure WmTermPasteFromClipboard(); forward;
 procedure WmDrawIconBadge(const x: Int32; const y: Int32; const accent: UInt32; const &label: PChar; const glyph: Char); forward;
 procedure WmRenderDesktopIcons(); forward;
 procedure WmRenderTitlebarButtons(const wx: Int32; const wy: Int32; const ww: Int32; const isMax: Boolean); forward;
@@ -235,35 +264,12 @@ procedure WmRenderWindow(const winId: Int32); forward;
 procedure WmRenderTaskbar(); forward;
 procedure WmDrawStartMenuRow(const idx: Int32; const &label: PChar; const fgRgb: UInt32); forward;
 procedure WmRenderStartMenu(); forward;
+procedure WmRenderContextMenu(); forward;
 procedure WmRefreshMonitors(); forward;
 
 function WmShellHooks(const A_execFn: TDelSafeCFn_P4_E9C120DA): TWmShellHooks;
 begin
   Result.execFn := A_execFn;
-end;
-
-function DelSafeMakeSpan_UInt8(const p: PDelSafeSpanElem_UInt8; const n: PtrUInt): TDelSafeSpan_UInt8;
-begin
-  Result.ptr := p;
-  Result.len := n;
-end;
-
-function DelSafeSpanAt_UInt8(const s: TDelSafeSpan_UInt8; const idx: PtrUInt; const f: PChar; const ln: Int32): PDelSafeSpanElem_UInt8;
-begin
-  if idx >= s.len then
-    DelSafePanic(PChar('Span index out of bounds'#0), f, ln);
-  Result := PDelSafeSpanElem_UInt8(PtrUInt(s.ptr) + idx * SizeOf(UInt8));
-end;
-
-function DelSafeSubSpan_UInt8(const s: TDelSafeSpan_UInt8; const startIdx: Int64; const subLen: Int64; const f: PChar; const ln: Int32): TDelSafeSpan_UInt8;
-begin
-  if (startIdx < 0) or (subLen < 0) or (PtrUInt(startIdx) > s.len) or (PtrUInt(subLen) > (s.len - PtrUInt(startIdx))) then
-    DelSafePanic(PChar('SubSpan out of bounds'#0), f, ln);
-  if subLen > 0 then
-    Result.ptr := PDelSafeSpanElem_UInt8(PtrUInt(s.ptr) + PtrUInt(startIdx) * SizeOf(UInt8))
-  else
-    Result.ptr := nil;
-  Result.len := PtrUInt(subLen);
 end;
 
 function DelSafeMakeSpan_USize(const p: PDelSafeSpanElem_USize; const n: PtrUInt): TDelSafeSpan_USize;
@@ -285,6 +291,30 @@ begin
     DelSafePanic(PChar('SubSpan out of bounds'#0), f, ln);
   if subLen > 0 then
     Result.ptr := PDelSafeSpanElem_USize(PtrUInt(s.ptr) + PtrUInt(startIdx) * SizeOf(PtrUInt))
+  else
+    Result.ptr := nil;
+  Result.len := PtrUInt(subLen);
+end;
+
+function DelSafeMakeSpan_UInt8(const p: PDelSafeSpanElem_UInt8; const n: PtrUInt): TDelSafeSpan_UInt8;
+begin
+  Result.ptr := p;
+  Result.len := n;
+end;
+
+function DelSafeSpanAt_UInt8(const s: TDelSafeSpan_UInt8; const idx: PtrUInt; const f: PChar; const ln: Int32): PDelSafeSpanElem_UInt8;
+begin
+  if idx >= s.len then
+    DelSafePanic(PChar('Span index out of bounds'#0), f, ln);
+  Result := PDelSafeSpanElem_UInt8(PtrUInt(s.ptr) + idx * SizeOf(UInt8));
+end;
+
+function DelSafeSubSpan_UInt8(const s: TDelSafeSpan_UInt8; const startIdx: Int64; const subLen: Int64; const f: PChar; const ln: Int32): TDelSafeSpan_UInt8;
+begin
+  if (startIdx < 0) or (subLen < 0) or (PtrUInt(startIdx) > s.len) or (PtrUInt(subLen) > (s.len - PtrUInt(startIdx))) then
+    DelSafePanic(PChar('SubSpan out of bounds'#0), f, ln);
+  if subLen > 0 then
+    Result.ptr := PDelSafeSpanElem_UInt8(PtrUInt(s.ptr) + PtrUInt(startIdx) * SizeOf(UInt8))
   else
     Result.ptr := nil;
   Result.len := PtrUInt(subLen);
@@ -335,6 +365,10 @@ begin
   WmFrameCount := 0;
   WmStartMenuOpen := false;
   WmPendingAction := WM_ACT_NONE;
+  WmCtxKind := WM_CTX_NONE;
+  WmCtxX := 0;
+  WmCtxY := 0;
+  ClipboardClear();
   WmTermClear();
   WmTermInputLen := 0;
   WmTermHistCount := 0;
@@ -344,6 +378,13 @@ begin
   FilesInit();
   IdeInit();
   SettingsInit();
+  CalendarInit();
+  CalcInit();
+  TaskMgrInit();
+  NotesInit();
+  BrowserInit();
+  ImgViewInit();
+  PlayerInit();
 end;
 
 function WmCreateWindow(const x: Int32; const y: Int32; const w: Int32; const h: Int32; const title: PChar; const accentRgb: UInt32): Int32;
@@ -639,11 +680,11 @@ begin
         if (slot >= 0) then
         begin
           WmWindows[slot].appKind := WM_APP_ABOUT;
-          WmSetWindowLine(slot, 0, PChar('Kernel Safira v3.0 (x86_64)'#0));
+          WmSetWindowLine(slot, 0, PChar('Kernel Safira v5.0 (x86_64)'#0));
           WmSetWindowLine(slot, 1, PChar('DelSafe v0.7.0 -> FPC / C99'#0));
-          WmSetWindowLine(slot, 2, PChar('Control Panel + Themes + 800x600'#0));
-          WmSetWindowLine(slot, 3, PChar('DelSafe IDE + Files + Trash'#0));
-          WmSetWindowLine(slot, 4, PChar('GUI Terminal + SMP + VirtIO'#0));
+          WmSetWindowLine(slot, 2, PChar('AC97 PCM Audio + ImgView'#0));
+          WmSetWindowLine(slot, 3, PChar('Web Browser + Boot-GUI + Audio'#0));
+          WmSetWindowLine(slot, 4, PChar('delscc v3 + sasm + slink'#0));
           WmSetWindowLine(slot, 6, PChar('Press Esc or click X to close.'#0));
         end;
       end
@@ -687,6 +728,88 @@ begin
                 if (slot >= 0) then
                 begin
                   WmWindows[slot].appKind := WM_APP_SETTINGS;
+                end;
+              end
+              else
+              begin
+                if (appKind = WM_APP_CALENDAR) then
+                begin
+                  slot := WmCreateWindow(324, 152, 296, 278, PChar('Calendar'#0), SettingsGetAccentRgb());
+                  if (slot >= 0) then
+                  begin
+                    WmWindows[slot].appKind := WM_APP_CALENDAR;
+                    CalendarJumpToday();
+                  end;
+                end
+                else
+                begin
+                  if (appKind = WM_APP_CALC) then
+                  begin
+                    slot := WmCreateWindow(150, 56, 236, 308, PChar('Calculator'#0), WM_ACCENT_CYAN);
+                    if (slot >= 0) then
+                    begin
+                      WmWindows[slot].appKind := WM_APP_CALC;
+                    end;
+                  end
+                  else
+                  begin
+                    if (appKind = WM_APP_TASKMGR) then
+                    begin
+                      slot := WmCreateWindow(96, 44, 448, 326, PChar('Task Manager'#0), WM_ACCENT_GREEN);
+                      if (slot >= 0) then
+                      begin
+                        WmWindows[slot].appKind := WM_APP_TASKMGR;
+                      end;
+                    end
+                    else
+                    begin
+                      if (appKind = WM_APP_NOTES) then
+                      begin
+                        slot := WmCreateWindow(112, 48, 416, 304, PChar('Notes'#0), $00FACC15);
+                        if (slot >= 0) then
+                        begin
+                          WmWindows[slot].appKind := WM_APP_NOTES;
+                          if (not NotesIsDirty()) then
+                          begin
+                            NotesLoad();
+                          end;
+                        end;
+                      end
+                      else
+                      begin
+                        if (appKind = WM_APP_BROWSER) then
+                        begin
+                          slot := WmCreateWindow(72, 24, 496, 368, PChar('Safira Web'#0), WM_ACCENT_CYAN);
+                          if (slot >= 0) then
+                          begin
+                            WmWindows[slot].appKind := WM_APP_BROWSER;
+                          end;
+                        end
+                        else
+                        begin
+                          if (appKind = WM_APP_IMGVIEW) then
+                          begin
+                            slot := WmCreateWindow(104, 40, 432, 344, PChar('Image Viewer'#0), WM_ACCENT_PURPLE);
+                            if (slot >= 0) then
+                            begin
+                              WmWindows[slot].appKind := WM_APP_IMGVIEW;
+                            end;
+                          end
+                          else
+                          begin
+                            if (appKind = WM_APP_PLAYER) then
+                            begin
+                              slot := WmCreateWindow(120, 76, 492, 256, PChar('Music Player'#0), WM_ACCENT_GREEN);
+                              if (slot >= 0) then
+                              begin
+                                WmWindows[slot].appKind := WM_APP_PLAYER;
+                              end;
+                            end;
+                          end;
+                        end;
+                      end;
+                    end;
+                  end;
                 end;
               end;
             end;
@@ -807,6 +930,16 @@ begin
   Exit(WmStartMenuOpen);
 end;
 
+function WmIsContextMenuOpen(): Boolean;
+begin
+  Exit((WmCtxKind <> WM_CTX_NONE));
+end;
+
+function WmGetContextMenuKind(): Int32;
+begin
+  Exit(WmCtxKind);
+end;
+
 function WmGetPendingAction(): Int32;
 begin
   Exit(WmPendingAction);
@@ -826,11 +959,14 @@ procedure WmHandleMouseEvent(const mx: Int32; const my: Int32; const buttons: UI
 var
   leftNow: Boolean;
   leftPrev: Boolean;
+  rightNow: Boolean;
+  rightPrev: Boolean;
   hit: Int32;
   i: Int32;
   tabIdx: Int32;
   tabX: Int32;
   menuIdx: Int32;
+  ctxKind: Int32;
   iconY: Int32;
   wx: Int32;
   wy: Int32;
@@ -846,259 +982,358 @@ var
 begin
   leftNow := ((buttons and MOUSE_BTN_LEFT) <> 0);
   leftPrev := ((WmPrevButtons and MOUSE_BTN_LEFT) <> 0);
-  if (leftNow and (not leftPrev)) then
+  rightNow := ((buttons and MOUSE_BTN_RIGHT) <> 0);
+  rightPrev := ((WmPrevButtons and MOUSE_BTN_RIGHT) <> 0);
+  if (rightNow and (not rightPrev)) then
   begin
-    if WmStartMenuOpen then
+    WmStartMenuOpen := false;
+    WmCtxKind := WM_CTX_NONE;
+    if (my < WmCurDesktopH()) then
     begin
-      if (((my >= WmCurDesktopH()) and (mx >= WM_START_X)) and (mx < (WM_START_X + WM_START_W))) then
+      hit := WmHitTest(mx, my);
+      if (hit >= 0) then
       begin
-        WmStartMenuOpen := false;
-      end
-      else
-      begin
-        if ((((mx >= WM_MENU_X) and (mx < (WM_MENU_X + WM_MENU_W))) and (my >= WmCurMenuY())) and (my < WmCurDesktopH())) then
+        WmFocusWindow(hit);
+        if (WmWindows[hit].appKind = WM_APP_FILES) then
         begin
-          WmStartMenuOpen := false;
-          if (my >= (WmCurMenuY() + 4)) then
-          begin
-            menuIdx := ((my - (WmCurMenuY() + 4)) div WM_MENU_ITEM_H);
-            if ((menuIdx >= 0) and (menuIdx < WM_MENU_ITEMS)) then
-            begin
-              WmDispatchStartMenuItem(menuIdx);
-            end;
-          end;
+          WmCtxKind := WM_CTX_FILES;
         end
         else
         begin
-          WmStartMenuOpen := false;
+          if (WmWindows[hit].appKind = WM_APP_IDE) then
+          begin
+            WmCtxKind := WM_CTX_IDE;
+          end
+          else
+          begin
+            WmCtxKind := WM_CTX_DESKTOP;
+          end;
+        end;
+      end
+      else
+      begin
+        WmCtxKind := WM_CTX_DESKTOP;
+      end;
+      nx := mx;
+      ny := my;
+      if (nx > (WmCurW() - WM_CTX_W)) then
+      begin
+        nx := (WmCurW() - WM_CTX_W);
+      end;
+      if (ny > (WmCurDesktopH() - WM_CTX_H)) then
+      begin
+        ny := (WmCurDesktopH() - WM_CTX_H);
+      end;
+      if (nx < 0) then
+      begin
+        nx := 0;
+      end;
+      if (ny < 0) then
+      begin
+        ny := 0;
+      end;
+      WmCtxX := nx;
+      WmCtxY := ny;
+    end;
+  end
+  else
+  begin
+    if (leftNow and (not leftPrev)) then
+    begin
+      if (WmCtxKind <> WM_CTX_NONE) then
+      begin
+        ctxKind := WmCtxKind;
+        WmCtxKind := WM_CTX_NONE;
+        if ((((mx >= WmCtxX) and (mx < (WmCtxX + WM_CTX_W))) and (my >= WmCtxY)) and (my < (WmCtxY + WM_CTX_H))) then
+        begin
+          if (my >= (WmCtxY + 4)) then
+          begin
+            menuIdx := ((my - (WmCtxY + 4)) div WM_CTX_ITEM_H);
+            if ((menuIdx >= 0) and (menuIdx < WM_CTX_ITEMS)) then
+            begin
+              WmDispatchContextItem(ctxKind, menuIdx);
+            end;
+          end;
+          WmPrevButtons := buttons;
+          Exit;
         end;
       end;
-    end
-    else
-    begin
-      if (my >= WmCurDesktopH()) then
+      if WmStartMenuOpen then
       begin
-        if ((mx >= WM_START_X) and (mx < (WM_START_X + WM_START_W))) then
+        if (((my >= WmCurDesktopH()) and (mx >= WM_START_X)) and (mx < (WM_START_X + WM_START_W))) then
         begin
-          WmStartMenuOpen := true;
+          WmStartMenuOpen := false;
         end
         else
         begin
-          tabIdx := 0;
-          i := 0;
-          while ((i < WM_MAX_WINDOWS) and (tabIdx < WM_MAX_TABS)) do
+          if ((((mx >= WM_MENU_X) and (mx < (WM_MENU_X + WM_MENU_W))) and (my >= WmCurMenuY())) and (my < WmCurDesktopH())) then
           begin
-            if WmWindows[i].used then
+            WmStartMenuOpen := false;
+            if (my >= (WmCurMenuY() + 4)) then
             begin
-              tabX := (WM_TABS_X + (tabIdx * WM_TAB_STRIDE));
-              if ((mx >= tabX) and (mx < (tabX + WM_TAB_W))) then
+              menuIdx := ((my - (WmCurMenuY() + 4)) div WM_MENU_ITEM_H);
+              if ((menuIdx >= 0) and (menuIdx < WM_MENU_ITEMS)) then
               begin
-                if WmWindows[i].minimized then
-                begin
-                  WmRestoreWindow(i);
-                end
-                else
-                begin
-                  if (i = WmFocusedId) then
-                  begin
-                    WmMinimizeWindow(i);
-                  end
-                  else
-                  begin
-                    WmFocusWindow(i);
-                  end;
-                end;
-                break;
-              end;
-              tabIdx := (tabIdx + 1);
-            end;
-            i := (i + 1);
-          end;
-        end;
-      end
-      else
-      begin
-        hit := WmHitTest(mx, my);
-        if (hit >= 0) then
-        begin
-          WmFocusWindow(hit);
-          wx := WmWindows[hit].x;
-          wy := WmWindows[hit].y;
-          ww := WmWindows[hit].w;
-          if (my < (wy + WM_TITLEBAR_H)) then
-          begin
-            bxClose := ((wx + ww) - 18);
-            bxMax := ((wx + ww) - 36);
-            bxMin := ((wx + ww) - 54);
-            byTop := (wy + 4);
-            byBot := (wy + 18);
-            if ((my >= byTop) and (my < byBot)) then
-            begin
-              if ((mx >= bxClose) and (mx < (bxClose + 14))) then
-              begin
-                WmCloseWindow(hit);
-              end
-              else
-              begin
-                if ((mx >= bxMax) and (mx < (bxMax + 14))) then
-                begin
-                  WmToggleMaximize(hit);
-                end
-                else
-                begin
-                  if ((mx >= bxMin) and (mx < (bxMin + 14))) then
-                  begin
-                    WmMinimizeWindow(hit);
-                  end
-                  else
-                  begin
-                    if (not WmWindows[hit].maximized) then
-                    begin
-                      WmDragWinId := hit;
-                      WmDragOffX := (mx - wx);
-                      WmDragOffY := (my - wy);
-                    end;
-                  end;
-                end;
-              end;
-            end
-            else
-            begin
-              if (not WmWindows[hit].maximized) then
-              begin
-                WmDragWinId := hit;
-                WmDragOffX := (mx - wx);
-                WmDragOffY := (my - wy);
+                WmDispatchStartMenuItem(menuIdx);
               end;
             end;
           end
           else
           begin
-            if (WmWindows[hit].appKind = WM_APP_TERMINAL) then
+            WmStartMenuOpen := false;
+          end;
+        end;
+      end
+      else
+      begin
+        if (my >= WmCurDesktopH()) then
+        begin
+          if ((mx >= WM_START_X) and (mx < (WM_START_X + WM_START_W))) then
+          begin
+            WmStartMenuOpen := true;
+          end
+          else
+          begin
+            if (mx >= (WmCurW() - 56)) then
             begin
-              wh := WmWindows[hit].h;
-              if ((mx >= ((wx + ww) - 16)) and (mx < ((wx + ww) - 2))) then
-              begin
-                if ((my >= ((wy + WM_TITLEBAR_H) + 2)) and (my < ((wy + WM_TITLEBAR_H) + 18))) then
-                begin
-                  WmTermScrollView(3);
-                end
-                else
-                begin
-                  if ((my >= ((wy + wh) - 18)) and (my < ((wy + wh) - 2))) then
-                  begin
-                    WmTermScrollView((- 3));
-                  end;
-                end;
-              end;
+              WmToggleCalendar();
             end
             else
             begin
-              if (WmWindows[hit].appKind = WM_APP_FILES) then
+              tabIdx := 0;
+              i := 0;
+              while ((i < WM_MAX_WINDOWS) and (tabIdx < WM_MAX_TABS)) do
               begin
-                wh := WmWindows[hit].h;
-                menuIdx := FilesHandleClick(wx, wy, ww, wh, mx, my);
-                if (menuIdx = FILES_ACT_OPEN_TRASH) then
+                if WmWindows[i].used then
                 begin
-                  WmOpenApp(WM_APP_TRASH);
-                end
-                else
-                begin
-                  if (menuIdx = FILES_ACT_RUN_CMD) then
+                  tabX := (WM_TABS_X + (tabIdx * WM_TAB_STRIDE));
+                  if ((mx >= tabX) and (mx < (tabX + WM_TAB_W))) then
                   begin
-                    WmRunFilesPendingCmd();
-                  end
-                  else
-                  begin
-                    if (menuIdx = FILES_ACT_OPEN_IDE) then
+                    if WmWindows[i].minimized then
                     begin
-                      WmOpenFilesPendingInIde();
-                    end;
-                  end;
-                end;
-              end
-              else
-              begin
-                if (WmWindows[hit].appKind = WM_APP_TRASH) then
-                begin
-                  wh := WmWindows[hit].h;
-                  TrashHandleClick(wx, wy, ww, wh, mx, my);
-                end
-                else
-                begin
-                  if (WmWindows[hit].appKind = WM_APP_IDE) then
-                  begin
-                    wh := WmWindows[hit].h;
-                    menuIdx := IdeHandleClick(wx, wy, ww, wh, mx, my);
-                    if (menuIdx <> IDE_ACT_NONE) then
+                      WmRestoreWindow(i);
+                    end
+                    else
                     begin
-                      WmHandleIdeAction(menuIdx);
-                    end;
-                  end
-                  else
-                  begin
-                    if (WmWindows[hit].appKind = WM_APP_SETTINGS) then
-                    begin
-                      wh := WmWindows[hit].h;
-                      menuIdx := SettingsHandleClick(wx, wy, ww, wh, mx, my);
-                      if (menuIdx <> SETTINGS_ACT_NONE) then
+                      if (i = WmFocusedId) then
                       begin
-                        WmHandleSettingsAction(menuIdx);
+                        WmMinimizeWindow(i);
+                      end
+                      else
+                      begin
+                        WmFocusWindow(i);
                       end;
                     end;
+                    break;
                   end;
+                  tabIdx := (tabIdx + 1);
                 end;
+                i := (i + 1);
               end;
             end;
           end;
         end
         else
         begin
-          i := 0;
-          while (i < WM_ICON_COUNT) do
+          hit := WmHitTest(mx, my);
+          if (hit >= 0) then
           begin
-            iconY := (WM_ICON_Y0 + (i * WM_ICON_STRIDE));
-            if ((((mx >= WM_ICON_X) and (mx < (WM_ICON_X + WM_ICON_W))) and (my >= iconY)) and (my < (iconY + WM_ICON_H))) then
+            WmFocusWindow(hit);
+            wx := WmWindows[hit].x;
+            wy := WmWindows[hit].y;
+            ww := WmWindows[hit].w;
+            if (my < (wy + WM_TITLEBAR_H)) then
             begin
-              if (i = 0) then
+              bxClose := ((wx + ww) - 18);
+              bxMax := ((wx + ww) - 36);
+              bxMin := ((wx + ww) - 54);
+              byTop := (wy + 4);
+              byBot := (wy + 18);
+              if ((my >= byTop) and (my < byBot)) then
               begin
-                WmOpenApp(WM_APP_TERMINAL);
-              end
-              else
-              begin
-                if (i = 1) then
+                if ((mx >= bxClose) and (mx < (bxClose + 14))) then
                 begin
-                  WmOpenApp(WM_APP_MONITOR);
+                  WmCloseWindow(hit);
                 end
                 else
                 begin
-                  if (i = 2) then
+                  if ((mx >= bxMax) and (mx < (bxMax + 14))) then
                   begin
-                    WmOpenApp(WM_APP_ABOUT);
+                    WmToggleMaximize(hit);
                   end
                   else
                   begin
-                    if (i = 3) then
+                    if ((mx >= bxMin) and (mx < (bxMin + 14))) then
                     begin
-                      WmOpenApp(WM_APP_FILES);
+                      WmMinimizeWindow(hit);
                     end
                     else
                     begin
-                      if (i = 4) then
+                      if (not WmWindows[hit].maximized) then
                       begin
-                        WmOpenApp(WM_APP_TRASH);
+                        WmDragWinId := hit;
+                        WmDragOffX := (mx - wx);
+                        WmDragOffY := (my - wy);
+                      end;
+                    end;
+                  end;
+                end;
+              end
+              else
+              begin
+                if (not WmWindows[hit].maximized) then
+                begin
+                  WmDragWinId := hit;
+                  WmDragOffX := (mx - wx);
+                  WmDragOffY := (my - wy);
+                end;
+              end;
+            end
+            else
+            begin
+              if (WmWindows[hit].appKind = WM_APP_TERMINAL) then
+              begin
+                wh := WmWindows[hit].h;
+                if ((mx >= ((wx + ww) - 16)) and (mx < ((wx + ww) - 2))) then
+                begin
+                  if ((my >= ((wy + WM_TITLEBAR_H) + 2)) and (my < ((wy + WM_TITLEBAR_H) + 18))) then
+                  begin
+                    WmTermScrollView(3);
+                  end
+                  else
+                  begin
+                    if ((my >= ((wy + wh) - 18)) and (my < ((wy + wh) - 2))) then
+                    begin
+                      WmTermScrollView((- 3));
+                    end;
+                  end;
+                end;
+              end
+              else
+              begin
+                if (WmWindows[hit].appKind = WM_APP_FILES) then
+                begin
+                  wh := WmWindows[hit].h;
+                  menuIdx := FilesHandleClick(wx, wy, ww, wh, mx, my);
+                  if (menuIdx = FILES_ACT_OPEN_TRASH) then
+                  begin
+                    WmOpenApp(WM_APP_TRASH);
+                  end
+                  else
+                  begin
+                    if (menuIdx = FILES_ACT_RUN_CMD) then
+                    begin
+                      WmRunFilesPendingCmd();
+                    end
+                    else
+                    begin
+                      if (menuIdx = FILES_ACT_OPEN_IDE) then
+                      begin
+                        WmOpenFilesPendingInIde();
                       end
                       else
                       begin
-                        if (i = 5) then
+                        if (menuIdx = FILES_ACT_OPEN_IMG) then
                         begin
-                          WmOpenApp(WM_APP_IDE);
+                          WmOpenFilesPendingInImgView();
                         end
                         else
                         begin
-                          if (i = 6) then
+                          if (menuIdx = FILES_ACT_OPEN_MEL) then
                           begin
-                            WmOpenApp(WM_APP_SETTINGS);
+                            WmOpenFilesPendingInPlayer();
+                          end;
+                        end;
+                      end;
+                    end;
+                  end;
+                end
+                else
+                begin
+                  if (WmWindows[hit].appKind = WM_APP_TRASH) then
+                  begin
+                    wh := WmWindows[hit].h;
+                    TrashHandleClick(wx, wy, ww, wh, mx, my);
+                  end
+                  else
+                  begin
+                    if (WmWindows[hit].appKind = WM_APP_IDE) then
+                    begin
+                      wh := WmWindows[hit].h;
+                      menuIdx := IdeHandleClick(wx, wy, ww, wh, mx, my);
+                      if (menuIdx <> IDE_ACT_NONE) then
+                      begin
+                        WmHandleIdeAction(menuIdx);
+                      end;
+                    end
+                    else
+                    begin
+                      if (WmWindows[hit].appKind = WM_APP_SETTINGS) then
+                      begin
+                        wh := WmWindows[hit].h;
+                        menuIdx := SettingsHandleClick(wx, wy, ww, wh, mx, my);
+                        if (menuIdx <> SETTINGS_ACT_NONE) then
+                        begin
+                          WmHandleSettingsAction(menuIdx);
+                        end;
+                      end
+                      else
+                      begin
+                        if (WmWindows[hit].appKind = WM_APP_CALENDAR) then
+                        begin
+                          wh := WmWindows[hit].h;
+                          CalendarHandleClick(wx, wy, ww, wh, mx, my);
+                        end
+                        else
+                        begin
+                          if (WmWindows[hit].appKind = WM_APP_CALC) then
+                          begin
+                            wh := WmWindows[hit].h;
+                            CalcHandleClick(wx, wy, ww, wh, mx, my);
+                          end
+                          else
+                          begin
+                            if (WmWindows[hit].appKind = WM_APP_TASKMGR) then
+                            begin
+                              wh := WmWindows[hit].h;
+                              menuIdx := TaskMgrHandleClick(wx, wy, ww, wh, mx, my);
+                              if (menuIdx <> TASKMGR_ACT_NONE) then
+                              begin
+                                WmHandleTaskMgrAction(menuIdx);
+                              end;
+                            end
+                            else
+                            begin
+                              if (WmWindows[hit].appKind = WM_APP_NOTES) then
+                              begin
+                                wh := WmWindows[hit].h;
+                                NotesHandleClick(wx, wy, ww, wh, mx, my);
+                              end
+                              else
+                              begin
+                                if (WmWindows[hit].appKind = WM_APP_BROWSER) then
+                                begin
+                                  wh := WmWindows[hit].h;
+                                  BrowserHandleClick(wx, wy, ww, wh, mx, my);
+                                end
+                                else
+                                begin
+                                  if (WmWindows[hit].appKind = WM_APP_IMGVIEW) then
+                                  begin
+                                    wh := WmWindows[hit].h;
+                                    ImgViewHandleClick(wx, wy, ww, wh, mx, my);
+                                  end
+                                  else
+                                  begin
+                                    if (WmWindows[hit].appKind = WM_APP_PLAYER) then
+                                    begin
+                                      wh := WmWindows[hit].h;
+                                      PlayerHandleClick(wx, wy, ww, wh, mx, my);
+                                    end;
+                                  end;
+                                end;
+                              end;
+                            end;
                           end;
                         end;
                       end;
@@ -1106,49 +1341,106 @@ begin
                   end;
                 end;
               end;
-              break;
             end;
-            i := (i + 1);
+          end
+          else
+          begin
+            i := 0;
+            while (i < WM_ICON_COUNT) do
+            begin
+              iconY := (WM_ICON_Y0 + (i * WM_ICON_STRIDE));
+              if ((((mx >= WM_ICON_X) and (mx < (WM_ICON_X + WM_ICON_W))) and (my >= iconY)) and (my < (iconY + WM_ICON_H))) then
+              begin
+                if (i = 0) then
+                begin
+                  WmOpenApp(WM_APP_TERMINAL);
+                end
+                else
+                begin
+                  if (i = 1) then
+                  begin
+                    WmOpenApp(WM_APP_MONITOR);
+                  end
+                  else
+                  begin
+                    if (i = 2) then
+                    begin
+                      WmOpenApp(WM_APP_ABOUT);
+                    end
+                    else
+                    begin
+                      if (i = 3) then
+                      begin
+                        WmOpenApp(WM_APP_FILES);
+                      end
+                      else
+                      begin
+                        if (i = 4) then
+                        begin
+                          WmOpenApp(WM_APP_TRASH);
+                        end
+                        else
+                        begin
+                          if (i = 5) then
+                          begin
+                            WmOpenApp(WM_APP_IDE);
+                          end
+                          else
+                          begin
+                            if (i = 6) then
+                            begin
+                              WmOpenApp(WM_APP_SETTINGS);
+                            end;
+                          end;
+                        end;
+                      end;
+                    end;
+                  end;
+                end;
+                break;
+              end;
+              i := (i + 1);
+            end;
           end;
         end;
-      end;
-    end;
-  end
-  else
-  begin
-    if (leftNow and (WmDragWinId >= 0)) then
-    begin
-      if (not WmWindows[WmDragWinId].maximized) then
-      begin
-        ww := WmWindows[WmDragWinId].w;
-        wh := WmWindows[WmDragWinId].h;
-        nx := (mx - WmDragOffX);
-        ny := (my - WmDragOffY);
-        if (nx < 0) then
-        begin
-          nx := 0;
-        end;
-        if (nx > (WmCurW() - ww)) then
-        begin
-          nx := (WmCurW() - ww);
-        end;
-        if (ny < 0) then
-        begin
-          ny := 0;
-        end;
-        if (ny > (WmCurDesktopH() - wh)) then
-        begin
-          ny := (WmCurDesktopH() - wh);
-        end;
-        WmWindows[WmDragWinId].x := nx;
-        WmWindows[WmDragWinId].y := ny;
       end;
     end
     else
     begin
-      if (not leftNow) then
+      if (leftNow and (WmDragWinId >= 0)) then
       begin
-        WmDragWinId := (- 1);
+        if (not WmWindows[WmDragWinId].maximized) then
+        begin
+          ww := WmWindows[WmDragWinId].w;
+          wh := WmWindows[WmDragWinId].h;
+          nx := (mx - WmDragOffX);
+          ny := (my - WmDragOffY);
+          if (nx < 0) then
+          begin
+            nx := 0;
+          end;
+          if (nx > (WmCurW() - ww)) then
+          begin
+            nx := (WmCurW() - ww);
+          end;
+          if (ny < 0) then
+          begin
+            ny := 0;
+          end;
+          if (ny > (WmCurDesktopH() - wh)) then
+          begin
+            ny := (WmCurDesktopH() - wh);
+          end;
+          WmWindows[WmDragWinId].x := nx;
+          WmWindows[WmDragWinId].y := ny;
+        end;
+      end
+      else
+      begin
+        if (not leftNow) then
+        begin
+          WmDragWinId := (- 1);
+        end;
       end;
     end;
   end;
@@ -1212,6 +1504,20 @@ begin
         if (cand = FILES_ACT_OPEN_IDE) then
         begin
           WmOpenFilesPendingInIde();
+        end
+        else
+        begin
+          if (cand = FILES_ACT_OPEN_IMG) then
+          begin
+            WmOpenFilesPendingInImgView();
+          end
+          else
+          begin
+            if (cand = FILES_ACT_OPEN_MEL) then
+            begin
+              WmOpenFilesPendingInPlayer();
+            end;
+          end;
         end;
       end;
     end;
@@ -1237,81 +1543,119 @@ begin
       end
       else
       begin
-        if (WmWindows[fid].appKind = WM_APP_TERMINAL) then
+        if (WmWindows[fid].appKind = WM_APP_CALC) then
         begin
-          if (code = KEY_PGUP) then
+          CalcHandleKey(ch);
+          Exit;
+        end
+        else
+        begin
+          if (WmWindows[fid].appKind = WM_APP_NOTES) then
           begin
-            WmTermScrollView(5);
+            NotesHandleKey(ch);
+            Exit;
           end
           else
           begin
-            if (code = KEY_PGDN) then
+            if (WmWindows[fid].appKind = WM_APP_BROWSER) then
             begin
-              WmTermScrollView((- 5));
+              BrowserHandleKey(ch);
+              Exit;
             end
             else
             begin
-              if (code = KEY_SHIFT_UP) then
+              if (WmWindows[fid].appKind = WM_APP_TERMINAL) then
               begin
-                WmTermScrollView(1);
-              end
-              else
-              begin
-                if (code = KEY_SHIFT_DN) then
+                if (code = KEY_PGUP) then
                 begin
-                  WmTermScrollView((- 1));
+                  WmTermScrollView(5);
                 end
                 else
                 begin
-                  if (code = KEY_UP) then
+                  if (code = KEY_PGDN) then
                   begin
-                    if (WmTermScroll > 0) then
-                    begin
-                      WmTermScroll := 0;
-                    end;
-                    if ((WmTermHistNav + 1) < WmTermHistCount) then
-                    begin
-                      WmTermHistNav := (WmTermHistNav + 1);
-                      WmTermHistRecall(WmTermHistNav);
-                    end;
+                    WmTermScrollView((- 5));
                   end
                   else
                   begin
-                    if (code = KEY_DOWN) then
+                    if (code = KEY_SHIFT_UP) then
                     begin
-                      if (WmTermHistNav >= 0) then
-                      begin
-                        WmTermHistNav := (WmTermHistNav - 1);
-                        WmTermHistRecall(WmTermHistNav);
-                      end;
+                      WmTermScrollView(1);
                     end
                     else
                     begin
-                      if ((ch = #10) or (ch = #13)) then
+                      if (code = KEY_SHIFT_DN) then
                       begin
-                        WmTermExecuteCurrent(fid);
+                        WmTermScrollView((- 1));
                       end
                       else
                       begin
-                        if ((ch = #8) or (code = 127)) then
+                        if (code = KEY_UP) then
                         begin
-                          WmTermHistNav := (- 1);
-                          WmTermScroll := 0;
-                          if (WmTermInputLen > 0) then
+                          if (WmTermScroll > 0) then
                           begin
-                            WmTermInputLen := (WmTermInputLen - 1);
+                            WmTermScroll := 0;
+                          end;
+                          if ((WmTermHistNav + 1) < WmTermHistCount) then
+                          begin
+                            WmTermHistNav := (WmTermHistNav + 1);
+                            WmTermHistRecall(WmTermHistNav);
                           end;
                         end
                         else
                         begin
-                          if ((code >= 32) and (code <= 126)) then
+                          if (code = KEY_DOWN) then
                           begin
-                            WmTermHistNav := (- 1);
-                            WmTermScroll := 0;
-                            if (WmTermInputLen < (WM_TERM_INPUT_MAX - 1)) then
+                            if (WmTermHistNav >= 0) then
                             begin
-                              WmTermInput[WmTermInputLen] := code;
-                              WmTermInputLen := (WmTermInputLen + 1);
+                              WmTermHistNav := (WmTermHistNav - 1);
+                              WmTermHistRecall(WmTermHistNav);
+                            end;
+                          end
+                          else
+                          begin
+                            if (code = 3) then
+                            begin
+                              WmTermCopyToClipboard();
+                            end
+                            else
+                            begin
+                              if (code = 22) then
+                              begin
+                                WmTermPasteFromClipboard();
+                              end
+                              else
+                              begin
+                                if ((ch = #10) or (ch = #13)) then
+                                begin
+                                  WmTermExecuteCurrent(fid);
+                                end
+                                else
+                                begin
+                                  if ((ch = #8) or (code = 127)) then
+                                  begin
+                                    WmTermHistNav := (- 1);
+                                    WmTermScroll := 0;
+                                    if (WmTermInputLen > 0) then
+                                    begin
+                                      WmTermInputLen := (WmTermInputLen - 1);
+                                    end;
+                                  end
+                                  else
+                                  begin
+                                    if ((code >= 32) and (code <= 126)) then
+                                    begin
+                                      WmTermHistNav := (- 1);
+                                      WmTermScroll := 0;
+                                      if (WmTermInputLen < (WM_TERM_INPUT_MAX - 1)) then
+                                      begin
+                                        WmTermInput[WmTermInputLen] := code;
+                                        WmTermInputLen := (WmTermInputLen + 1);
+                                      end;
+                                    end;
+                                  end;
+                                end;
+                              end;
                             end;
                           end;
                         end;
@@ -1319,10 +1663,10 @@ begin
                     end;
                   end;
                 end;
+                Exit;
               end;
             end;
           end;
-          Exit;
         end;
       end;
     end;
@@ -1513,7 +1857,7 @@ var
   curW: Int32;
   deskH: Int32;
   dotCol: UInt32;
-  drawn: array[0..7] of Boolean;
+  drawn: array[0..14] of Boolean;
   step: Int32;
   i: Int32;
   minId: Int32;
@@ -1574,9 +1918,83 @@ begin
   begin
     WmRenderStartMenu();
   end;
+  if (WmCtxKind <> WM_CTX_NONE) then
+  begin
+    WmRenderContextMenu();
+  end;
   FbDrawCursorSprite(MouseGetX(), MouseGetY());
   FbPresent();
   WmFrameCount := (WmFrameCount + 1);
+end;
+
+function WmLaunchElf(const elfSpan: TDelSafeSpan_UInt8; const argsSpan: TDelSafeSpan_UInt8): Int32;
+var
+  wasPreempt: Boolean;
+  tid: Int32;
+  guard: Int32;
+  exitCode: Int32;
+begin
+  wasPreempt := SchedIsPreemptEnabled();
+  SchedSetPreempt(true);
+  if (Int32(argsSpan.len) > 0) then
+  begin
+    tid := Elf64SpawnFromVfsWithArgs(elf64.TDelSafeSpan_UInt8(elfSpan), elf64.TDelSafeSpan_UInt8(argsSpan));
+  end
+  else
+  begin
+    tid := Elf64SpawnFromVfs(elf64.TDelSafeSpan_UInt8(elfSpan));
+  end;
+  if (tid <= 0) then
+  begin
+    SchedSetPreempt(wasPreempt);
+    Exit((- 1));
+  end;
+  guard := 0;
+  while ((SchedGetTaskState(tid) <> TASK_FINISHED) and (guard < 4000)) do
+  begin
+    HaltCpu();
+    guard := (guard + 1);
+  end;
+  exitCode := (- 1);
+  if (SchedGetTaskState(tid) = TASK_FINISHED) then
+  begin
+    exitCode := SchedGetTaskExitCode(tid);
+    SchedReapTask(tid);
+  end;
+  SchedSetPreempt(wasPreempt);
+  WmLaunchedElfCount := (WmLaunchedElfCount + 1);
+  FbSetDoubleBuffer(true);
+  WmRenderFrame();
+  Exit(exitCode);
+end;
+
+function WmLaunchElfCStr(const elfName: PChar; const argsStr: PChar): Int32;
+var
+  eBuf: array[0..31] of UInt8;
+  aBuf: array[0..63] of UInt8;
+  eLen: Int32;
+  aLen: Int32;
+begin
+  FillChar(eBuf, SizeOf(eBuf), 0);
+  FillChar(aBuf, SizeOf(aBuf), 0);
+  eLen := 0;
+  while ((elfName[eLen] <> #0) and (eLen < 31)) do
+  begin
+    eBuf[eLen] := UInt8(Ord(elfName[eLen]));
+    eLen := (eLen + 1);
+  end;
+  aLen := 0;
+  while ((argsStr[aLen] <> #0) and (aLen < 63)) do
+  begin
+    aBuf[aLen] := UInt8(Ord(argsStr[aLen]));
+    aLen := (aLen + 1);
+  end;
+  Exit(WmLaunchElf(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((eBuf)[0]), PtrUInt(Length(eBuf))), Int64(0), Int64(eLen), PChar('wm'#0), 2698), DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((aBuf)[0]), PtrUInt(Length(aBuf))), Int64(0), Int64(aLen), PChar('wm'#0), 2698)));
+end;
+
+function WmGetLaunchedElfCount(): UInt32;
+begin
+  Exit(WmLaunchedElfCount);
 end;
 
 procedure WmRunInteractive();
@@ -1597,6 +2015,10 @@ begin
   prevDb := FbIsDoubleBuffered();
   FbSetDoubleBuffer(true);
   WmInit();
+  if SettingsLoadConfig() then
+  begin
+    WmReclampAllWindows();
+  end;
   wTerm := WmOpenApp(WM_APP_TERMINAL);
   WmOpenApp(WM_APP_MONITOR);
   WmFocusWindow(wTerm);
@@ -1650,28 +2072,36 @@ begin
       begin
         if (UInt8(Ord(ch)) = 27) then
         begin
-          if WmStartMenuOpen then
+          if (WmCtxKind <> WM_CTX_NONE) then
           begin
-            WmStartMenuOpen := false;
+            WmCtxKind := WM_CTX_NONE;
             dirty := true;
           end
           else
           begin
-            if (((WmFocusedId >= 0) and (WmWindows[WmFocusedId].appKind = WM_APP_FILES)) and (FilesGetMode() <> FILES_MODE_BROWSE)) then
+            if WmStartMenuOpen then
             begin
-              WmHandleKey(ch);
+              WmStartMenuOpen := false;
               dirty := true;
             end
             else
             begin
-              if (((WmFocusedId >= 0) and (WmWindows[WmFocusedId].appKind = WM_APP_IDE)) and (IdeGetMode() <> IDE_MODE_EDIT)) then
+              if (((WmFocusedId >= 0) and (WmWindows[WmFocusedId].appKind = WM_APP_FILES)) and (FilesGetMode() <> FILES_MODE_BROWSE)) then
               begin
                 WmHandleKey(ch);
                 dirty := true;
               end
               else
               begin
-                break;
+                if (((WmFocusedId >= 0) and (WmWindows[WmFocusedId].appKind = WM_APP_IDE)) and (IdeGetMode() <> IDE_MODE_EDIT)) then
+                begin
+                  WmHandleKey(ch);
+                  dirty := true;
+                end
+                else
+                begin
+                  break;
+                end;
               end;
             end;
           end;
@@ -1683,6 +2113,7 @@ begin
         end;
       end;
     end;
+    PlayerTick();
     nowTick := PitGetTicks();
     if ((nowTick - lastRefresh) >= UInt64(15)) then
     begin
@@ -1700,6 +2131,7 @@ begin
       HaltCpu();
     end;
   end;
+  PlayerStop();
   if (FbGetWidth() <> 640) then
   begin
     FbSetMode(640, 480);
@@ -2226,9 +2658,9 @@ begin
   end;
   if (p < (Int32(buf.len) - 1)) then
   begin
-    DelSafeSpanAt_UInt8(buf, PtrUInt(p), PChar('wm'#0), 1069)^ := UInt8(Ord(c));
+    DelSafeSpanAt_UInt8(buf, PtrUInt(p), PChar('wm'#0), 1128)^ := UInt8(Ord(c));
     p := (p + 1);
-    DelSafeSpanAt_UInt8(buf, PtrUInt(p), PChar('wm'#0), 1071)^ := 0;
+    DelSafeSpanAt_UInt8(buf, PtrUInt(p), PChar('wm'#0), 1130)^ := 0;
     // unsafe block
     begin
       pos^ := p;
@@ -2336,7 +2768,7 @@ var
   i: Int32;
 begin
   FillChar(cmdBuf, SizeOf(cmdBuf), 0);
-  cmdLen := FilesGetPendingCmd(DelSafeMakeSpan_UInt8(@((cmdBuf)[0]), PtrUInt(Length(cmdBuf))));
+  cmdLen := FilesGetPendingCmd(files.TDelSafeSpan_UInt8(DelSafeMakeSpan_UInt8(@((cmdBuf)[0]), PtrUInt(Length(cmdBuf)))));
   if (cmdLen <= 0) then
   begin
     Exit;
@@ -2357,13 +2789,46 @@ var
   pathLen: Int32;
 begin
   FillChar(pathBuf, SizeOf(pathBuf), 0);
-  pathLen := FilesGetPendingCmd(DelSafeMakeSpan_UInt8(@((pathBuf)[0]), PtrUInt(Length(pathBuf))));
+  pathLen := FilesGetPendingCmd(files.TDelSafeSpan_UInt8(DelSafeMakeSpan_UInt8(@((pathBuf)[0]), PtrUInt(Length(pathBuf)))));
   if (pathLen <= 0) then
   begin
     Exit;
   end;
   WmOpenApp(WM_APP_IDE);
-  IdeLoadFile(ide.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pathBuf)[0]), PtrUInt(Length(pathBuf))), Int64(0), Int64(pathLen), PChar('wm'#0), 1261)));
+  IdeLoadFile(ide.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pathBuf)[0]), PtrUInt(Length(pathBuf))), Int64(0), Int64(pathLen), PChar('wm'#0), 1359)));
+end;
+
+procedure WmOpenFilesPendingInImgView();
+var
+  pathBuf: array[0..79] of UInt8;
+  pathLen: Int32;
+begin
+  FillChar(pathBuf, SizeOf(pathBuf), 0);
+  pathLen := FilesGetPendingCmd(files.TDelSafeSpan_UInt8(DelSafeMakeSpan_UInt8(@((pathBuf)[0]), PtrUInt(Length(pathBuf)))));
+  if (pathLen <= 0) then
+  begin
+    Exit;
+  end;
+  WmOpenApp(WM_APP_IMGVIEW);
+  ImgViewLoadFile(imgview.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pathBuf)[0]), PtrUInt(Length(pathBuf))), Int64(0), Int64(pathLen), PChar('wm'#0), 1372)));
+end;
+
+procedure WmOpenFilesPendingInPlayer();
+var
+  pathBuf: array[0..79] of UInt8;
+  pathLen: Int32;
+begin
+  FillChar(pathBuf, SizeOf(pathBuf), 0);
+  pathLen := FilesGetPendingCmd(files.TDelSafeSpan_UInt8(DelSafeMakeSpan_UInt8(@((pathBuf)[0]), PtrUInt(Length(pathBuf)))));
+  if (pathLen <= 0) then
+  begin
+    Exit;
+  end;
+  WmOpenApp(WM_APP_PLAYER);
+  if PlayerLoadFile(player.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pathBuf)[0]), PtrUInt(Length(pathBuf))), Int64(0), Int64(pathLen), PChar('wm'#0), 1385))) then
+  begin
+    PlayerPlay();
+  end;
 end;
 
 procedure WmHandleIdeAction(const act: Int32);
@@ -2398,7 +2863,7 @@ begin
     end;
     if (act = IDE_ACT_BUILD_RUN) then
     begin
-      if IdeOutputContains(PChar('[DELSCC] Compiled'#0)) then
+      if (IdeOutputContains(PChar('[DELSCC] Compiled'#0)) or IdeOutputContains(PChar('[SASM] Assembled'#0))) then
       begin
         cmdLen := IdeBuildRunCmd(ide.TDelSafeSpan_UInt8(DelSafeMakeSpan_UInt8(@((cmdBuf)[0]), PtrUInt(Length(cmdBuf)))));
         if (cmdLen > 0) then
@@ -2508,6 +2973,47 @@ begin
   end;
 end;
 
+procedure WmHandleTaskMgrAction(const act: Int32);
+var
+  cmdBuf: array[0..23] of UInt8;
+  cLen: Int32;
+  s: PChar;
+begin
+  FillChar(cmdBuf, SizeOf(cmdBuf), 0);
+  s := nil;
+  if ((act = TASKMGR_ACT_SPAWN_DEMO) and WmHasShellCb) then
+  begin
+    s := PChar('exec fib.elf'#0);
+    cLen := 0;
+    while (s[cLen] <> #0) do
+    begin
+      cmdBuf[cLen] := UInt8(Ord(s[cLen]));
+      cLen := (cLen + 1);
+    end;
+    // unsafe block
+    begin
+      WmShellCb.execFn(PtrUInt((@cmdBuf[0])), cLen, PtrUInt((@WmTermOutBuf[0])), 4096);
+    end;
+  end;
+end;
+
+procedure WmToggleCalendar();
+var
+  i: Int32;
+begin
+  i := 0;
+  while (i < WM_MAX_WINDOWS) do
+  begin
+    if (WmWindows[i].used and (WmWindows[i].appKind = WM_APP_CALENDAR)) then
+    begin
+      WmCloseWindow(i);
+      Exit;
+    end;
+    i := (i + 1);
+  end;
+  WmOpenApp(WM_APP_CALENDAR);
+end;
+
 procedure WmDispatchStartMenuItem(const idx: Int32);
 begin
   if (idx = 0) then
@@ -2536,37 +3042,86 @@ begin
         begin
           if (idx = 4) then
           begin
-            WmOpenApp(WM_APP_SETTINGS);
+            WmOpenApp(WM_APP_CALC);
           end
           else
           begin
             if (idx = 5) then
             begin
-              WmOpenApp(WM_APP_MONITOR);
+              WmOpenApp(WM_APP_TASKMGR);
             end
             else
             begin
               if (idx = 6) then
               begin
-                WmOpenApp(WM_APP_ABOUT);
+                WmOpenApp(WM_APP_NOTES);
               end
               else
               begin
                 if (idx = 7) then
                 begin
-                  WmPendingAction := WM_ACT_EXIT;
+                  WmOpenApp(WM_APP_BROWSER);
                 end
                 else
                 begin
                   if (idx = 8) then
                   begin
-                    WmPendingAction := WM_ACT_REBOOT;
+                    WmOpenApp(WM_APP_IMGVIEW);
                   end
                   else
                   begin
                     if (idx = 9) then
                     begin
-                      WmPendingAction := WM_ACT_SHUTDOWN;
+                      WmOpenApp(WM_APP_PLAYER);
+                    end
+                    else
+                    begin
+                      if (idx = 10) then
+                      begin
+                        WmOpenApp(WM_APP_CALENDAR);
+                      end
+                      else
+                      begin
+                        if (idx = 11) then
+                        begin
+                          WmOpenApp(WM_APP_SETTINGS);
+                        end
+                        else
+                        begin
+                          if (idx = 12) then
+                          begin
+                            WmOpenApp(WM_APP_MONITOR);
+                          end
+                          else
+                          begin
+                            if (idx = 13) then
+                            begin
+                              WmOpenApp(WM_APP_ABOUT);
+                            end
+                            else
+                            begin
+                              if (idx = 14) then
+                              begin
+                                WmPendingAction := WM_ACT_EXIT;
+                              end
+                              else
+                              begin
+                                if (idx = 15) then
+                                begin
+                                  WmPendingAction := WM_ACT_REBOOT;
+                                end
+                                else
+                                begin
+                                  if (idx = 16) then
+                                  begin
+                                    WmPendingAction := WM_ACT_SHUTDOWN;
+                                  end;
+                                end;
+                              end;
+                            end;
+                          end;
+                        end;
+                      end;
                     end;
                   end;
                 end;
@@ -2576,6 +3131,183 @@ begin
         end;
       end;
     end;
+  end;
+end;
+
+procedure WmDispatchContextItem(const kind: Int32; const idx: Int32);
+var
+  act: Int32;
+begin
+  if (kind = WM_CTX_DESKTOP) then
+  begin
+    if (idx = 0) then
+    begin
+      WmOpenApp(WM_APP_TERMINAL);
+    end
+    else
+    begin
+      if (idx = 1) then
+      begin
+        WmOpenApp(WM_APP_IDE);
+      end
+      else
+      begin
+        if (idx = 2) then
+        begin
+          WmOpenApp(WM_APP_FILES);
+        end
+        else
+        begin
+          if (idx = 3) then
+          begin
+            WmOpenApp(WM_APP_SETTINGS);
+          end;
+        end;
+      end;
+    end;
+  end
+  else
+  begin
+    if (kind = WM_CTX_FILES) then
+    begin
+      if (idx = 0) then
+      begin
+        act := FilesEnterOrOpenSelected();
+        if (act = FILES_ACT_OPEN_TRASH) then
+        begin
+          WmOpenApp(WM_APP_TRASH);
+        end
+        else
+        begin
+          if (act = FILES_ACT_RUN_CMD) then
+          begin
+            WmRunFilesPendingCmd();
+          end
+          else
+          begin
+            if (act = FILES_ACT_OPEN_IDE) then
+            begin
+              WmOpenFilesPendingInIde();
+            end
+            else
+            begin
+              if (act = FILES_ACT_OPEN_IMG) then
+              begin
+                WmOpenFilesPendingInImgView();
+              end
+              else
+              begin
+                if (act = FILES_ACT_OPEN_MEL) then
+                begin
+                  WmOpenFilesPendingInPlayer();
+                end;
+              end;
+            end;
+          end;
+        end;
+      end
+      else
+      begin
+        if (idx = 1) then
+        begin
+          FilesCopySelectedPath();
+        end
+        else
+        begin
+          if (idx = 2) then
+          begin
+            FilesDeleteSelected();
+          end
+          else
+          begin
+            if (idx = 3) then
+            begin
+              FilesRefresh();
+              TrashRefresh();
+            end;
+          end;
+        end;
+      end;
+    end
+    else
+    begin
+      if (kind = WM_CTX_IDE) then
+      begin
+        if (idx = 0) then
+        begin
+          IdeCopyLine();
+        end
+        else
+        begin
+          if (idx = 1) then
+          begin
+            IdeCutLine();
+          end
+          else
+          begin
+            if (idx = 2) then
+            begin
+              IdePaste();
+            end
+            else
+            begin
+              if (idx = 3) then
+              begin
+                IdeSaveFile();
+              end;
+            end;
+          end;
+        end;
+      end;
+    end;
+  end;
+end;
+
+procedure WmTermCopyToClipboard();
+var
+  slot: Int32;
+  base: Int32;
+begin
+  if (WmTermInputLen > 0) then
+  begin
+    // unsafe block
+    begin
+      ClipboardSet(PtrUInt((@WmTermInput[0])), WmTermInputLen);
+    end;
+  end
+  else
+  begin
+    if (WmTermCount > 0) then
+    begin
+      slot := (((WmTermHead - 1) + WM_TERM_MAX_LINES) mod WM_TERM_MAX_LINES);
+      base := (slot * WM_TERM_COLS);
+      // unsafe block
+      begin
+        ClipboardSet(PtrUInt((@WmTermBuf[base])), WmTermLineLen[slot]);
+      end;
+    end;
+  end;
+end;
+
+procedure WmTermPasteFromClipboard();
+var
+  pasteBuf: array[0..95] of UInt8;
+  pLen: Int32;
+  i: Int32;
+  b: UInt8;
+begin
+  FillChar(pasteBuf, SizeOf(pasteBuf), 0);
+  pLen := ClipboardGet(clipboard.TDelSafeSpan_UInt8(DelSafeMakeSpan_UInt8(@((pasteBuf)[0]), PtrUInt(Length(pasteBuf)))));
+  i := 0;
+  while ((i < pLen) and (WmTermInputLen < (WM_TERM_INPUT_MAX - 1))) do
+  begin
+    b := pasteBuf[i];
+    if ((b >= 32) and (b <= 126)) then
+    begin
+      WmTermInput[WmTermInputLen] := b;
+      WmTermInputLen := (WmTermInputLen + 1);
+    end;
+    i := (i + 1);
   end;
 end;
 
@@ -2883,6 +3615,62 @@ begin
           begin
             SettingsRender(wx, wy, ww, wh, focused);
             Exit;
+          end
+          else
+          begin
+            if (WmWindows[winId].appKind = WM_APP_CALENDAR) then
+            begin
+              CalendarRender(wx, wy, ww, wh, focused);
+              Exit;
+            end
+            else
+            begin
+              if (WmWindows[winId].appKind = WM_APP_CALC) then
+              begin
+                CalcRender(wx, wy, ww, wh, focused);
+                Exit;
+              end
+              else
+              begin
+                if (WmWindows[winId].appKind = WM_APP_TASKMGR) then
+                begin
+                  TaskMgrRender(wx, wy, ww, wh, focused);
+                  Exit;
+                end
+                else
+                begin
+                  if (WmWindows[winId].appKind = WM_APP_NOTES) then
+                  begin
+                    NotesRender(wx, wy, ww, wh, focused);
+                    Exit;
+                  end
+                  else
+                  begin
+                    if (WmWindows[winId].appKind = WM_APP_BROWSER) then
+                    begin
+                      BrowserRender(wx, wy, ww, wh, focused);
+                      Exit;
+                    end
+                    else
+                    begin
+                      if (WmWindows[winId].appKind = WM_APP_IMGVIEW) then
+                      begin
+                        ImgViewRender(wx, wy, ww, wh, focused);
+                        Exit;
+                      end
+                      else
+                      begin
+                        if (WmWindows[winId].appKind = WM_APP_PLAYER) then
+                        begin
+                          PlayerRender(wx, wy, ww, wh, focused);
+                          Exit;
+                        end;
+                      end;
+                    end;
+                  end;
+                end;
+              end;
+            end;
           end;
         end;
       end;
@@ -2935,6 +3723,8 @@ var
   cpus: UInt64;
   freeKb: UInt64;
   statX: Int32;
+  clockX: Int32;
+  dt: TRtcDateTime;
   deskH: Int32;
   curW: Int32;
   tbBg: UInt32;
@@ -3008,6 +3798,18 @@ begin
     end;
     i := (i + 1);
   end;
+  clockX := (curW - 56);
+  // unsafe block
+  begin
+    RtcGetDateTime((@dt));
+  end;
+  FbFillRect(clockX, (deskH + 3), 52, 20, SettingsGetWinBodyBg());
+  FbDrawRectBorder(clockX, (deskH + 3), 52, 20, accCol);
+  FbDrawChar((clockX + 6), (deskH + 5), Char(Byte((48 + (Int32(dt.hour) div 10)))), WM_TEXT_FG, SettingsGetWinBodyBg());
+  FbDrawChar((clockX + 14), (deskH + 5), Char(Byte((48 + (Int32(dt.hour) mod 10)))), WM_TEXT_FG, SettingsGetWinBodyBg());
+  FbDrawChar((clockX + 22), (deskH + 5), ':', accCol, SettingsGetWinBodyBg());
+  FbDrawChar((clockX + 30), (deskH + 5), Char(Byte((48 + (Int32(dt.minute) div 10)))), WM_TEXT_FG, SettingsGetWinBodyBg());
+  FbDrawChar((clockX + 38), (deskH + 5), Char(Byte((48 + (Int32(dt.minute) mod 10)))), WM_TEXT_FG, SettingsGetWinBodyBg());
   statPos := 0;
   secs := (PitGetTicks() div 100);
   cpus := UInt64(ApicGetOnlineCpuCount());
@@ -3016,13 +3818,10 @@ begin
   begin
     WmBufAppendStr(DelSafeMakeSpan_UInt8(@((statBuf)[0]), PtrUInt(Length(statBuf))), (@statPos), PChar('UP:'#0));
     WmBufAppendDec(DelSafeMakeSpan_UInt8(@((statBuf)[0]), PtrUInt(Length(statBuf))), (@statPos), secs);
-    WmBufAppendStr(DelSafeMakeSpan_UInt8(@((statBuf)[0]), PtrUInt(Length(statBuf))), (@statPos), PChar('s CPU:'#0));
+    WmBufAppendStr(DelSafeMakeSpan_UInt8(@((statBuf)[0]), PtrUInt(Length(statBuf))), (@statPos), PChar('s C:'#0));
     WmBufAppendDec(DelSafeMakeSpan_UInt8(@((statBuf)[0]), PtrUInt(Length(statBuf))), (@statPos), cpus);
-    WmBufAppendStr(DelSafeMakeSpan_UInt8(@((statBuf)[0]), PtrUInt(Length(statBuf))), (@statPos), PChar(' '#0));
-    WmBufAppendDec(DelSafeMakeSpan_UInt8(@((statBuf)[0]), PtrUInt(Length(statBuf))), (@statPos), freeKb);
-    WmBufAppendStr(DelSafeMakeSpan_UInt8(@((statBuf)[0]), PtrUInt(Length(statBuf))), (@statPos), PChar('K'#0));
   end;
-  statX := ((curW - (statPos * 8)) - 8);
+  statX := ((clockX - (statPos * 8)) - 8);
   i := 0;
   while (i < statPos) do
   begin
@@ -3053,13 +3852,57 @@ begin
   WmDrawStartMenuRow(1, PChar('DelSafe IDE'#0), accCol);
   WmDrawStartMenuRow(2, PChar('File Manager'#0), $00F59E0B);
   WmDrawStartMenuRow(3, PChar('Recycle Bin'#0), WM_CLOSE_RED);
-  WmDrawStartMenuRow(4, PChar('Control Panel'#0), accCol);
-  WmDrawStartMenuRow(5, PChar('System Monitor'#0), WM_ACCENT_GREEN);
-  WmDrawStartMenuRow(6, PChar('About Safira'#0), WM_ACCENT_PURPLE);
-  FbFillRect((WM_MENU_X + 6), (((my + 4) + (7 * WM_MENU_ITEM_H)) - 1), (WM_MENU_W - 12), 1, WM_WIN_BORDER);
-  WmDrawStartMenuRow(7, PChar('Exit to Shell'#0), WM_TEXT_DIM);
-  WmDrawStartMenuRow(8, PChar('Reboot System'#0), WM_BTN_MIN);
-  WmDrawStartMenuRow(9, PChar('Shutdown (ACPI)'#0), WM_CLOSE_RED);
+  WmDrawStartMenuRow(4, PChar('Calculator'#0), WM_ACCENT_CYAN);
+  WmDrawStartMenuRow(5, PChar('Task Manager'#0), WM_ACCENT_GREEN);
+  WmDrawStartMenuRow(6, PChar('Notes'#0), $00FACC15);
+  WmDrawStartMenuRow(7, PChar('Web Browser'#0), WM_ACCENT_CYAN);
+  WmDrawStartMenuRow(8, PChar('Image Viewer'#0), WM_ACCENT_PURPLE);
+  WmDrawStartMenuRow(9, PChar('Music Player'#0), WM_ACCENT_GREEN);
+  WmDrawStartMenuRow(10, PChar('Calendar'#0), accCol);
+  WmDrawStartMenuRow(11, PChar('Control Panel'#0), accCol);
+  WmDrawStartMenuRow(12, PChar('System Monitor'#0), WM_ACCENT_GREEN);
+  WmDrawStartMenuRow(13, PChar('About Safira'#0), WM_ACCENT_PURPLE);
+  FbFillRect((WM_MENU_X + 6), (((my + 4) + (14 * WM_MENU_ITEM_H)) - 1), (WM_MENU_W - 12), 1, WM_WIN_BORDER);
+  WmDrawStartMenuRow(14, PChar('Exit to Shell'#0), WM_TEXT_DIM);
+  WmDrawStartMenuRow(15, PChar('Reboot System'#0), WM_BTN_MIN);
+  WmDrawStartMenuRow(16, PChar('Shutdown (ACPI)'#0), WM_CLOSE_RED);
+end;
+
+procedure WmRenderContextMenu();
+var
+  accCol: UInt32;
+begin
+  accCol := SettingsGetAccentRgb();
+  FbFillRect((WmCtxX + 4), (WmCtxY + 4), WM_CTX_W, WM_CTX_H, WM_SHADOW_BG);
+  FbFillRect(WmCtxX, WmCtxY, WM_CTX_W, WM_CTX_H, WM_MENU_BG);
+  FbDrawRectBorder(WmCtxX, WmCtxY, WM_CTX_W, WM_CTX_H, accCol);
+  if (WmCtxKind = WM_CTX_DESKTOP) then
+  begin
+    FbDrawText((WmCtxX + 10), (WmCtxY + 6), PChar('New Terminal'#0), WM_TEXT_FG, WM_MENU_BG);
+    FbDrawText((WmCtxX + 10), (WmCtxY + 26), PChar('DelSafe IDE'#0), accCol, WM_MENU_BG);
+    FbDrawText((WmCtxX + 10), (WmCtxY + 46), PChar('File Manager'#0), $00F59E0B, WM_MENU_BG);
+    FbDrawText((WmCtxX + 10), (WmCtxY + 66), PChar('Control Panel'#0), WM_ACCENT_GREEN, WM_MENU_BG);
+  end
+  else
+  begin
+    if (WmCtxKind = WM_CTX_FILES) then
+    begin
+      FbDrawText((WmCtxX + 10), (WmCtxY + 6), PChar('Open Selected'#0), WM_TEXT_FG, WM_MENU_BG);
+      FbDrawText((WmCtxX + 10), (WmCtxY + 26), PChar('Copy Path'#0), accCol, WM_MENU_BG);
+      FbDrawText((WmCtxX + 10), (WmCtxY + 46), PChar('Move to Trash'#0), WM_CLOSE_RED, WM_MENU_BG);
+      FbDrawText((WmCtxX + 10), (WmCtxY + 66), PChar('Refresh'#0), WM_TEXT_DIM, WM_MENU_BG);
+    end
+    else
+    begin
+      if (WmCtxKind = WM_CTX_IDE) then
+      begin
+        FbDrawText((WmCtxX + 10), (WmCtxY + 6), PChar('Copy Line'#0), accCol, WM_MENU_BG);
+        FbDrawText((WmCtxX + 10), (WmCtxY + 26), PChar('Cut Line'#0), WM_BTN_MIN, WM_MENU_BG);
+        FbDrawText((WmCtxX + 10), (WmCtxY + 46), PChar('Paste'#0), WM_ACCENT_GREEN, WM_MENU_BG);
+        FbDrawText((WmCtxX + 10), (WmCtxY + 66), PChar('Save File'#0), WM_TEXT_FG, WM_MENU_BG);
+      end;
+    end;
+  end;
 end;
 
 procedure WmRefreshMonitors();

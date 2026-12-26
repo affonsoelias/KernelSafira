@@ -7,7 +7,7 @@ unit net;
 interface
 
 uses
-  ports, pit, e1000;
+  ports, pit, e1000, firewall;
 
 const
   ETH_TYPE_ARP = $0806;
@@ -325,7 +325,7 @@ begin
   end;
   for i := 0 to 3 do
   begin
-    DelSafeSpanAt_UInt8(outIp, PtrUInt(i), PChar('net'#0), 276)^ := LocalIp[i];
+    DelSafeSpanAt_UInt8(outIp, PtrUInt(i), PChar('net'#0), 277)^ := LocalIp[i];
   end;
 end;
 
@@ -339,7 +339,7 @@ begin
   end;
   for i := 0 to 3 do
   begin
-    DelSafeSpanAt_UInt8(outGw, PtrUInt(i), PChar('net'#0), 288)^ := GatewayIp[i];
+    DelSafeSpanAt_UInt8(outGw, PtrUInt(i), PChar('net'#0), 289)^ := GatewayIp[i];
   end;
 end;
 
@@ -353,7 +353,7 @@ begin
   end;
   for i := 0 to 3 do
   begin
-    DelSafeSpanAt_UInt8(outDns, PtrUInt(i), PChar('net'#0), 300)^ := DnsServerIp[i];
+    DelSafeSpanAt_UInt8(outDns, PtrUInt(i), PChar('net'#0), 301)^ := DnsServerIp[i];
   end;
 end;
 
@@ -384,7 +384,7 @@ begin
   hasDigit := false;
   for i := 0 to (len - 1) do
   begin
-    b := DelSafeSpanAt_UInt8(sp, PtrUInt(i), PChar('net'#0), 330)^;
+    b := DelSafeSpanAt_UInt8(sp, PtrUInt(i), PChar('net'#0), 331)^;
     if ((b >= 48) and (b <= 57)) then
     begin
       val := ((val * 10) + Int32((b - 48)));
@@ -402,7 +402,7 @@ begin
         begin
           Exit(false);
         end;
-        DelSafeSpanAt_UInt8(outIp, PtrUInt(part), PChar('net'#0), 341)^ := UInt8(val);
+        DelSafeSpanAt_UInt8(outIp, PtrUInt(part), PChar('net'#0), 342)^ := UInt8(val);
         part := (part + 1);
         val := 0;
         hasDigit := false;
@@ -417,7 +417,7 @@ begin
   begin
     Exit(false);
   end;
-  DelSafeSpanAt_UInt8(outIp, PtrUInt(3), PChar('net'#0), 353)^ := UInt8(val);
+  DelSafeSpanAt_UInt8(outIp, PtrUInt(3), PChar('net'#0), 354)^ := UInt8(val);
   Exit(true);
 end;
 
@@ -514,6 +514,9 @@ var
   ip: PTIpv4Header;
   i: Int32;
   sPtr: PUInt8;
+  pHi: UInt16;
+  pLo: UInt16;
+  dstPort: UInt16;
   ident: UInt16;
 begin
   FillChar(dstMac, SizeOf(dstMac), 0);
@@ -521,6 +524,20 @@ begin
   ip := nil;
   sPtr := nil;
   if (((not NetReady) or (payloadLen < 0)) or (payloadLen > 1480)) then
+  begin
+    Exit(false);
+  end;
+  dstPort := 0;
+  if (((proto = IP_PROTO_UDP) or (proto = IP_PROTO_TCP)) and (payloadLen >= 4)) then
+  begin
+    // unsafe block
+    begin
+      pHi := UInt16(PUInt8(PtrUInt((payloadAddr + 2)))^);
+      pLo := UInt16(PUInt8(PtrUInt((payloadAddr + 3)))^);
+    end;
+    dstPort := ((pHi shl 8) or pLo);
+  end;
+  if (not FwCheckPacket(FW_DIR_OUT, proto, dst0, dst1, dst2, dst3, dstPort)) then
   begin
     Exit(false);
   end;
@@ -576,6 +593,7 @@ var
   ihlBytes: Int32;
   ipTotal: Int32;
   payLen: Int32;
+  srcPort: UInt16;
   i: Int32;
   dPtr: PUInt8;
 begin
@@ -631,11 +649,20 @@ begin
     begin
       payLen := maxLen;
     end;
+    srcPort := 0;
+    if (((expectedProto = IP_PROTO_UDP) or (expectedProto = IP_PROTO_TCP)) and (payLen >= 4)) then
+    begin
+      srcPort := ((UInt16(RxFrameBuf[(14 + ihlBytes)]) shl 8) or UInt16(RxFrameBuf[((14 + ihlBytes) + 1)]));
+    end;
+    if (not FwCheckPacket(FW_DIR_IN, expectedProto, rxIp^.srcIp[0], rxIp^.srcIp[1], rxIp^.srcIp[2], rxIp^.srcIp[3], srcPort)) then
+    begin
+      Exit(false);
+    end;
     if (Int32(outSrcIp.len) >= 4) then
     begin
       for i := 0 to 3 do
       begin
-        DelSafeSpanAt_UInt8(outSrcIp, PtrUInt(i), PChar('net'#0), 654)^ := rxIp^.srcIp[i];
+        DelSafeSpanAt_UInt8(outSrcIp, PtrUInt(i), PChar('net'#0), 680)^ := rxIp^.srcIp[i];
       end;
     end;
     i := 0;
@@ -775,6 +802,10 @@ begin
   begin
     Exit(false);
   end;
+  if (not FwCheckPacket(FW_DIR_OUT, IP_PROTO_ICMP, ip0, ip1, ip2, ip3, 0)) then
+  begin
+    Exit(false);
+  end;
   if (not NetResolveNextHopMac(ip0, ip1, ip2, ip3, DelSafeMakeSpan_UInt8(@((dstMac)[0]), PtrUInt(Length(dstMac))))) then
   begin
     Exit(false);
@@ -847,6 +878,10 @@ begin
               rxIcmp := PTIcmpHeader(PtrUInt(PtrUInt((@RxFrameBuf[(14 + ihlBytes)]))));
               if ((((rxIcmp^.icmpType = ICMP_ECHO_REP) and (rxIcmp^.code = 0)) and (Ntohs(rxIcmp^.ident) = $5346)) and (Ntohs(rxIcmp^.seq) = seq)) then
               begin
+                if (not FwCheckPacket(FW_DIR_IN, IP_PROTO_ICMP, rxIp^.srcIp[0], rxIp^.srcIp[1], rxIp^.srcIp[2], rxIp^.srcIp[3], 0)) then
+                begin
+                  Exit(false);
+                end;
                 if (outRttTicks <> nil) then
                 begin
                   outRttTicks^ := (PitGetTicks() - startTick);
@@ -889,7 +924,7 @@ begin
       begin
         for j := 0 to 5 do
         begin
-          DelSafeSpanAt_UInt8(outMac, PtrUInt(j), PChar('net'#0), 370)^ := ArpCache[i].mac[j];
+          DelSafeSpanAt_UInt8(outMac, PtrUInt(j), PChar('net'#0), 371)^ := ArpCache[i].mac[j];
         end;
       end;
       Exit(true);

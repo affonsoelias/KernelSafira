@@ -7,7 +7,7 @@ unit vfs;
 interface
 
 const
-  VFS_MAX_NODES = 64;
+  VFS_MAX_NODES = 96;
   VFS_NAME_MAX = 64;
   VFS_TYPE_FILE = 1;
   VFS_TYPE_DIR = 2;
@@ -79,7 +79,7 @@ function VfsGetTrashCount(): Int32;
 implementation
 
 var
-  VfsNodes: array[0..63] of TVfsNode;
+  VfsNodes: array[0..95] of TVfsNode;
   VfsCount: Int32;
   VfsCreateFn: TDelSafeCFn_P4_DED78E1C;
   VfsRemoveFn: TDelSafeCFn_P1_D28C2F06;

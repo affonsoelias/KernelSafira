@@ -1,0 +1,86 @@
+module clipboard;
+
+interface
+
+const
+    CLIPBOARD_MAX_BYTES = 256;
+
+procedure ClipboardClear;
+procedure ClipboardSet(srcAddr: USize; len: Int32);
+procedure ClipboardSetCStr(s: CStr);
+function ClipboardGet(outBuf: Span<UInt8>) return Int32;
+function ClipboardGetLen return Int32;
+
+implementation
+
+var
+    ClipBuf: array[256] of UInt8;
+    ClipLen: Int32;
+
+procedure ClipboardClear is
+begin
+    ClipLen := 0;
+end ClipboardClear;
+
+procedure ClipboardSet(srcAddr: USize; len: Int32) is
+var
+    n: Int32;
+    i: Int32;
+    p: ^UInt8;
+begin
+    if (srcAddr = 0) or (len <= 0) then
+        ClipLen := 0;
+        return;
+    end if;
+    n := len;
+    if n > CLIPBOARD_MAX_BYTES then
+        n := CLIPBOARD_MAX_BYTES;
+    end if;
+    i := 0;
+    unsafe
+        while i < n do
+            p := PtrFromAddr<UInt8>(srcAddr + (i as USize));
+            ClipBuf[i] := p^;
+            i := i + 1;
+        end while;
+    end unsafe;
+    ClipLen := n;
+end ClipboardSet;
+
+procedure ClipboardSetCStr(s: CStr) is
+var
+    i: Int32;
+begin
+    if s = nil then
+        ClipLen := 0;
+        return;
+    end if;
+    i := 0;
+    while (s[i] <> '\0') and (i < CLIPBOARD_MAX_BYTES) do
+        ClipBuf[i] := s[i] as UInt8;
+        i := i + 1;
+    end while;
+    ClipLen := i;
+end ClipboardSetCStr;
+
+function ClipboardGet(outBuf: Span<UInt8>) return Int32 is
+var
+    n: Int32;
+    i: Int32;
+begin
+    n := ClipLen;
+    if n > (outBuf.len as Int32) then
+        n := outBuf.len as Int32;
+    end if;
+    for i := 0 to n - 1 do
+        outBuf[i] := ClipBuf[i];
+    end for;
+    return n;
+end ClipboardGet;
+
+function ClipboardGetLen return Int32 is
+begin
+    return ClipLen;
+end ClipboardGetLen;
+
+end clipboard.

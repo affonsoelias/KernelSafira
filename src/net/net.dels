@@ -5,6 +5,7 @@ interface
 import ports;
 import pit;
 import e1000;
+import firewall;
 
 const
     ETH_TYPE_ARP  = $0806;
@@ -545,11 +546,27 @@ var
     ip: ^Ipv4Header;
     i: Int32;
     sPtr: ^UInt8;
+    pHi: UInt16;
+    pLo: UInt16;
+    dstPort: UInt16;
     ident: UInt16;
 begin
     if (not NetReady) or (payloadLen < 0) or (payloadLen > 1480) then
         return false;
     end if;
+
+    dstPort := 0;
+    if ((proto = IP_PROTO_UDP) or (proto = IP_PROTO_TCP)) and (payloadLen >= 4) then
+        unsafe
+            pHi := PtrFromAddr<UInt8>(payloadAddr + 2)^ as UInt16;
+            pLo := PtrFromAddr<UInt8>(payloadAddr + 3)^ as UInt16;
+        end unsafe;
+        dstPort := (pHi shl 8) or pLo;
+    end if;
+    if not FwCheckPacket(FW_DIR_OUT, proto, dst0, dst1, dst2, dst3, dstPort) then
+        return false;
+    end if;
+
     if not NetResolveNextHopMac(dst0, dst1, dst2, dst3, SpanFromArray(dstMac)) then
         return false;
     end if;
@@ -603,6 +620,7 @@ var
     ihlBytes: Int32;
     ipTotal: Int32;
     payLen: Int32;
+    srcPort: UInt16;
     i: Int32;
     dPtr: ^UInt8;
 begin
@@ -647,6 +665,14 @@ begin
         end if;
         if payLen > maxLen then
             payLen := maxLen;
+        end if;
+
+        srcPort := 0;
+        if ((expectedProto = IP_PROTO_UDP) or (expectedProto = IP_PROTO_TCP)) and (payLen >= 4) then
+            srcPort := ((RxFrameBuf[14 + ihlBytes] as UInt16) shl 8) or (RxFrameBuf[14 + ihlBytes + 1] as UInt16);
+        end if;
+        if not FwCheckPacket(FW_DIR_IN, expectedProto, rxIp^.srcIp[0], rxIp^.srcIp[1], rxIp^.srcIp[2], rxIp^.srcIp[3], srcPort) then
+            return false;
         end if;
 
         if (outSrcIp.len as Int32) >= 4 then
@@ -775,6 +801,10 @@ begin
         return false;
     end if;
 
+    if not FwCheckPacket(FW_DIR_OUT, IP_PROTO_ICMP, ip0, ip1, ip2, ip3, 0) then
+        return false;
+    end if;
+
     if not NetResolveNextHopMac(ip0, ip1, ip2, ip3, SpanFromArray(dstMac)) then
         return false;
     end if;
@@ -838,6 +868,9 @@ begin
                         rxIcmp := PtrFromAddr<IcmpHeader>(AddrOf(@RxFrameBuf[14 + ihlBytes]));
                         if (rxIcmp^.icmpType = ICMP_ECHO_REP) and (rxIcmp^.code = 0) and
                            (Ntohs(rxIcmp^.ident) = $5346) and (Ntohs(rxIcmp^.seq) = seq) then
+                            if not FwCheckPacket(FW_DIR_IN, IP_PROTO_ICMP, rxIp^.srcIp[0], rxIp^.srcIp[1], rxIp^.srcIp[2], rxIp^.srcIp[3], 0) then
+                                return false;
+                            end if;
                             if outRttTicks <> nil then
                                 outRttTicks^ := PitGetTicks() - startTick;
                             end if;

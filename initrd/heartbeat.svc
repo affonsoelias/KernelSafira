@@ -1,0 +1,6 @@
+name=heartbeat
+exec=bin/heartbeat.elf
+args=
+autostart=1
+restart=always
+depends=

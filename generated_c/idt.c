@@ -174,6 +174,7 @@ DELSAFE_EXPORT uintptr_t IsrDispatch(TInterruptFrame* frame) {
         } else {
             if ((vec == 32)) {
                 PitOnTick();
+                SpeakerOnTick();
                 if (ApicIsIoApicActive()) {
                     ApicSendEoi();
                 } else {

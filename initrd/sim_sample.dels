@@ -1,0 +1,121 @@
+module sim_sample;
+
+// Benign EICAR-style test simulator strictly confined to writable lab/*.txt files.
+
+const
+    DIR_CAP  = 80;
+    FILE_CAP = 512;
+
+var
+    entBuf: array[DIR_CAP] of UInt8;
+    fileBuf: array[FILE_CAP] of UInt8;
+    sigPtr: Int64;
+    sigLen: Int64;
+    vacPtr: Int64;
+    vacLen: Int64;
+    idx: Int64;
+    r: Int64;
+    nLen: Int64;
+    fLen: Int64;
+    marked: Int64;
+    skippedVac: Int64;
+    i: Int64;
+    j: Int64;
+    match: Int64;
+    hasSig: Int64;
+
+function IsLabTxt return Int64 is
+begin
+    nLen := StrLen(AddrOf(entBuf) + 16);
+    if nLen < 9 then
+        return 0;
+    end if;
+    if (entBuf[16] <> 'l') or (entBuf[17] <> 'a') or (entBuf[18] <> 'b') or (entBuf[19] <> '/') then
+        return 0;
+    end if;
+    if (entBuf[16 + nLen - 4] <> '.') or (entBuf[16 + nLen - 3] <> 't') or
+       (entBuf[16 + nLen - 2] <> 'x') or (entBuf[16 + nLen - 1] <> 't') then
+        return 0;
+    end if;
+    return 1;
+end IsLabTxt;
+
+program Main;
+begin
+    sigPtr := StrPtr("[SAFIRA-SIG-01]");
+    sigLen := StrLen(sigPtr);
+    vacPtr := StrPtr("[SAFIRA-VAC]");
+    vacLen := StrLen(vacPtr);
+    marked := 0;
+    skippedVac := 0;
+    idx := 0;
+
+    while idx < 64 do
+        r := ReadDir(idx, AddrOf(entBuf));
+        idx := idx + 1;
+        if r = 0 then
+            break;
+        end if;
+        // Only writable regular files in lab/*.txt
+        if (Peek32(AddrOf(entBuf)) <> 1) or (Peek32(AddrOf(entBuf) + 4) <> 1) then
+            continue;
+        end if;
+        if IsLabTxt() = 0 then
+            continue;
+        end if;
+
+        fLen := FileRead(AddrOf(entBuf) + 16, nLen, AddrOf(fileBuf), FILE_CAP - 32);
+        if fLen < 0 then
+            continue;
+        end if;
+
+        // Skip vaccinated files
+        if fLen >= vacLen then
+            match := 1;
+            for i := 0 to vacLen - 1 do
+                if fileBuf[i] <> Peek8(vacPtr + i) then
+                    match := 0;
+                    break;
+                end if;
+            end for;
+            if match = 1 then
+                skippedVac := skippedVac + 1;
+                continue;
+            end if;
+        end if;
+
+        // Skip if already carrying test marker
+        hasSig := 0;
+        if fLen >= sigLen then
+            for i := 0 to fLen - sigLen do
+                match := 1;
+                for j := 0 to sigLen - 1 do
+                    if fileBuf[i + j] <> Peek8(sigPtr + j) then
+                        match := 0;
+                        break;
+                    end if;
+                end for;
+                if match = 1 then
+                    hasSig := 1;
+                    break;
+                end if;
+            end for;
+        end if;
+        if hasSig = 1 then
+            continue;
+        end if;
+
+        for i := 0 to sigLen - 1 do
+            fileBuf[fLen + i] := Peek8(sigPtr + i);
+        end for;
+        FileWrite(AddrOf(entBuf) + 16, nLen, AddrOf(fileBuf), fLen + sigLen);
+        marked := marked + 1;
+    end while;
+
+    Print("[SIM-SAMPLE] marked=");
+    PrintDec(marked);
+    Print(" skipped_vac=");
+    PrintDec(skippedVac);
+    PrintLn("");
+    Exit(marked);
+end sim_sample.

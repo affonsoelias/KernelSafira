@@ -11,7 +11,7 @@ uses
 
 const
   HEAP_MAGIC = $53414648;
-  HEAP_INITIAL_PAGES = 16;
+  HEAP_INITIAL_PAGES = 48;
 
 type
   PHeapBlock = ^THeapBlock;

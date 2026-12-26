@@ -1,0 +1,116 @@
+module notes_app;
+
+// Native Ring 3 persistent Notes app compiled by delscc.elf v3.
+
+const
+    BUF_CAP    = 256;
+    COL_BG     = $000B1B34;
+    COL_BAR    = $001E293B;
+    COL_PANEL  = $000F172A;
+    COL_BORDER = $00334155;
+    COL_BTN    = $001E3A5F;
+    COL_AMBER  = $00FACC15;
+    COL_GREEN  = $004ADE80;
+    COL_RED    = $00EF4444;
+    COL_TEXT   = $00E2E8F0;
+
+var
+    argsBuf: array[64] of UInt8;
+    textBuf: array[BUF_CAP] of UInt8;
+    argLen: Int64;
+    textLen: Int64;
+    mx: Int64;
+    my: Int64;
+    mb: Int64;
+    prevBtn: Int64;
+    ch: Int64;
+    running: Int64;
+    i: Int64;
+
+procedure RenderUi is
+begin
+    textBuf[textLen] := 0;
+    FbClear(COL_BG);
+    FbRect(40, 40, 560, 400, COL_PANEL);
+    FbBorder(40, 40, 560, 400, COL_AMBER);
+    FbRect(41, 41, 558, 26, COL_BTN);
+    FbText(52, 46, StrPtr("Notes (Native Ring 3 ELF)"), COL_TEXT, COL_BTN);
+
+    FbRect(52, 76, 68, 24, COL_BTN); FbBorder(52, 76, 68, 24, COL_GREEN); FbText(68, 80, StrPtr("Save"), COL_GREEN, COL_BTN);
+    FbRect(128, 76, 68, 24, COL_BTN); FbBorder(128, 76, 68, 24, COL_AMBER); FbText(144, 80, StrPtr("Load"), COL_AMBER, COL_BTN);
+    FbRect(204, 76, 72, 24, COL_BTN); FbBorder(204, 76, 72, 24, COL_BORDER); FbText(218, 80, StrPtr("Clear"), COL_TEXT, COL_BTN);
+    FbRect(516, 76, 70, 24, COL_BTN); FbBorder(516, 76, 70, 24, COL_RED); FbText(534, 80, StrPtr("Exit"), COL_TEXT, COL_BTN);
+
+    FbRect(52, 112, 534, 300, COL_BAR);
+    FbBorder(52, 112, 534, 300, COL_BORDER);
+    FbText(64, 126, AddrOf(textBuf), COL_TEXT, COL_BAR);
+    FbPresent(1);
+end RenderUi;
+
+procedure LoadNote is
+var
+    got: Int64;
+begin
+    got := FileRead(StrPtr("notes.txt"), 9, AddrOf(textBuf), BUF_CAP - 1);
+    if got > 0 then textLen := got; else textLen := 0; end if;
+    textBuf[textLen] := 0;
+end LoadNote;
+
+procedure SaveNote is
+begin
+    FileWrite(StrPtr("notes.txt"), 9, AddrOf(textBuf), textLen);
+end SaveNote;
+
+program Main;
+var
+    p: Int64;
+    got: Int64;
+begin
+    textLen := 0;
+    argLen := GetArgs(AddrOf(argsBuf), 64);
+
+    if (argLen >= 6) and (argsBuf[0] = '-') and (argsBuf[2] = 'd') then
+        p := StrPtr("Safira Ring3 Note");
+        textLen := StrLen(p);
+        for i := 0 to textLen - 1 do
+            textBuf[i] := Peek8(p + i);
+        end for;
+        FileWrite(StrPtr("p41_note.txt"), 12, AddrOf(textBuf), textLen);
+        got := FileRead(StrPtr("p41_note.txt"), 12, AddrOf(textBuf), BUF_CAP - 1);
+        FileRemove(StrPtr("p41_note.txt"), 12);
+        RenderUi();
+        FbEndGfx();
+        Print("[NOTES-APP] gui=1 len=");
+        PrintDec(got);
+        PrintLn("");
+        if (got = 17) and (textBuf[0] = 'S') then Exit(41); end if;
+        Exit(1);
+    end if;
+
+    LoadNote();
+    RenderUi();
+    running := 1; prevBtn := 0;
+    while running = 1 do
+        mx := MouseX(); my := MouseY(); mb := MouseBtns();
+        if (BitAnd(mb, 1) <> 0) and (BitAnd(prevBtn, 1) = 0) then
+            if (my >= 76) and (my < 100) then
+                if (mx >= 52) and (mx < 120) then SaveNote(); RenderUi();
+                else if (mx >= 128) and (mx < 196) then LoadNote(); RenderUi();
+                else if (mx >= 204) and (mx < 276) then textLen := 0; RenderUi();
+                else if (mx >= 516) and (mx < 586) then running := 0;
+                end if;
+            end if;
+        end if;
+        prevBtn := mb;
+        ch := KeyPoll();
+        if ch = 27 then running := 0;
+        else if (ch = 8) or (ch = 127) then
+            if textLen > 0 then textLen := textLen - 1; RenderUi(); end if;
+        else if (ch >= 32) and (ch <= 126) and (textLen < 60) then
+            textBuf[textLen] := ch; textLen := textLen + 1; RenderUi();
+        end if;
+        Sleep(20);
+    end while;
+    FbEndGfx();
+    Exit(0);
+end notes_app.

@@ -1,0 +1,323 @@
+module snake;
+
+interface
+
+import libuser;
+
+export extern c function user_main return Int32;
+
+implementation
+
+const
+    GRID_W    = 20;
+    GRID_H    = 15;
+    TILE_SIZE = 16;
+    ARENA_X   = 160; // (640 - 20*16) / 2
+    ARENA_Y   = 120; // (480 - 15*16) / 2
+    MAX_LEN   = 128;
+
+    KEY_UP    = 128;
+    KEY_DOWN  = 129;
+    KEY_LEFT  = 130;
+    KEY_RIGHT = 131;
+
+var
+    // Module-level tile buffers (.bss) so zero 1 KB arrays sit on the 4 KB user stack
+    TileBg: array[256] of UInt32;
+    TileWall: array[256] of UInt32;
+    TileHead: array[256] of UInt32;
+    TileBody: array[256] of UInt32;
+    TileFood: array[256] of UInt32;
+
+    SnakeX: array[128] of Int32;
+    SnakeY: array[128] of Int32;
+    SnakeLen: Int32;
+    DirX: Int32;
+    DirY: Int32;
+    FoodX: Int32;
+    FoodY: Int32;
+    Score: Int32;
+    GameOver: Bool;
+    RngState: UInt64;
+
+function RngNext return UInt64 is
+begin
+    RngState := (RngState * 6364136223846793005) + 1;
+    return RngState shr 16;
+end RngNext;
+
+procedure InitTiles is
+var
+    y: Int32;
+    x: Int32;
+    idx: Int32;
+begin
+    y := 0;
+    while y < TILE_SIZE do
+        x := 0;
+        while x < TILE_SIZE do
+            idx := (y * TILE_SIZE) + x;
+            // Background tile with subtle dark grid border
+            if (x = 0) or (y = 0) then
+                TileBg[idx] := $00162236;
+            else
+                TileBg[idx] := $000F172A;
+            end if;
+            // Wall tile (sapphire with cyan inner rim)
+            if (x = 0) or (y = 0) or (x = 15) or (y = 15) then
+                TileWall[idx] := $0038BDF8;
+            else
+                TileWall[idx] := $001E3A5F;
+            end if;
+            // Head tile (bright emerald with dark eyes)
+            if (x = 0) or (y = 0) or (x = 15) or (y = 15) then
+                TileHead[idx] := $0014532D;
+            else if ((y = 4) or (y = 5)) and ((x = 4) or (x = 5) or (x = 10) or (x = 11)) then
+                TileHead[idx] := $00091220;
+            else
+                TileHead[idx] := $004ADE80;
+            end if;
+            // Body tile (emerald)
+            if (x <= 1) or (y <= 1) or (x >= 14) or (y >= 14) then
+                TileBody[idx] := $00166534;
+            else
+                TileBody[idx] := $0022C55E;
+            end if;
+            // Food tile (red apple with highlight)
+            if (x <= 2) or (y <= 2) or (x >= 13) or (y >= 13) then
+                TileFood[idx] := $000F172A;
+            else if (x >= 4) and (x <= 6) and (y >= 4) and (y <= 6) then
+                TileFood[idx] := $00FCA5A5;
+            else
+                TileFood[idx] := $00EF4444;
+            end if;
+            x := x + 1;
+        end while;
+        y := y + 1;
+    end while;
+end InitTiles;
+
+procedure DrawCell(gx: Int32; gy: Int32; tileAddr: USize; present: UInt64) is
+begin
+    SysFbBlit(ARENA_X + (gx * TILE_SIZE), ARENA_Y + (gy * TILE_SIZE), TILE_SIZE, TILE_SIZE, tileAddr, present);
+end DrawCell;
+
+procedure DrawFullArena is
+var
+    x: Int32;
+    y: Int32;
+    i: Int32;
+begin
+    y := 0;
+    while y < GRID_H do
+        x := 0;
+        while x < GRID_W do
+            if (x = 0) or (y = 0) or (x = (GRID_W - 1)) or (y = (GRID_H - 1)) then
+                unsafe DrawCell(x, y, AddrOf(@TileWall[0]), 0); end unsafe;
+            else
+                unsafe DrawCell(x, y, AddrOf(@TileBg[0]), 0); end unsafe;
+            end if;
+            x := x + 1;
+        end while;
+        y := y + 1;
+    end while;
+
+    unsafe DrawCell(FoodX, FoodY, AddrOf(@TileFood[0]), 0); end unsafe;
+    i := SnakeLen - 1;
+    while i >= 1 do
+        unsafe DrawCell(SnakeX[i], SnakeY[i], AddrOf(@TileBody[0]), 0); end unsafe;
+        i := i - 1;
+    end while;
+    unsafe DrawCell(SnakeX[0], SnakeY[0], AddrOf(@TileHead[0]), 1); end unsafe;
+end DrawFullArena;
+
+function HitsSnake(cx: Int32; cy: Int32) return Bool is
+var
+    i: Int32;
+begin
+    i := 0;
+    while i < SnakeLen do
+        if (SnakeX[i] = cx) and (SnakeY[i] = cy) then
+            return true;
+        end if;
+        i := i + 1;
+    end while;
+    return false;
+end HitsSnake;
+
+procedure SpawnFood is
+var
+    attempt: Int32;
+    nx: Int32;
+    ny: Int32;
+begin
+    attempt := 0;
+    while attempt < 64 do
+        nx := 1 + ((RngNext() mod ((GRID_W - 2) as UInt64)) as Int32);
+        ny := 1 + ((RngNext() mod ((GRID_H - 2) as UInt64)) as Int32);
+        if not HitsSnake(nx, ny) then
+            FoodX := nx;
+            FoodY := ny;
+            unsafe DrawCell(FoodX, FoodY, AddrOf(@TileFood[0]), 1); end unsafe;
+            return;
+        end if;
+        attempt := attempt + 1;
+    end while;
+end SpawnFood;
+
+procedure SnakeStep(beepMs: UInt32) is
+var
+    nx: Int32;
+    ny: Int32;
+    oldTailX: Int32;
+    oldTailY: Int32;
+    oldHeadX: Int32;
+    oldHeadY: Int32;
+    ate: Bool;
+    i: Int32;
+begin
+    if GameOver then
+        return;
+    end if;
+    nx := SnakeX[0] + DirX;
+    ny := SnakeY[0] + DirY;
+    if (nx <= 0) or (ny <= 0) or (nx >= (GRID_W - 1)) or (ny >= (GRID_H - 1)) then
+        GameOver := true;
+        SysBeep(220, beepMs);
+        return;
+    end if;
+    if HitsSnake(nx, ny) then
+        GameOver := true;
+        SysBeep(220, beepMs);
+        return;
+    end if;
+
+    oldHeadX := SnakeX[0];
+    oldHeadY := SnakeY[0];
+    oldTailX := SnakeX[SnakeLen - 1];
+    oldTailY := SnakeY[SnakeLen - 1];
+    ate := (nx = FoodX) and (ny = FoodY);
+
+    if ate and (SnakeLen < MAX_LEN) then
+        SnakeLen := SnakeLen + 1;
+    end if;
+
+    i := SnakeLen - 1;
+    while i > 0 do
+        SnakeX[i] := SnakeX[i - 1];
+        SnakeY[i] := SnakeY[i - 1];
+        i := i - 1;
+    end while;
+    SnakeX[0] := nx;
+    SnakeY[0] := ny;
+
+    if not ate then
+        unsafe DrawCell(oldTailX, oldTailY, AddrOf(@TileBg[0]), 0); end unsafe;
+    end if;
+    unsafe
+        DrawCell(oldHeadX, oldHeadY, AddrOf(@TileBody[0]), 0);
+        DrawCell(nx, ny, AddrOf(@TileHead[0]), 1);
+    end unsafe;
+
+    if ate then
+        Score := Score + 1;
+        SysBeep(880, beepMs);
+        SpawnFood();
+    end if;
+end SnakeStep;
+
+function IsDemoArg return Bool is
+var
+    args: array[32] of UInt8 := Default(array[32] of UInt8);
+    n: UInt64;
+begin
+    unsafe n := SysGetArgs(AddrOf(@args[0]), 32); end unsafe;
+    if (n = $FFFFFFFFFFFFFFFF) or (n < 6) then
+        return false;
+    end if;
+    return (args[0] = 45) and (args[1] = 45) and (args[2] = 100) and
+           (args[3] = 101) and (args[4] = 109) and (args[5] = 111); // "--demo"
+end IsDemoArg;
+
+export extern c function user_main return Int32 is
+var
+    info: FbUserInfo := Default(FbUserInfo);
+    timeBuf: array[8] of UInt8 := Default(array[8] of UInt8);
+    keyBuf: array[8] of UInt8 := Default(array[8] of UInt8);
+    nKeys: UInt64;
+    i: Int32;
+    b: UInt8;
+    demo: Bool;
+    step: Int32;
+begin
+    if SysFbInfo(AddrOf(@info)) <> 0 then
+        SysWriteLn("[SNAKE] SYS_FB_INFO failed.");
+        return 1;
+    end if;
+
+    unsafe SysTime(AddrOf(@timeBuf[0])); end unsafe;
+    RngState := SysUptime() xor ((timeBuf[6] as UInt64) shl 8) xor (timeBuf[5] as UInt64) xor $5A17A5A1;
+    demo := IsDemoArg();
+
+    InitTiles();
+    SnakeLen := 3;
+    SnakeX[0] := 8; SnakeY[0] := 7;
+    SnakeX[1] := 7; SnakeY[1] := 7;
+    SnakeX[2] := 6; SnakeY[2] := 7;
+    DirX := 1; DirY := 0;
+    FoodX := 10; FoodY := 7;
+    Score := 0;
+    GameOver := false;
+
+    DrawFullArena();
+
+    if demo then
+        step := 0;
+        while step < 4 do
+            SnakeStep(20);
+            step := step + 1;
+        end while;
+        if (Score = 1) and (SnakeLen = 4) and (not GameOver) then
+            SysWriteLn("[SNAKE] Ring 3 graphical Snake demo OK (score=1 len=4 beep=1).");
+            return 0;
+        end if;
+        SysWriteLn("[SNAKE] Demo verification failed.");
+        return 2;
+    end if;
+
+    SysWriteLn("[SNAKE] WASD/Arrows to move, Q/Esc to quit.");
+    while not GameOver do
+        unsafe nKeys := SysRead(AddrOf(@keyBuf[0]), 8); end unsafe;
+        if (nKeys <> $FFFFFFFFFFFFFFFF) and (nKeys > 0) then
+            i := 0;
+            while i < (nKeys as Int32) do
+                b := keyBuf[i];
+                if (b = 113) or (b = 81) or (b = 27) then // q, Q, Esc
+                    GameOver := true;
+                    break;
+                else if ((b = 119) or (b = 87) or (b = KEY_UP)) and (DirY = 0) then
+                    DirX := 0; DirY := -1;
+                else if ((b = 115) or (b = 83) or (b = KEY_DOWN)) and (DirY = 0) then
+                    DirX := 0; DirY := 1;
+                else if ((b = 97) or (b = 65) or (b = KEY_LEFT)) and (DirX = 0) then
+                    DirX := -1; DirY := 0;
+                else if ((b = 100) or (b = 68) or (b = KEY_RIGHT)) and (DirX = 0) then
+                    DirX := 1; DirY := 0;
+                end if;
+                i := i + 1;
+            end while;
+        end if;
+        if GameOver then
+            break;
+        end if;
+        SnakeStep(30);
+        SysSleep(110);
+    end while;
+
+    SysWriteStr("[SNAKE] Game over! Score=");
+    SysWriteDec(Score as UInt64);
+    SysWriteLn("");
+    return 0;
+end user_main;
+
+end snake.

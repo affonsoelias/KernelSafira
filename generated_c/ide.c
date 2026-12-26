@@ -114,16 +114,17 @@ void IdeNewTemplate(void) {
         IdeClearLineSlot(i);
     }
     IdeSetFilenameCStr("ide_app.dels");
-    IdeSetLineCStr(0, "program ideapp;");
+    IdeSetLineCStr(0, "module ide_app;");
     IdeSetLineCStr(1, "var x: Int64;");
-    IdeSetLineCStr(2, "begin");
-    IdeSetLineCStr(3, "    x := 42;");
-    IdeSetLineCStr(4, "    Print(\"[IDE] OK x=\");");
-    IdeSetLineCStr(5, "    PrintDec(x);");
-    IdeSetLineCStr(6, "    PrintLn(\"\");");
-    IdeSetLineCStr(7, "    Exit(x);");
-    IdeSetLineCStr(8, "end.");
-    IdeLineCount = 9;
+    IdeSetLineCStr(2, "program Main;");
+    IdeSetLineCStr(3, "begin");
+    IdeSetLineCStr(4, "    x := 42;");
+    IdeSetLineCStr(5, "    Print(\"[IDE] OK x=\");");
+    IdeSetLineCStr(6, "    PrintDec(x);");
+    IdeSetLineCStr(7, "    PrintLn(\"\");");
+    IdeSetLineCStr(8, "    Exit(x);");
+    IdeSetLineCStr(9, "end ide_app.");
+    IdeLineCount = 10;
     IdeCurLine = 0;
     IdeCurCol = 0;
     IdeScrollLine = 0;
@@ -166,7 +167,7 @@ bool IdeLoadFile(DelSafeSpan_UInt8 pathSpan) {
         IdeFilenameLen = 47;
     }
     for (i = 0; i <= (IdeFilenameLen - 1); i++) {
-        IdeFilename[i] = (*DelSafeSpanAt_UInt8(pathSpan, (size_t)(i), "ide", 378));
+        IdeFilename[i] = (*DelSafeSpanAt_UInt8(pathSpan, (size_t)(i), "ide", 383));
     }
     IdeFilename[IdeFilenameLen] = 0;
     lineIdx = 0;
@@ -247,7 +248,7 @@ bool IdeSaveFile(void) {
     }
     // unsafe block
     {
-        nodeIdx = VfsCreateAndWrite(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((IdeFilename)[0]), (size_t)48 }), (int64_t)(0), (int64_t)(IdeFilenameLen), "ide", 462), ((uint8_t*)(uintptr_t)(((uintptr_t)((&(IdeFileBuf[0])))))), ((uintptr_t)(pos)));
+        nodeIdx = VfsCreateAndWrite(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((IdeFilename)[0]), (size_t)48 }), (int64_t)(0), (int64_t)(IdeFilenameLen), "ide", 467), ((uint8_t*)(uintptr_t)(((uintptr_t)((&(IdeFileBuf[0])))))), ((uintptr_t)(pos)));
     }
     if ((nodeIdx < 0)) {
         IdeSetStatus("Save failed (read-only?).");
@@ -336,25 +337,29 @@ int32_t IdeBuildCompileCmd(DelSafeSpan_UInt8 outBuf) {
     const char* prefix;
     uint8_t elfBuf[48] = {0};
     int32_t elfLen;
-    prefix = "compile ";
+    if ((((IdeFilenameLen > 2) && (IdeFilename[(IdeFilenameLen - 2)] == 46)) && (IdeFilename[(IdeFilenameLen - 1)] == 115))) {
+        prefix = "sasm ";
+    } else {
+        prefix = "compile ";
+    }
     pos = 0;
     while ((prefix[pos] != '\0')) {
-        (*DelSafeSpanAt_UInt8(outBuf, (size_t)(pos), "ide", 521)) = ((uint8_t)(prefix[pos]));
+        (*DelSafeSpanAt_UInt8(outBuf, (size_t)(pos), "ide", 532)) = ((uint8_t)(prefix[pos]));
         pos = (pos + 1);
     }
     for (i = 0; i <= (IdeFilenameLen - 1); i++) {
-        (*DelSafeSpanAt_UInt8(outBuf, (size_t)(pos), "ide", 525)) = IdeFilename[i];
+        (*DelSafeSpanAt_UInt8(outBuf, (size_t)(pos), "ide", 536)) = IdeFilename[i];
         pos = (pos + 1);
     }
-    (*DelSafeSpanAt_UInt8(outBuf, (size_t)(pos), "ide", 528)) = 32;
+    (*DelSafeSpanAt_UInt8(outBuf, (size_t)(pos), "ide", 539)) = 32;
     pos = (pos + 1);
     elfLen = IdeBuildElfName(((DelSafeSpan_UInt8){ &((elfBuf)[0]), (size_t)48 }));
     for (i = 0; i <= (elfLen - 1); i++) {
-        (*DelSafeSpanAt_UInt8(outBuf, (size_t)(pos), "ide", 532)) = elfBuf[i];
+        (*DelSafeSpanAt_UInt8(outBuf, (size_t)(pos), "ide", 543)) = elfBuf[i];
         pos = (pos + 1);
     }
     if ((pos < ((int32_t)(outBuf.len)))) {
-        (*DelSafeSpanAt_UInt8(outBuf, (size_t)(pos), "ide", 536)) = 0;
+        (*DelSafeSpanAt_UInt8(outBuf, (size_t)(pos), "ide", 547)) = 0;
     }
     return pos;
     return result;
@@ -370,16 +375,16 @@ int32_t IdeBuildRunCmd(DelSafeSpan_UInt8 outBuf) {
     prefix = "exec ";
     pos = 0;
     while ((prefix[pos] != '\0')) {
-        (*DelSafeSpanAt_UInt8(outBuf, (size_t)(pos), "ide", 552)) = ((uint8_t)(prefix[pos]));
+        (*DelSafeSpanAt_UInt8(outBuf, (size_t)(pos), "ide", 563)) = ((uint8_t)(prefix[pos]));
         pos = (pos + 1);
     }
     elfLen = IdeBuildElfName(((DelSafeSpan_UInt8){ &((elfBuf)[0]), (size_t)48 }));
     for (i = 0; i <= (elfLen - 1); i++) {
-        (*DelSafeSpanAt_UInt8(outBuf, (size_t)(pos), "ide", 557)) = elfBuf[i];
+        (*DelSafeSpanAt_UInt8(outBuf, (size_t)(pos), "ide", 568)) = elfBuf[i];
         pos = (pos + 1);
     }
     if ((pos < ((int32_t)(outBuf.len)))) {
-        (*DelSafeSpanAt_UInt8(outBuf, (size_t)(pos), "ide", 561)) = 0;
+        (*DelSafeSpanAt_UInt8(outBuf, (size_t)(pos), "ide", 572)) = 0;
     }
     return pos;
     return result;
@@ -589,7 +594,7 @@ int32_t IdeHandleKey(char ch) {
         } else {
             if (((ch == '\n') || (ch == '\r'))) {
                 if ((IdePromptLen > 0)) {
-                    IdeLoadFile(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((IdePromptBuf)[0]), (size_t)48 }), (int64_t)(0), (int64_t)(IdePromptLen), "ide", 989));
+                    IdeLoadFile(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((IdePromptBuf)[0]), (size_t)48 }), (int64_t)(0), (int64_t)(IdePromptLen), "ide", 1132));
                 }
                 IdeMode = IDE_MODE_EDIT;
             } else {
@@ -612,6 +617,21 @@ int32_t IdeHandleKey(char ch) {
     if ((code == 19)) {
         IdeSaveFile();
         return IDE_ACT_NONE;
+    } else {
+        if ((code == 3)) {
+            IdeCopyLine();
+            return IDE_ACT_NONE;
+        } else {
+            if ((code == 24)) {
+                IdeCutLine();
+                return IDE_ACT_NONE;
+            } else {
+                if ((code == 22)) {
+                    IdePaste();
+                    return IDE_ACT_NONE;
+                }
+            }
+        }
     }
     if ((code == KEY_UP)) {
         if ((IdeCurLine > 0)) {
@@ -781,6 +801,87 @@ bool IdeIsDirty(void) {
     return result;
 }
 
+void IdeCopyLine(void) {
+    int32_t base;
+    int32_t len;
+    if (((IdeCurLine < 0) || (IdeCurLine >= IdeLineCount))) {
+        return;
+    }
+    base = (IdeCurLine * IDE_LINE_COLS);
+    len = IdeLineLen[IdeCurLine];
+    // unsafe block
+    {
+        ClipboardSet(((uintptr_t)((&(IdeLines[base])))), len);
+    }
+    IdeSetStatus("Line copied.");
+}
+
+void IdeCutLine(void) {
+    int32_t r;
+    int32_t i;
+    int32_t dstBase;
+    int32_t srcBase;
+    IdeCopyLine();
+    if ((IdeLineCount <= 1)) {
+        IdeClearLineSlot(0);
+        IdeCurCol = 0;
+    } else {
+        r = IdeCurLine;
+        while ((r < (IdeLineCount - 1))) {
+            dstBase = (r * IDE_LINE_COLS);
+            srcBase = ((r + 1) * IDE_LINE_COLS);
+            for (i = 0; i <= (IDE_LINE_COLS - 1); i++) {
+                IdeLines[(dstBase + i)] = IdeLines[(srcBase + i)];
+            }
+            IdeLineLen[r] = IdeLineLen[(r + 1)];
+            r = (r + 1);
+        }
+        IdeLineCount = (IdeLineCount - 1);
+        IdeClearLineSlot(IdeLineCount);
+        if ((IdeCurLine >= IdeLineCount)) {
+            IdeCurLine = (IdeLineCount - 1);
+        }
+        if ((IdeCurCol > IdeLineLen[IdeCurLine])) {
+            IdeCurCol = IdeLineLen[IdeCurLine];
+        }
+    }
+    IdeDirty = true;
+    IdeSetStatus("Line cut.");
+}
+
+void IdePaste(void) {
+    uint8_t pasteBuf[64] = {0};
+    int32_t pLen;
+    int32_t i;
+    uint8_t b;
+    int32_t base;
+    int32_t len;
+    int32_t k;
+    pLen = ClipboardGet(((DelSafeSpan_UInt8){ &((pasteBuf)[0]), (size_t)64 }));
+    if ((pLen <= 0)) {
+        return;
+    }
+    base = (IdeCurLine * IDE_LINE_COLS);
+    i = 0;
+    while ((i < pLen)) {
+        b = pasteBuf[i];
+        len = IdeLineLen[IdeCurLine];
+        if ((((b >= 32) && (b <= 126)) && (len < (IDE_LINE_COLS - 1)))) {
+            k = len;
+            while ((k > IdeCurCol)) {
+                IdeLines[(base + k)] = IdeLines[((base + k) - 1)];
+                k = (k - 1);
+            }
+            IdeLines[(base + IdeCurCol)] = b;
+            IdeLineLen[IdeCurLine] = (len + 1);
+            IdeCurCol = (IdeCurCol + 1);
+            IdeDirty = true;
+        }
+        i = (i + 1);
+    }
+    IdeSetStatus("Pasted from clipboard.");
+}
+
 static void IdeSetStatus(const char* msg) {
     int32_t i;
     i = 0;
@@ -936,18 +1037,22 @@ static int32_t IdeBuildElfName(DelSafeSpan_UInt8 outBuf) {
     stemLen = IdeFilenameLen;
     if (((((((stemLen > 5) && (IdeFilename[(stemLen - 5)] == 46)) && (IdeFilename[(stemLen - 4)] == 100)) && (IdeFilename[(stemLen - 3)] == 101)) && (IdeFilename[(stemLen - 2)] == 108)) && (IdeFilename[(stemLen - 1)] == 115))) {
         stemLen = (stemLen - 5);
+    } else {
+        if ((((stemLen > 2) && (IdeFilename[(stemLen - 2)] == 46)) && (IdeFilename[(stemLen - 1)] == 115))) {
+            stemLen = (stemLen - 2);
+        }
     }
     pos = 0;
     i = 0;
     while (((i < stemLen) && (pos < (((int32_t)(outBuf.len)) - 5)))) {
-        (*DelSafeSpanAt_UInt8(outBuf, (size_t)(pos), "ide", 496)) = IdeFilename[i];
+        (*DelSafeSpanAt_UInt8(outBuf, (size_t)(pos), "ide", 503)) = IdeFilename[i];
         pos = (pos + 1);
         i = (i + 1);
     }
     ext = ".elf";
     i = 0;
     while ((ext[i] != '\0')) {
-        (*DelSafeSpanAt_UInt8(outBuf, (size_t)(pos), "ide", 503)) = ((uint8_t)(ext[i]));
+        (*DelSafeSpanAt_UInt8(outBuf, (size_t)(pos), "ide", 510)) = ((uint8_t)(ext[i]));
         pos = (pos + 1);
         i = (i + 1);
     }
@@ -1028,6 +1133,27 @@ static uint32_t IdeClassifyIdent(int32_t base, int32_t startCol, int32_t tokLen)
     if (IdeTokEq(base, startCol, tokLen, "to")) {
         return IDE_KW_FG;
     }
+    if (IdeTokEq(base, startCol, tokLen, "downto")) {
+        return IDE_KW_FG;
+    }
+    if (IdeTokEq(base, startCol, tokLen, "array")) {
+        return IDE_KW_FG;
+    }
+    if (IdeTokEq(base, startCol, tokLen, "of")) {
+        return IDE_KW_FG;
+    }
+    if (IdeTokEq(base, startCol, tokLen, "asm")) {
+        return IDE_KW_FG;
+    }
+    if (IdeTokEq(base, startCol, tokLen, "shl")) {
+        return IDE_KW_FG;
+    }
+    if (IdeTokEq(base, startCol, tokLen, "shr")) {
+        return IDE_KW_FG;
+    }
+    if (IdeTokEq(base, startCol, tokLen, "xor")) {
+        return IDE_KW_FG;
+    }
     if (IdeTokEq(base, startCol, tokLen, "return")) {
         return IDE_KW_FG;
     }
@@ -1070,6 +1196,48 @@ static uint32_t IdeClassifyIdent(int32_t base, int32_t startCol, int32_t tokLen)
     if (IdeTokEq(base, startCol, tokLen, "function")) {
         return IDE_KW_FG;
     }
+    if (IdeTokEq(base, startCol, tokLen, "extern")) {
+        return IDE_KW_FG;
+    }
+    if (IdeTokEq(base, startCol, tokLen, "export")) {
+        return IDE_KW_FG;
+    }
+    if (IdeTokEq(base, startCol, tokLen, "global")) {
+        return IDE_KW_FG;
+    }
+    if (IdeTokEq(base, startCol, tokLen, "Main")) {
+        return IDE_KW_FG;
+    }
+    if (IdeTokEq(base, startCol, tokLen, "mov")) {
+        return IDE_KW_FG;
+    }
+    if (IdeTokEq(base, startCol, tokLen, "lea")) {
+        return IDE_KW_FG;
+    }
+    if (IdeTokEq(base, startCol, tokLen, "call")) {
+        return IDE_KW_FG;
+    }
+    if (IdeTokEq(base, startCol, tokLen, "jmp")) {
+        return IDE_KW_FG;
+    }
+    if (IdeTokEq(base, startCol, tokLen, "ret")) {
+        return IDE_KW_FG;
+    }
+    if (IdeTokEq(base, startCol, tokLen, "push")) {
+        return IDE_KW_FG;
+    }
+    if (IdeTokEq(base, startCol, tokLen, "pop")) {
+        return IDE_KW_FG;
+    }
+    if (IdeTokEq(base, startCol, tokLen, "int")) {
+        return IDE_KW_FG;
+    }
+    if (IdeTokEq(base, startCol, tokLen, "db")) {
+        return IDE_KW_FG;
+    }
+    if (IdeTokEq(base, startCol, tokLen, "dq")) {
+        return IDE_KW_FG;
+    }
     if (IdeTokEq(base, startCol, tokLen, "Print")) {
         return IDE_BUILTIN_FG;
     }
@@ -1077,6 +1245,81 @@ static uint32_t IdeClassifyIdent(int32_t base, int32_t startCol, int32_t tokLen)
         return IDE_BUILTIN_FG;
     }
     if (IdeTokEq(base, startCol, tokLen, "PrintDec")) {
+        return IDE_BUILTIN_FG;
+    }
+    if (IdeTokEq(base, startCol, tokLen, "PrintHex")) {
+        return IDE_BUILTIN_FG;
+    }
+    if (IdeTokEq(base, startCol, tokLen, "Syscall")) {
+        return IDE_BUILTIN_FG;
+    }
+    if (IdeTokEq(base, startCol, tokLen, "GetPid")) {
+        return IDE_BUILTIN_FG;
+    }
+    if (IdeTokEq(base, startCol, tokLen, "Uptime")) {
+        return IDE_BUILTIN_FG;
+    }
+    if (IdeTokEq(base, startCol, tokLen, "Sleep")) {
+        return IDE_BUILTIN_FG;
+    }
+    if (IdeTokEq(base, startCol, tokLen, "Beep")) {
+        return IDE_BUILTIN_FG;
+    }
+    if (IdeTokEq(base, startCol, tokLen, "Yield")) {
+        return IDE_BUILTIN_FG;
+    }
+    if (IdeTokEq(base, startCol, tokLen, "Rdtsc")) {
+        return IDE_BUILTIN_FG;
+    }
+    if (IdeTokEq(base, startCol, tokLen, "TimeYear")) {
+        return IDE_BUILTIN_FG;
+    }
+    if (IdeTokEq(base, startCol, tokLen, "TimeMonth")) {
+        return IDE_BUILTIN_FG;
+    }
+    if (IdeTokEq(base, startCol, tokLen, "TimeDay")) {
+        return IDE_BUILTIN_FG;
+    }
+    if (IdeTokEq(base, startCol, tokLen, "TimeHour")) {
+        return IDE_BUILTIN_FG;
+    }
+    if (IdeTokEq(base, startCol, tokLen, "TimeMin")) {
+        return IDE_BUILTIN_FG;
+    }
+    if (IdeTokEq(base, startCol, tokLen, "TimeSec")) {
+        return IDE_BUILTIN_FG;
+    }
+    if (IdeTokEq(base, startCol, tokLen, "FbWidth")) {
+        return IDE_BUILTIN_FG;
+    }
+    if (IdeTokEq(base, startCol, tokLen, "FbHeight")) {
+        return IDE_BUILTIN_FG;
+    }
+    if (IdeTokEq(base, startCol, tokLen, "FbPixel")) {
+        return IDE_BUILTIN_FG;
+    }
+    if (IdeTokEq(base, startCol, tokLen, "FbBlit")) {
+        return IDE_BUILTIN_FG;
+    }
+    if (IdeTokEq(base, startCol, tokLen, "AddrOf")) {
+        return IDE_BUILTIN_FG;
+    }
+    if (IdeTokEq(base, startCol, tokLen, "Peek8")) {
+        return IDE_BUILTIN_FG;
+    }
+    if (IdeTokEq(base, startCol, tokLen, "Poke8")) {
+        return IDE_BUILTIN_FG;
+    }
+    if (IdeTokEq(base, startCol, tokLen, "Peek32")) {
+        return IDE_BUILTIN_FG;
+    }
+    if (IdeTokEq(base, startCol, tokLen, "Poke32")) {
+        return IDE_BUILTIN_FG;
+    }
+    if (IdeTokEq(base, startCol, tokLen, "Peek64")) {
+        return IDE_BUILTIN_FG;
+    }
+    if (IdeTokEq(base, startCol, tokLen, "Poke64")) {
         return IDE_BUILTIN_FG;
     }
     if (IdeTokEq(base, startCol, tokLen, "Exit")) {

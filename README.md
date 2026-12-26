@@ -4,7 +4,7 @@
 ![Language](https://img.shields.io/badge/language-DelSafe%20v0.7.0%20%2B%20GAS%20Intel-purple)
 ![Backends](https://img.shields.io/badge/backends-Free%20Pascal%203.2.2%20%7C%20Clang%20C99-success)
 ![Emulation](https://img.shields.io/badge/tested%20on-QEMU%2011.2.0-orange)
-![Version](https://img.shields.io/badge/version-v3.0.0%20(27%2F27%20Phases)-brightgreen)
+![Version](https://img.shields.io/badge/version-v5.0.0%20(43%2F43%20Phases)-brightgreen)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
 **Kernel Safira** is an educational, experimental **modular monolithic** x86_64 operating system kernel (Ring 0) with isolated **User Mode (Ring 3)** program execution, a **double-buffered GUI compositor**, **true multi-core SMP scheduling**, **real TCP/IP Internet access**, a **hierarchical filesystem (`SafiraFS v2`)**, **VirtIO-Blk DMA**, **FPU/SSE context switching**, and a **self-hosted Mini-DelSafe native compiler (`delscc.elf`)**. It is written in **DelSafe** and **x86_64 Assembly (GAS Intel syntax)**, inspired by the clarity of [Toro Kernel](https://github.com/torokernel/torokernel).
@@ -20,19 +20,20 @@ Beyond serving as a hands-on Operating Systems learning project, Kernel Safira a
 
 ---
 
-## Implemented Features (v3.0 — Phases 1 to 27)
+## Implemented Features (v5.0.0 — Phases 1 to 43)
 
 - **Multiboot 1 & 64-bit Long Mode:** enters in 32-bit Protected Mode, sets up initial 128 MB identity paging (`PML4 -> PDPT -> PD`), enables PAE, `EFER.LME`, `CR0.PG`, and far-jumps into 64-bit mode (`src/boot/boot.s`).
-- **Dual-Backend Freestanding Build:** unified `scripts/build.ps1` pipeline emitting `generated/*.pas` (FPC) or `generated_c/*.{h,c}` (Clang/GCC C99) with full parity verified in QEMU `-smp 2`.
+- **Dual-Backend Freestanding Build:** unified `scripts/build.ps1` (Windows) and `scripts/build.sh` (Linux/macOS) emitting `generated/*.pas` (FPC) or `generated_c/*.{h,c}` (Clang/GCC C99) with full parity verified in QEMU `-smp 2`.
 - **CPU Tables, IOAPIC & Interrupts:** 13-entry 64-bit GDT (`0x08`/`0x10` Kernel, `0x1B`/`0x23` User), **4 per-CPU 64-bit TSS descriptors** (`0x28`/`0x38`/`0x48`/`0x58`, dynamic `rsp0`), IDT with vectors `0..48`, `44` (PS/2 mouse), `64` (LAPIC timer), `65` (IPI / TLB shootdown), `128` (`int 0x80`, `DPL=3`), and `255` (spurious), legacy PIC 8259A masked on IOAPIC handoff (MADT Type 2 ISO routing), and `#PF` reading `CR2`.
-- **Drivers, PS/2 Mouse & Double-Buffered GUI:** `640x480x32` Bochs VBE linear framebuffer with RAM back-buffer double buffering (`fb_memcpy64`), `8x16` bitmap font (`fb.dels`, `font8x16.s`), `80x25` VGA text fallback (`console.dels`), PS/2 keyboard (`IRQ 1`, extended keys `Ctrl+S/Q`, `Esc`, arrows, `Home`/`End`/`Del`), **PS/2 mouse (`IRQ 12`, 3-byte packet decoder)**, lightweight **Safira Window Compositor (`src/gui/wm.dels`)**, UART COM1 serial (`0x3F8`), and PIT 8254 (`100 Hz`).
+- **Drivers, PS/2 Mouse, Multimedia & Double-Buffered GUI:** `640x480x32` / `800x600x32` Bochs VBE linear framebuffer with RAM back-buffer double buffering (`fb_memcpy64`), `8x16` bitmap font (`fb.dels`, `font8x16.s`), `80x25` VGA text fallback (`console.dels`), PS/2 keyboard (`IRQ 1`, extended keys), **PS/2 mouse (`IRQ 12`)**, **CMOS RTC (`rtc.dels`)**, IRQ-driven **PC Speaker (`speaker.dels`)**, **Intel AC97 PCI Bus-Master DMA audio (`ac97.dels`, `.wav` PCM)**, **Safira Window Compositor (`src/gui/wm.dels`)** with Terminal, IDE, Files/Trash, Control Panel, Calendar, Calc, TaskMgr, Notes, HTTP Browser (`boot_gui=1`), BMP/PPM Image Viewer, Chiptune `.mel`/`.wav` Player, clipboard, and right-click menus.
 - **ACPI, True Multi-Core SMP & ACPI S5 Power-Off:** parses `RSDP`/`RSDT`/`MADT` (including ISO overrides) and `FADT` (`PM1a_CNT_BLK`, `AcpiShutdown`), boots secondary APs via `INIT-SIPI-SIPI` (`ap_trampoline.s`, `apic.dels`), configures per-CPU `IA32_GS_BASE` control blocks and calibrated periodic **Local APIC timers**, supports cross-core **IPIs & TLB shootdowns**, and actively schedules SMP worker tasks (`TaskSpawnSmp`) with safe `TASK_EXITING` handshake.
-- **Memory Management & FPU/SSE Context:** Multiboot 1 parser (`multiboot.dels`), **PMM** 4 KB bitmap frame allocator (`pmm.dels`), dynamic **Kernel Heap** (`GetMem`/`FreeMem` with coalescing, `heap.dels`), **4 KB VMM** (`PML4 -> PDPT -> PD -> PT`, NULL guard at `0x0`, shared `[3 GB .. 4 GB)` MMIO PD `PDPT0[3]`, per-process `CR3`, `VmmIsUserRange`, `vmm.dels`), and **FPU/SSE (`FXSAVE`/`FXRSTOR`)** context saving in dynamically 16-byte aligned 512 B buffers (`sched.dels`).
-- **Concurrency, Per-Process FDs & IPC Pipes:** IRQ/SMP-safe `SpinLock` (`spinlock.dels`), TCBs (`MAX_TASKS = 16`, 16 KB stacks, `TASK_SLEEPING`/`TASK_BLOCKED`/`TASK_EXITING`), **per-process POSIX-style FD tables** (`0/1/2` console, files, pipes), dynamic user heap (`SYS_SBRK`), single-task reap (`SchedReapTask`), and shared 256 B **IPC pipes** (`src/ipc/pipe.dels`).
-- **Storage, VirtIO-Blk DMA & Hierarchical Filesystem (`SafiraFS v2`):** PCI Bus 0 enumerator (`pci.dels`, I/O+Mem+BusMaster), Primary Master ATA PIO (`ata.dels`), **VirtIO-Blk legacy split-virtqueue DMA driver** plus **VirtIO-Net** and **AHCI/SATA** probing (`virtio.dels`), read-only POSIX USTAR InitRD (`tarfs.dels`), hierarchical VFS (`vfs.dels`, `VFS_MAX_NODES = 64`), and persistent **SafiraFS v2** (`diskfs.dels`, magic `SAFF`, 32 entries, subdirectories, rename, 248 × 4 KB blocks up to **32 KB/file**, and 8-slot sector cache).
-- **Real Internet Stack (`E1000e` + Routing / UDP / DNS / TCP / HTTP):** Intel E1000e/E1000 NIC driver (`e1000.dels`), **Ethernet II / ARP / IPv4 / ICMP / UDP** (`net.dels`, subnet routing via `10.0.2.2`), **DNS client** (`dns.dels`, `10.0.2.3:53` with CNAME + `0xC0` compression), and minimal **TCP/HTTP/1.0** client (`tcp.dels`).
-- **Ring 3 Userland & Self-Hosted Compiler (11 ELF64 Binaries):** isolated CPL=3 execution via `iretq` with `int 0x80` syscalls (`1..23`), `elf64.dels`, `user/hello.s`, `user/crt0.s`, `user/libuser.dels`, and DelSafe apps: `fib.elf`, `shell_user.elf`, `pipe_prod.elf`, `pipe_cons.elf`, **`edit.elf`** (full-screen visual editor), **`delscc.elf`** (native single-pass Mini-DelSafe → x86_64 ELF64 compiler), **`gfx_demo.elf`**, **`posix_demo.elf`**, **`fpu_demo.elf`** (IEEE 754 `3.25 + 1.50 = 4.75` + `xmm0` isolation), and **`top.elf`**.
-- **Interactive Shell (`safira>`):** dedicated kernel task with Backspace editing, *zero-copy* `Span<UInt8>` parsing, path normalization (`/`, `.`, `..`), **pipelines (`|`)**, **redirection (`>`)**, and **33 commands**.
+- **Memory Management & FPU/SSE Context:** Multiboot 1 parser (`multiboot.dels`), **PMM** 4 KB bitmap frame allocator (`pmm.dels`), dynamic **Kernel Heap** (`GetMem`/`FreeMem` with coalescing, `heap.dels`, `192 KB` initial), **4 KB VMM** (`PML4 -> PDPT -> PD -> PT`, NULL guard at `0x0`, shared `[3 GB .. 4 GB)` MMIO PD `PDPT0[3]`, per-process `CR3`, `VmmIsUserRange`, `vmm.dels`), and **FPU/SSE (`FXSAVE`/`FXRSTOR`)** context saving in dynamically 16-byte aligned 512 B buffers (`sched.dels`).
+- **Concurrency, Per-Process FDs & IPC Pipes:** IRQ/SMP-safe `SpinLock` (`spinlock.dels`), TCBs (`MAX_TASKS = 16`, 16 KB stacks, `TASK_SLEEPING`/`TASK_BLOCKED`/`TASK_EXITING`), **per-process POSIX-style FD tables** (`0/1/2` console, files, pipes), dynamic user heap (`SYS_SBRK`), single-task reap (`SchedReapTask`), non-blocking `WNOHANG` on `SYS_WAITPID (20)`, and shared 256 B **IPC pipes** (`src/ipc/pipe.dels`).
+- **Storage, VirtIO-Blk DMA & Hierarchical Filesystem (`SafiraFS v2`):** PCI Bus 0 enumerator (`pci.dels`, I/O+Mem+BusMaster), Primary Master ATA PIO (`ata.dels`), **VirtIO-Blk legacy split-virtqueue DMA driver** plus **VirtIO-Net** and **AHCI/SATA** probing (`virtio.dels`), read-only POSIX USTAR InitRD (`tarfs.dels`, `TARFS_MAX_FILES = 64`), hierarchical VFS (`vfs.dels`, `VFS_MAX_NODES = 96`), and persistent **SafiraFS v2** (`diskfs.dels`, magic `SAFF`, 32 entries, subdirs, `/trash`, `sys/config.ini`, rename, 248 × 4 KB blocks up to **32 KB/file**, and 8-slot sector cache).
+- **Real Internet Stack & Kernel Packet Firewall:** Intel E1000e/E1000 NIC driver (`e1000.dels`), **49th kernel module `src/net/firewall.dels`** (`16` rules, default policy, drop ring log), **Ethernet II / ARP / IPv4 / ICMP / UDP** (`net.dels`, subnet routing via `10.0.2.2`), **DNS client** (`dns.dels`, `10.0.2.3:53` with CNAME + `0xC0` compression), and minimal **TCP/HTTP/1.0** client (`tcp.dels`).
+- **Ring 3 Userland, Self-Hosted Toolchain & Security Lab:** isolated CPL=3 execution via `iretq` with `int 0x80` syscalls (`1..39`), `elf64.dels` (`256 KB` max), `14` built-in `user/*` ELF64 binaries (`hello`, `fib`, `shell_user`, `pipe_prod`, `pipe_cons`, `edit`, strict DelSafe `v0.7.0` **`delscc.elf` v3** with `24 KB` capacity + inline ASM + `.sobj`, 2-pass Intel assembler **`sasm.elf`**, `.sobj` linker **`slink.elf`**, **`snake.elf`**, `gfx_demo`, `posix_demo`, `fpu_demo`, `top`), plus native `delscc.elf`-compiled `initrd/*.dels` apps (`safira_web`, `safira_fw`, `safira_av` + vaccine/quarantine, contained `sim_sample`, `calc_app`, `notes_app`, `media_app`, `taskmgr_app`, `vfs_demo`).
+- **Package Manager (`spkg.elf`) & Service Manager (`safirad.elf` / `svcctl.elf`):** `pacman`-style **`spkg.elf`** (`-Sy/-Ss/-S/-Q/-Qi/-V/-R`, `depends=` resolution, streaming FNV-1a verification, **`initrd/repo.db`** with `9` packages) and `systemd`-style **`safirad.elf` & `svcctl.elf`** (declarative `sys/services/*.svc` units, dependency-ordered `--boot`, non-blocking `WNOHANG` `--tick` with auto-restart, `--stop-all`, `sys/service.log`, `heartbeat.dels`).
+- **Interactive Shell (`safira>`):** dedicated kernel task with Backspace editing, 200-line scrollback, 16-entry history, *zero-copy* `Span<UInt8>` parsing, path normalization (`/`, `.`, `..`), **pipelines (`|`)**, **redirection (`>`)**, and **43 commands**.
 
 ---
 
@@ -41,23 +42,26 @@ Beyond serving as a hands-on Operating Systems learning project, Kernel Safira a
 ```text
 +----------------------------------------------------------------------+
 |                Userland (Ring 3 / CPL = 3, per-process CR3)          |
-|  hello · fib · shell_user · pipe_prod · pipe_cons · edit · delscc    |
-|  gfx_demo · posix_demo · fpu_demo · top   (0x40000000, heap/stack)   |
+|  14 built-in ELFs: hello · fib · shell_user · pipe_* · edit · delscc |
+|  sasm · slink · snake · gfx_demo · posix_demo · fpu_demo · top       |
+|  Native delscc apps: spkg · safirad · svcctl · heartbeat · safira_*  |
+|  calc_app · notes_app · media_app · taskmgr_app · sim_sample         |
 +----------------------------------------------------------------------+
-                                |  int 0x80 (DPL = 3, syscalls 1..23)
+                                |  int 0x80 (DPL = 3, syscalls 1..39)
                                 v
 +----------------------------------------------------------------------+
 |              Kernel Safira — Modular Monolithic (Ring 0)             |
 |                                                                      |
-|  shell/    shell.dels   (safira> prompt, 33 cmds, | and >, cwd)      |
-|  gui/      wm.dels      (window compositor, drag, focus, taskbar)    |
-|  net/      net.dels · dns.dels · tcp.dels  (Eth/ARP/IP/UDP/DNS/TCP)  |
+|  shell/    shell.dels   (safira> prompt, 43 cmds, | and >, cwd)      |
+|  gui/      wm · clipboard · files · ide · settings · calendar · calc |
+|            taskmgr · notes · browser · imgview · player              |
+|  net/      firewall · net · dns · tcp  (Rules/Eth/ARP/IP/UDP/DNS/TCP)|
 |  ipc/      pipe.dels    (8 shared 256 B ring buffers + SpinLock)     |
-|  fs/       vfs.dels · tarfs.dels · diskfs.dels (v2) · elf64.dels     |
-|  sched/    spinlock.dels · sched.dels (SMP + FPU/FD) · syscall.dels  |
-|  mm/       multiboot.dels · pmm.dels · heap.dels · vmm.dels          |
-|  drivers/  fb · font8x16.s · console · serial · pit · keyboard       |
-|            mouse · pci · ata · virtio · e1000                        |
+|  fs/       vfs (96) · tarfs (64) · diskfs (v2) · elf64 (256 KB)      |
+|  sched/    spinlock · sched (SMP + FPU/FD) · syscall (1..39, WNOHANG)|
+|  mm/       multiboot · pmm · heap (192 KB) · vmm                     |
+|  drivers/  fb · font8x16.s · console · serial · pit · speaker · rtc  |
+|            keyboard · mouse · pci · ata · virtio · ac97 · e1000      |
 |  arch/     ports · gdt (4 TSS) · pic · idt · isr.s · acpi · apic     |
 |            ap_trampoline.s                                           |
 |  boot/     boot.s (Multiboot 1 -> Long Mode) · linker.ld (1 MB)      |
@@ -65,7 +69,7 @@ Beyond serving as a hands-on Operating Systems learning project, Kernel Safira a
 +----------------------------------------------------------------------+
                                 |  MMIO / PMIO / DMA / IRQs / SMP
                                 v
-     [ x86_64 Hardware / QEMU (-smp 2, e1000e, IDE, VirtIO, BGA) ]
+  [ x86_64 Hardware / QEMU (-smp 2, e1000e, IDE, VirtIO, AC97, BGA) ]
 ```
 
 ---
@@ -74,7 +78,7 @@ Beyond serving as a hands-on Operating Systems learning project, Kernel Safira a
 
 ```text
 Kernel_Safira/
-├── delsafe.json                        # DelSafe manifest (profile: freestanding, version: 2.0.0)
+├── delsafe.json                        # DelSafe manifest (profile: freestanding, version: 5.0.0)
 ├── src/
 │   ├── boot/
 │   │   ├── boot.s                      # Multiboot 1 header + 32 -> 64-bit transition (GAS Intel)
@@ -96,54 +100,77 @@ Kernel_Safira/
 │   │   ├── console.dels                # Unified console (BGA framebuffer + VGA 0xB8000 fallback)
 │   │   ├── serial.dels                 # UART COM1 0x3F8 (TX/RX, hex/dec)
 │   │   ├── pit.dels                    # PIT 8254 timer (IRQ 0 at 100 Hz)
+│   │   ├── speaker.dels                # PC Speaker driver (PIT Ch2 + port 0x61, IRQ auto-stop)
+│   │   ├── rtc.dels                    # CMOS RTC hardware clock (TZ offset, leap-year calendar)
 │   │   ├── keyboard.dels               # PS/2 Set 1 keyboard (extended keys, Ctrl+A..Z, AUX guard)
 │   │   ├── mouse.dels                  # PS/2 mouse driver (IRQ 12, 3-byte packet decoder)
 │   │   ├── pci.dels                    # PCI Bus 0 enumerator + I/O/Mem/BusMaster enable
 │   │   ├── ata.dels                    # Primary Master ATA PIO disk driver (28-bit LBA)
 │   │   ├── virtio.dels                 # Legacy VirtIO-Blk split-virtqueue DMA + VirtIO-Net/AHCI probe
+│   │   ├── ac97.dels                   # Intel AC97 PCI Bus-Master DMA audio (.wav PCM)
 │   │   └── e1000.dels                  # Intel E1000e/E1000 NIC driver (32 RX / 8 TX rings)
 │   ├── mm/
 │   │   ├── multiboot.dels              # Multiboot 1 parser (mmap + InitRD modules)
 │   │   ├── pmm.dels                    # Physical Memory Manager (4 KB bitmap, 128 MB)
-│   │   ├── heap.dels                   # Dynamic heap (GetMem/FreeMem, 16 B alignment)
+│   │   ├── heap.dels                   # Dynamic heap (GetMem/FreeMem, 192 KB initial, 16 B align)
 │   │   └── vmm.dels                    # 4 KB VMM, shared MMIO PD, per-process CR3 spaces
 │   ├── fs/
-│   │   ├── vfs.dels                    # Hierarchical VFS (64 nodes, files/dirs, rename, C-ABI VfsOps)
-│   │   ├── tarfs.dels                  # POSIX USTAR InitRD reader (512 B headers, read-only)
+│   │   ├── vfs.dels                    # Hierarchical VFS (96 nodes, files/dirs, rename, C-ABI VfsOps)
+│   │   ├── tarfs.dels                  # POSIX USTAR InitRD reader (64 entries, read-only)
 │   │   ├── diskfs.dels                 # SafiraFS v2 (SAFF, 32 entries, subdirs, 32 KB/file, 8-slot cache)
-│   │   └── elf64.dels                  # ELF64 loader (per-process CR3, PT_LOAD, args, 96 KB max)
+│   │   └── elf64.dels                  # ELF64 loader (per-process CR3, PT_LOAD, args, 256 KB max)
 │   ├── ipc/
 │   │   └── pipe.dels                   # Shared IPC pipes (8 x 256 B ring buffers + SpinLock)
 │   ├── gui/
-│   │   └── wm.dels                     # Double-buffered Safira Window Compositor (drag/focus/taskbar)
+│   │   ├── clipboard.dels              # Shared desktop clipboard (Ctrl+C/X/V)
+│   │   ├── files.dels                  # File Manager + /trash soft-delete & restore
+│   │   ├── ide.dels                    # DelSafe Graphical IDE (highlight, Build & Run)
+│   │   ├── settings.dels               # Control Panel, live themes, sys/config.ini, 800x600 BGA
+│   │   ├── calendar.dels               # Interactive Calendar & taskbar clock
+│   │   ├── calc.dels                   # 64-bit Calculator (DEC/HEX)
+│   │   ├── taskmgr.dels                # Task Manager (CPU/RAM bars, End Task/Reap)
+│   │   ├── notes.dels                  # Persistent Notes editor
+│   │   ├── browser.dels                # Graphical HTTP/Text Browser (boot_gui=1)
+│   │   ├── imgview.dels                # BMP/PPM Image Viewer (1x/2x/4x zoom)
+│   │   ├── player.dels                 # Chiptune (.mel) & AC97 (.wav) Music Player
+│   │   └── wm.dels                     # Double-buffered Compositor + WM ELF launcher
 │   ├── net/
+│   │   ├── firewall.dels               # Packet Firewall (16 rules, default policy, drop log)
 │   │   ├── net.dels                    # Ethernet II, ARP cache, IPv4 routing, ICMP, UDP
 │   │   ├── dns.dels                    # DNS resolver (10.0.2.3:53, CNAME + 0xC0 compression)
 │   │   └── tcp.dels                    # Minimal TCP state machine + HTTP/1.0 GET client
 │   ├── sched/
 │   │   ├── spinlock.dels               # IRQ-safe & SMP SpinLock (atomics + fences + CpuRelax)
 │   │   ├── sched.dels                  # SMP TCBs, FPU/SSE FXSAVE/FXRSTOR, per-process FDs, sbrk, reap
-│   │   └── syscall.dels                # int 0x80 dispatcher (syscalls 1..23)
+│   │   └── syscall.dels                # int 0x80 dispatcher (syscalls 1..39, WNOHANG)
 │   ├── shell/
-│   │   └── shell.dels                  # Interactive safira> shell (33 commands, cwd, | and >)
-│   └── kernel.dels                     # kmain, Phase 4–21 self-tests, and DelSafePanic
+│   │   └── shell.dels                  # Interactive safira> shell (43 commands, cwd, | and >)
+│   └── kernel.dels                     # kmain, Phase 4–43 self-tests, and DelSafePanic
 ├── user/
 │   ├── hello.s                         # Ring 3 assembly ELF64 demo (.text/.rodata/.bss)
-│   ├── crt0.s                          # Startup stub + int 0x80 (1..23) + SSE/Float64 helpers
+│   ├── crt0.s                          # Startup stub + int 0x80 (1..39) + SSE/Float64 helpers
 │   ├── user.ld                         # User linker script (base 0x40000000)
-│   ├── libuser.dels                    # Ring 3 syscall wrappers + DelSafePanic
+│   ├── libuser.dels                    # Ring 3 syscall wrappers (1..39, WNOHANG) + DelSafePanic
 │   ├── fib.dels                        # DelSafe userland Fibonacci demo (fib(10) = 55)
 │   ├── shell_user.dels                 # Mini interactive Ring 3 shell
 │   ├── pipe_prod.dels                  # IPC pipe producer demo
 │   ├── pipe_cons.dels                  # IPC pipe consumer demo
 │   ├── edit.dels                       # Full-screen Ring 3 visual editor (Ctrl+S / Ctrl+Q)
-│   ├── delscc.dels                     # Native single-pass Mini-DelSafe -> x86_64 ELF64 compiler
+│   ├── delscc.dels                     # Native DelSafe v0.7.0 -> ELF64/.sobj compiler (24 KB)
+│   ├── sasm.dels                       # 2-pass Intel x86_64 assembler (ELF64 / .sobj)
+│   ├── slink.dels                      # .sobj linker (DelSafe <-> ASM bidirectional calls)
+│   ├── snake.dels                      # Interactive graphical Snake (PC Speaker SFX)
 │   ├── gfx_demo.dels                   # Ring 3 graphics demo (SYS_FB_INFO / SYS_FB_BLIT)
 │   ├── posix_demo.dels                 # Ring 3 POSIX demo (sbrk, open/read/write/stat, spawn/waitpid)
 │   ├── fpu_demo.dels                   # Ring 3 SSE/Float64 + FXSAVE/FXRSTOR isolation test
 │   └── top.dels                        # Ring 3 live system monitor (SYS_SYSINFO)
-├── initrd/                             # Assets packed into build/initrd.tar (+ 11 user ELFs)
-│   ├── demo.dels                       # Sample Mini-DelSafe source for `compile demo.dels demo.elf`
+├── initrd/                             # Assets, native Ring 3 apps, .svc units, repo.db
+│   ├── demo.dels · asm_demo.dels · vfs_demo.dels · mix.dels · math.s · hello_asm.s
+│   ├── safira_web.dels · safira_fw.dels · safira_av.dels · sim_sample.dels
+│   ├── calc_app.dels · notes_app.dels · media_app.dels · taskmgr_app.dels
+│   ├── spkg.dels · repo.db             # pacman-style package manager & 9-package catalog
+│   ├── safirad.dels · svcctl.dels · heartbeat.dels · heartbeat.svc · crash_svc.svc
+│   ├── logo.bmp · pattern.ppm · safira.mel · scale.mel · chime.wav
 │   ├── motd.txt
 │   ├── readme.txt
 │   └── version.txt
@@ -152,8 +179,8 @@ Kernel_Safira/
 ├── tests/
 │   └── expected_serial.log             # Serial output baseline for automated QEMU regression
 ├── scripts/
-│   ├── build.ps1                       # Full pipeline (-Backend pascal | c) + initrd/disk/virtio imgs
-│   └── run.ps1                         # Interactive QEMU (-smp 2, VirtIO) or 2-boot test (-Test)
+│   ├── build.ps1 · build.sh            # Full dual-backend pipeline (Windows / Linux / macOS)
+│   └── run.ps1 · run.sh                # Interactive QEMU (-smp 2, VirtIO, AC97) or 2-boot test
 ├── doc/                                # Beginner tour, theory, architecture, labs, references
 ├── CHANGELOG.md
 ├── CONTRIBUTING.md
@@ -245,9 +272,9 @@ delsafec lint src\kernel.dels
 .\scripts\build.ps1 -Backend c
 ```
 
-Verified v3.0.0 artifacts:
-- **Pascal backend:** `build\kernel.elf` (**490,432 bytes**) + `build\initrd.tar` (**434,688 bytes**). *(Emits only the expected FPC 3.2.2 16-byte `.bss` alignment warning on `PmmBitmapStorage`, already handled dynamically in `pmm.dels`.)*
-- **C99 backend:** `build\kernel.elf` (**279,196 bytes**) + `build\initrd.tar` (**179,200 bytes**), zero errors and zero warnings.
+Verified v5.0.0 artifacts:
+- **Pascal backend:** `build\kernel.elf` (**689,968 bytes**) + `build\initrd.tar` (**926,720 bytes**). *(Emits only the expected FPC 3.2.2 16-byte `.bss` alignment warning on `PmmBitmapStorage`, already handled dynamically in `pmm.dels`.)*
+- **C99 backend:** `build\kernel.elf` (**407,000 bytes**) + `build\initrd.tar` (**494,592 bytes**), zero errors and zero warnings.
 
 ### 3. Run in QEMU and Verify Regression
 ```powershell
@@ -263,11 +290,37 @@ Expected output when passing:
 [PASS] Serial output matches expected baseline (Boot #1 + DiskFS persistence + Boot #2).
 ```
 
+### Linux & macOS (Bash)
+
+Portable Bash equivalents (`scripts/build.sh` and `scripts/run.sh`) support both **Linux** (including native `x86_64` binutils fallback) and **macOS** (Intel & Apple Silicon via `x86_64-elf-binutils` + `clang`).
+
+```bash
+# Debian / Ubuntu
+sudo apt install binutils gcc clang qemu-system-x86 python3
+# (optional for Pascal backend: sudo apt install fpc)
+
+# macOS (Homebrew)
+brew install x86_64-elf-binutils llvm qemu
+# (ensure `delsafec` is built and available in PATH, or set DELSAFEC_BIN)
+
+chmod +x scripts/build.sh scripts/run.sh
+
+# Build with C99 backend (recommended on macOS/Linux) or Pascal backend
+./scripts/build.sh --backend=c
+# ./scripts/build.sh --backend=pascal
+
+# Run automated 2-boot regression test
+./scripts/run.sh --test
+
+# Launch interactively in QEMU
+./scripts/run.sh
+```
+
 ---
 
 ## Interactive Shell (`safira>`) & Syscalls (`int 0x80`)
 
-### Shell Commands (33 total — supports `|` and `>`)
+### Shell Commands (43 total — supports `|` and `>`)
 
 | Command | Description |
 | :--- | :--- |
@@ -286,7 +339,14 @@ Expected output when passing:
 | `exec <elf> [args]` | Load and execute an ELF64 binary from VFS in Ring 3 |
 | `execbg <elf> [args]` | Spawn an ELF64 binary from VFS in the background (Ring 3) |
 | `edit <file>` | Open a file in the full-screen Ring 3 editor (`Ctrl+S` save, `Ctrl+Q` quit) |
-| `compile <s> [out]` | Compile Mini-DelSafe source to native x86_64 ELF64 (`delscc.elf`) |
+| `compile <s> [out]` | Compile DelSafe `v0.7.0` source to native ELF64 or `.sobj` (`delscc.elf`) |
+| `sasm <s> [out]` | Assemble Intel x86_64 `.s` source to ELF64 or `.sobj` (`sasm.elf`) |
+| `slink <o...> <e>` | Link `.sobj` object files into a Ring 3 ELF64 (`slink.elf`) |
+| `beep [hz] [ms]` | Play a PC Speaker tone (`0` silences, default `440 120`) |
+| `play <file.wav>` | Play a PCM `.wav` file via Intel AC97 DMA (or `play stop`) |
+| `fw [cmd]` | Kernel packet firewall (`status`/`on`/`off`/`clear`/`deny-icmp`/`deny-http`) |
+| `spkg <flags> [p]` | `pacman`-style package manager (`-Sy`/`-Ss`/`-S`/`-Q`/`-Qi`/`-V`/`-R`) |
+| `svcctl <cmd> [n]` | Service manager (`list`/`status`/`start`/`stop`/`restart`/`logs`/`boot`/`tick`/`stop-all`) |
 | `write <f> <txt>` | Create or overwrite a file on persistent `SafiraFS v2` (`build/disk.img`) |
 | `rm <file>` | Remove a file or empty directory from `SafiraFS v2` (TarFS stays read-only) |
 | `lspci` | List enumerated PCI devices on Bus 0 |
@@ -298,25 +358,32 @@ Expected output when passing:
 | `cpuinfo` | Display ACPI, Local APIC/IOAPIC routing, SMP cores, and per-CPU counters |
 | `stress` | Run 2 SMP worker tasks across online CPU cores and report execution stats |
 | `fbinfo` | Display BGA `640x480x32` LFB, font, back buffer, and double-buffering state |
-| `gui` | Launch Safira v3.0 Desktop (Terminal, DelSafe IDE, Files, Trash, Control Panel, Monitor, Themes, `800x600x32`, Power) |
+| `gui` | Launch Safira v5.0 Desktop (Services, `spkg`, Ring 3 Apps, Security Lab, Browser, Multimedia, IDE, Control Panel) |
+| `date` | Show current CMOS RTC date and time (UTC offset) |
+| `cal [m] [y]` | Print a Gregorian calendar month (default: current month) |
+| `tz [off]` | View or set UTC timezone offset (`-12..+14`) |
 | `mouse` | Display PS/2 mouse status, X/Y cursor coordinates, buttons, and packet count |
 | `clear` | Clear the console (linear framebuffer or VGA `80x25` fallback) |
 | `test` | Run a live allocation/R-W/free self-check on PMM and Heap |
 | `reboot` | Reboot the virtual machine via the 8042 controller |
 | `shutdown` / `poweroff` | Power off the virtual machine via ACPI S5 (`PM1a`, `0x0604`, `0xB004`, `0x4004`) |
 
-### Available Syscalls (`int 0x80`, 23 total)
+### Available Syscalls (`int 0x80`, 39 total)
 
 | `rax` | Name | Summary |
 | :--- | :--- | :--- |
 | `1`–`6` | `SYS_WRITE`, `SYS_YIELD`, `SYS_EXIT`, `SYS_GETPID`, `SYS_UPTIME`, `SYS_READ` | Core console I/O, scheduling, PID, and 100 Hz uptime |
 | `7`–`11` | `SYS_SLEEP`, `SYS_PIPE`, `SYS_READ_FD`, `SYS_WRITE_FD`, `SYS_CLOSE_FD` | Sleep, IPC pipes, and console/file/pipe FD operations |
-| `12`–`15` | `SYS_GET_ARGS`, `SYS_FILE_READ`, `SYS_FILE_WRITE`, `SYS_CONSOLE_CTRL` | Ring 3 CLI args, VFS file R/W, and full-screen console control (`edit.elf`, `delscc.elf`) |
+| `12`–`15` | `SYS_GET_ARGS`, `SYS_FILE_READ`, `SYS_FILE_WRITE`, `SYS_CONSOLE_CTRL` | Ring 3 CLI args, VFS file R/W (`32 KB` max), and full-screen console control |
 | `16`–`17` | `SYS_FB_INFO`, `SYS_FB_BLIT` | Query framebuffer geometry and blit validated pixel rects from Ring 3 |
-| `18`–`22` | `SYS_OPEN`, `SYS_STAT`, `SYS_WAITPID`, `SYS_SPAWN`, `SYS_SBRK` | POSIX-style FD open/stat, process spawn/waitpid, and dynamic user heap |
-| `23` | `SYS_SYSINFO` | Read 8 `UInt64` telemetry fields (`uptime`, RAM, CPUs, tasks, switches, FPU) |
+| `18`–`22` | `SYS_OPEN`, `SYS_STAT`, `SYS_WAITPID`, `SYS_SPAWN`, `SYS_SBRK` | POSIX-style FDs, spawn/waitpid (`WNOHANG = $80000000` in bit 31), and dynamic heap |
+| `23`–`25` | `SYS_SYSINFO`, `SYS_TIME`, `SYS_BEEP` | Kernel telemetry, CMOS RTC time, and PC Speaker tone playback |
+| `26`–`29` | `SYS_READDIR`, `SYS_UNLINK`, `SYS_RENAME`, `SYS_MKDIR` | Real VFS directory enumeration, deletion, rename, and mkdir |
+| `30`–`33` | `SYS_FW_CTL`, `SYS_NET_DNS`, `SYS_NET_PING`, `SYS_NET_TCP` | Kernel packet firewall control and Ring 3 DNS / ICMP / TCP HTTP |
+| `34`–`37` | `SYS_MOUSE_STATE`, `SYS_FB_DRAW`, `SYS_KEY_POLL`, `SYS_AUDIO_PLAY` | Ring 3 GUI/Mouse/Keyboard/AC97 audio SDK (`32 KB` `.wav`) |
+| `38`–`39` | `SYS_PROC_LIST`, `SYS_KILL` | Live process table enumeration and safe Ring 3 task termination |
 
-See [`doc/05_SYSCALLS_AND_SHELL_REFERENCE.md`](doc/05_SYSCALLS_AND_SHELL_REFERENCE.md) for the full ABI specification, every argument register, and all 11 userland programs.
+See [`doc/05_SYSCALLS_AND_SHELL_REFERENCE.md`](doc/05_SYSCALLS_AND_SHELL_REFERENCE.md) for the full ABI specification, every argument register, and all Ring 3 userland programs.
 
 ---
 
@@ -329,14 +396,14 @@ See [`doc/05_SYSCALLS_AND_SHELL_REFERENCE.md`](doc/05_SYSCALLS_AND_SHELL_REFEREN
 | [`doc/02_SAFIRA_ARCHITECTURE_PHASE1.md`](doc/02_SAFIRA_ARCHITECTURE_PHASE1.md) | Foundation details (Phase 1): Multiboot 1 boot, `system.pas`, ELF32 wrapper, and initial drivers |
 | [`doc/03_EXPERIMENTS_AND_STUDY_GUIDE.md`](doc/03_EXPERIMENTS_AND_STUDY_GUIDE.md) | 10 hands-on labs (framebuffer, shell cmd, InitRD, ELF64, `objdump`, DelSafe userland, SMP/ping, `edit`+`compile`, GUI/pipelines, Internet/`stress`/`shutdown`) |
 | [`doc/04_COMPLETE_ARCHITECTURE_V1.md`](doc/04_COMPLETE_ARCHITECTURE_V1.md) | Full v2.0 technical reference (boot, memory map, GDT/4-TSS/IDT, PMM/Heap/VMM, SMP+FPU, SafiraFS v2, Net/DNS/TCP, GUI/Mouse, VirtIO/AHCI) |
-| [`doc/05_SYSCALLS_AND_SHELL_REFERENCE.md`](doc/05_SYSCALLS_AND_SHELL_REFERENCE.md) | Complete `int 0x80` syscall ABI (`1..23`), all 11 userland programs, and reference for all **33 shell commands** |
-| [`ROADMAP.md`](ROADMAP.md) | Full development roadmap (all 21 phases completed) and DelSafe compiler integration |
-| [`CHANGELOG.md`](CHANGELOG.md) | Release and change history (`v0.9.0` through `v3.0.0`) |
+| [`doc/05_SYSCALLS_AND_SHELL_REFERENCE.md`](doc/05_SYSCALLS_AND_SHELL_REFERENCE.md) | Complete `int 0x80` syscall ABI (`1..39`), all userland programs, and reference for all **43 shell commands** |
+| [`ROADMAP.md`](ROADMAP.md) | Full development roadmap (all **43/43 phases completed**) and DelSafe compiler integration |
+| [`CHANGELOG.md`](CHANGELOG.md) | Release and change history (`v0.9.0` through `v5.0.0`) |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | Contribution guidelines, conventions, and dual-backend verification checklist |
 
 ---
 
-## Roadmap Summary (All 21 Phases Completed)
+## Roadmap Summary (All 43/43 Phases Completed)
 
 - **Phases 1–10:** 64-bit boot, dual-backend Pascal/C99 parity, GDT/IDT/PIC/PIT/PS2, PMM/Heap/VMM, SpinLock/Scheduler, interactive shell, VFS/TarFS, TSS/Ring 3/syscalls, and ELF64 loader (`hello.elf`).
 - **Phases 11–15:** Per-process `CR3` + DelSafe userland, sleep/block + IPC pipes, PCI/ATA PIO + SafiraFS v1, E1000e + ARP/IPv4/ICMP, ACPI/APIC/SMP + BGA `640x480x32` linear framebuffer.
@@ -357,15 +424,25 @@ See [`ROADMAP.md`](ROADMAP.md) for full checklists:
 - **Phase 26 (`v2.5.0`):** Self-hosted **DelSafe Graphical IDE** (syntax highlighting, line numbers, mouse cursor placement, New/Open/Save/Compile/Run/Build&Run, integrated `delscc.elf` + Ring 3 output pane).
 - **Phase 27 (`v3.0.0`):** Tabbed **Control Panel** (live `Sapphire`/`Emerald`/`Obsidian` themes, grid toggle, dynamic `640x480x32`/`800x600x32` BGA mode, System & CPU, Storage & Devices, Network, Power) and v3.0 documentation.
 
-### Planned for v4.0 (Phases 28–33)
+### Completed v3.1 → v5.0.0 Milestones (Phases 28–43)
 
-See [`ROADMAP.md`](ROADMAP.md) for full checklists:
-- **Phase 28 (`v3.1`):** CMOS RTC hardware clock (`src/drivers/rtc.dels`), `date`/`cal`/`tz` commands, `SYS_TIME (24)`, live clickable taskbar `HH:MM` clock, and interactive **Calendar** window (`< Prev`, `Today`, `Next >`).
-- **Phase 29 (`v3.2`):** Persistent desktop settings (`sys/config.ini` on `SafiraFS v2`), shared system clipboard (`Ctrl+C`/`X`/`V`), and right-click context menus.
-- **Phase 30 (`v3.3`):** GUI utilities suite — **Calculator**, graphical **Task Manager** (RAM/CPU bars + End Task), and persistent **Notes**.
-- **Phase 31 (`v3.4`):** Native compiler v2 (`delscc.elf` with `if`/`else`, `for`, `procedure`/`function`, 1D arrays, and `SYS_TIME`/`SYS_FB_BLIT`).
-- **Phase 32 (`v3.5`):** PC Speaker sound (`src/drivers/speaker.dels`, `beep`, `SYS_BEEP (25)`) and interactive Ring 3 graphical mini-game.
-- **Phase 33 (`v4.0`):** Simple graphical HTTP/Text viewer (`dns.dels`/`tcp.dels`), optional `boot_gui=1` startup, and full dual-backend v4.0 release.
+See [`ROADMAP.md`](ROADMAP.md) and [`CHANGELOG.md`](CHANGELOG.md) for full checklists:
+- **Phase 28 (`v3.1.0`):** CMOS RTC hardware clock (`src/drivers/rtc.dels`), `date`/`cal`/`tz`, `SYS_TIME (24)`, live taskbar clock, and Calendar window.
+- **Phase 29 (`v3.2.0`):** Persistent `sys/config.ini`, system clipboard (`src/gui/clipboard.dels`, `Ctrl+C`/`X`/`V`), and right-click context menus.
+- **Phase 30 (`v3.3.0`):** GUI utilities — Calculator (`calc.dels`), Task Manager (`taskmgr.dels`), and persistent Notes (`notes.dels`).
+- **Phase 31 (`v3.4.0`):** Native compiler v2 (`user/delscc.dels`): functions, 1D arrays, `for`/`downto`, `if`/`else if`, syscalls, and inline x86_64 `asm ... end asm;`.
+- **Phase 32 (`v3.5.0`):** Native toolchain — strict DelSafe `v0.7.0` `delscc.elf`, 2-pass Intel assembler `sasm.elf`, `.sobj` linker `slink.elf`, and bidirectional `DelSafe <-> ASM` calls.
+- **Phase 33 (`v3.6.0`):** IRQ-driven PC Speaker (`src/drivers/speaker.dels`), `beep`, `SYS_BEEP (25)`, and Ring 3 graphical `snake.elf`.
+- **Phase 34 (`v4.0.0`):** Graphical HTTP/Text Browser (`src/gui/browser.dels`) and persistent `boot_gui=1` auto-boot.
+- **Phase 35 (`v4.1.0`):** BMP/PPM Image Viewer (`src/gui/imgview.dels`) and Chiptune `.mel` Music Player (`src/gui/player.dels`).
+- **Phase 36 (`v4.2.0`):** Intel **AC97 PCI DMA** audio driver (`src/drivers/ac97.dels`), `play <file.wav>`, and `.wav` playback in Music Player / File Manager.
+- **Phase 37 (`v4.3.0`):** `delscc.elf` v3 (`16 KB` -> `24 KB`, byte arrays, `const`, `StrPtr`, `break`/`continue`) and VFS syscalls `26..29` (`vfs_demo.dels`).
+- **Phase 38 (`v4.4.0`):** Kernel Packet Firewall (`src/net/firewall.dels`, 49th module), Ring 3 net/fw syscalls `30..33`, `fw` command, and `safira_fw.dels`.
+- **Phase 39 (`v4.5.0`):** Ring 3 GUI/Mouse/Keyboard/Audio SDK syscalls `34..37` and native graphical `safira_web.dels` browser.
+- **Phase 40 (`v4.6.0`):** Native Security Lab — contained `sim_sample.dels`, `safira_av.dels` (baseline/scan/clean/vaccinate/quarantine/`--gui`), and `safira_fw.dels --gui`.
+- **Phase 41 (`v4.7.0`):** Process syscalls `38..39`, migrated Ring 3 desktop apps (`calc_app`, `notes_app`, `media_app`, `taskmgr_app`), and Desktop ELF Launcher (`WmLaunchElf`).
+- **Phase 42 (`v4.8.0`):** `pacman`-style package manager **`spkg.elf`** (`-Sy`/`-Ss`/`-S`/`-Q`/`-Qi`/`-V`/`-R`, `depends=`, FNV-1a verification, `initrd/repo.db`).
+- **Phase 43 (`v5.0.0`):** `systemd`-style Service Manager (**`safirad.elf`** & **`svcctl.elf`**), non-blocking `SYS_WAITPID` (`WNOHANG`), declarative `.svc` units, dependency-ordered boot, auto-restart, `sys/service.log`, `heartbeat.dels`, and `svcctl` shell command.
 
 ---
 

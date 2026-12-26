@@ -17,10 +17,10 @@ const
     SCHED_QUANTUM    = 2;
 
     USER_CODE_VADDR       = $40000000;
-    USER_HEAP_BASE        = $40020000;
-    USER_HEAP_MAX         = $40038000;
-    USER_STACK_VADDR      = $40040000;
-    USER_MAX_MAPPED_PAGES = 32;
+    USER_HEAP_BASE        = $40040000;
+    USER_HEAP_MAX         = $40060000;
+    USER_STACK_VADDR      = $40070000;
+    USER_MAX_MAPPED_PAGES = 64;
     TASK_ARGS_MAX         = 128;
     PROC_MAX_FDS          = 16;
     FD_TYPE_NONE          = 0;
@@ -77,8 +77,8 @@ type
         cr3: USize;
         isUser: Bool;
         userPageCount: UInt32;
-        userVirtPages: array[32] of USize;
-        userPhysPages: array[32] of USize;
+        userVirtPages: array[64] of USize;
+        userPhysPages: array[64] of USize;
         exitCode: Int32;
         wakeTick: UInt64;
         blockChannel: UInt32;
@@ -97,6 +97,7 @@ type
 
 procedure SchedInit;
 procedure SchedSetPreempt(enabled: Bool);
+function SchedIsPreemptEnabled return Bool;
 function TaskSpawn(entry: extern c procedure(arg: USize); arg: USize) return Int32;
 function TaskSpawnSmp(entry: extern c procedure(arg: USize); arg: USize) return Int32;
 function TaskSpawnUser(codeSrcAddr: USize; codeLen: USize) return Int32;
@@ -127,6 +128,8 @@ function SchedSbrkCurrent(inc: USize) return USize;
 function SchedGetCurrentId return Int32;
 function SchedGetTaskState(taskId: Int32) return UInt32;
 function SchedGetTaskExitCode(taskId: Int32) return Int32;
+function SchedIsTaskUser(taskId: Int32) return Bool;
+function SchedKillTask(taskId: Int32) return Bool;
 function SchedGetTaskCr3(taskId: Int32) return USize;
 function SchedGetTaskTicks(taskId: Int32) return UInt64;
 function SchedGetTaskLastCpu(taskId: Int32) return UInt32;
@@ -356,6 +359,11 @@ begin
     CurrentSliceTicks := 0;
     SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
 end SchedSetPreempt;
+
+function SchedIsPreemptEnabled return Bool is
+begin
+    return SchedPreemptEnabled;
+end SchedIsPreemptEnabled;
 
 function TaskSpawn(entry: extern c procedure(arg: USize); arg: USize) return Int32 is
 var
@@ -1029,8 +1037,8 @@ var
     wasUser: Bool;
     pageCnt: UInt32;
     pIdx: UInt32;
-    reapVirt: array[32] of USize := Default(array[32] of USize);
-    reapPhys: array[32] of USize := Default(array[32] of USize);
+    reapVirt: array[64] of USize := Default(array[64] of USize);
+    reapPhys: array[64] of USize := Default(array[64] of USize);
     didFind: Bool;
     k: USize;
 begin
@@ -1123,8 +1131,8 @@ var
     wasUser: Bool;
     pageCnt: UInt32;
     pIdx: UInt32;
-    reapVirt: array[32] of USize := Default(array[32] of USize);
-    reapPhys: array[32] of USize := Default(array[32] of USize);
+    reapVirt: array[64] of USize := Default(array[64] of USize);
+    reapPhys: array[64] of USize := Default(array[64] of USize);
     didFind: Bool;
     k: USize;
 begin
@@ -1462,6 +1470,49 @@ begin
     SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
     return code;
 end SchedGetTaskExitCode;
+
+function SchedIsTaskUser(taskId: Int32) return Bool is
+var
+    flags: USize;
+    u: Bool;
+begin
+    if (not SchedInitialized) or (taskId < 0) or (taskId >= MAX_TASKS) then
+        return false;
+    end if;
+    flags := SpinLockAcquireIrqSave(SchedLockPtr());
+    u := Tasks[taskId].isUser;
+    SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
+    return u;
+end SchedIsTaskUser;
+
+function SchedKillTask(taskId: Int32) return Bool is
+var
+    flags: USize;
+    i: UInt32;
+begin
+    if (not SchedInitialized) or (taskId <= 0) or (taskId >= MAX_TASKS) then
+        return false;
+    end if;
+    flags := SpinLockAcquireIrqSave(SchedLockPtr());
+    i := 0;
+    while i < APIC_MAX_CPUS do
+        if CpuCurrentTask[i] = taskId then
+            SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
+            return false;
+        end if;
+        i := i + 1;
+    end while;
+    if (Tasks[taskId].state = TASK_UNUSED) or
+       (Tasks[taskId].state = TASK_FINISHED) or
+       (Tasks[taskId].state = TASK_EXITING) then
+        SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
+        return false;
+    end if;
+    Tasks[taskId].exitCode := -9;
+    Tasks[taskId].state := TASK_FINISHED;
+    SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
+    return true;
+end SchedKillTask;
 
 function SchedGetTaskCr3(taskId: Int32) return USize is
 var

@@ -7,7 +7,7 @@ unit idt;
 interface
 
 uses
-  ports, pic, pit, keyboard, mouse, serial, console, vmm, apic, sched, syscall;
+  ports, pic, pit, speaker, keyboard, mouse, serial, console, vmm, apic, sched, syscall;
 
 type
   PIdtEntry = ^TIdtEntry;
@@ -298,6 +298,7 @@ begin
       if (vec = UInt64(32)) then
       begin
         PitOnTick();
+        SpeakerOnTick();
         if ApicIsIoApicActive() then
         begin
           ApicSendEoi();

@@ -1,0 +1,26 @@
+// Strict DelSafe v0.7.0 <-> Intel x86_64 Assembly interoperability demo!
+// Try:
+//   safira> compile mix.dels mix.sobj
+//   safira> sasm math.s math.sobj
+//   safira> slink mix.sobj math.sobj mix.elf
+//   safira> exec mix.elf
+module mix;
+
+extern asm "SomaEChama" function SomaEChama(a: Int64; b: Int64) return Int64;
+
+export extern c function DobroDelSafe(x: Int64) return Int64 is
+begin
+    return x * 2;
+end DobroDelSafe;
+
+var
+    res: Int64;
+
+program Main;
+begin
+    res := SomaEChama(10, 11);
+    Print("[MIX] SomaEChama(10,11)=");
+    PrintDec(res);
+    PrintLn("");
+    Exit(res);
+end mix.

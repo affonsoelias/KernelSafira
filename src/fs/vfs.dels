@@ -3,7 +3,7 @@ module vfs;
 interface
 
 const
-    VFS_MAX_NODES = 64;
+    VFS_MAX_NODES = 96;
     VFS_NAME_MAX  = 64;
     VFS_TYPE_FILE = 1;
     VFS_TYPE_DIR  = 2;
@@ -70,7 +70,7 @@ function VfsGetTrashCount return Int32;
 implementation
 
 var
-    VfsNodes: array[64] of VfsNode;
+    VfsNodes: array[96] of VfsNode;
     VfsCount: Int32;
     VfsCreateFn: extern c function(namePtr: ^UInt8; nameLen: Int32; src: ^UInt8; len: USize) return Int32;
     VfsRemoveFn: extern c function(backendId: Int32) return Bool;

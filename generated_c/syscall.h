@@ -7,17 +7,26 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include "serial.h"
+#include "ports.h"
 #include "console.h"
 #include "pit.h"
+#include "speaker.h"
+#include "rtc.h"
 #include "pmm.h"
 #include "apic.h"
 #include "keyboard.h"
+#include "mouse.h"
+#include "ac97.h"
 #include "fb.h"
 #include "vmm.h"
 #include "vfs.h"
 #include "elf64.h"
 #include "sched.h"
 #include "pipe.h"
+#include "firewall.h"
+#include "net.h"
+#include "dns.h"
+#include "tcp.h"
 
 #ifndef DELSAFE_BITPACKED
 #if defined(_WIN32) && defined(__GNUC__) && !defined(__clang__)
@@ -52,6 +61,22 @@ static const int32_t SYS_WAITPID = 20;
 static const int32_t SYS_SPAWN = 21;
 static const int32_t SYS_SBRK = 22;
 static const int32_t SYS_SYSINFO = 23;
+static const int32_t SYS_TIME = 24;
+static const int32_t SYS_BEEP = 25;
+static const int32_t SYS_READDIR = 26;
+static const int32_t SYS_UNLINK = 27;
+static const int32_t SYS_RENAME = 28;
+static const int32_t SYS_MKDIR = 29;
+static const int32_t SYS_FW_CTL = 30;
+static const int32_t SYS_NET_DNS = 31;
+static const int32_t SYS_NET_PING = 32;
+static const int32_t SYS_NET_TCP = 33;
+static const int32_t SYS_MOUSE_STATE = 34;
+static const int32_t SYS_FB_DRAW = 35;
+static const int32_t SYS_KEY_POLL = 36;
+static const int32_t SYS_AUDIO_PLAY = 37;
+static const int32_t SYS_PROC_LIST = 38;
+static const int32_t SYS_KILL = 39;
 
 void SyscallInit(void);
 void SyscallSetCaptureTarget(uintptr_t bufAddr, uintptr_t lenPtrAddr, int32_t capacity);

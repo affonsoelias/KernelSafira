@@ -138,6 +138,12 @@ void SchedSetPreempt(bool enabled) {
     SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
 }
 
+bool SchedIsPreemptEnabled(void) {
+    bool result = {0};
+    return SchedPreemptEnabled;
+    return result;
+}
+
 int32_t TaskSpawn(DelSafeCFn_P1_2776E65A entry, uintptr_t arg) {
     int32_t result = {0};
     uintptr_t stackBase;
@@ -312,7 +318,7 @@ int32_t TaskSpawnUser(uintptr_t codeSrcAddr, uintptr_t codeLen) {
 int32_t TaskSpawnUserMapped(uintptr_t procCr3, uintptr_t entryRip, uintptr_t userRsp, DelSafeSpan_USize virtPages, DelSafeSpan_USize physPages, uint32_t pageCount) {
     int32_t result = {0};
     uint8_t emptyBuf[1] = {0};
-    return TaskSpawnUserMappedWithArgs(procCr3, entryRip, userRsp, virtPages, physPages, pageCount, DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((emptyBuf)[0]), (size_t)1 }), (int64_t)(0), (int64_t)(0), "sched", 600));
+    return TaskSpawnUserMappedWithArgs(procCr3, entryRip, userRsp, virtPages, physPages, pageCount, DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((emptyBuf)[0]), (size_t)1 }), (int64_t)(0), (int64_t)(0), "sched", 608));
     return result;
 }
 
@@ -391,8 +397,8 @@ int32_t TaskSpawnUserMappedWithArgs(uintptr_t procCr3, uintptr_t entryRip, uintp
         Tasks[slot].userPageCount = pageCount;
         pIdx = 0;
         while ((pIdx < pageCount)) {
-            Tasks[slot].userVirtPages[pIdx] = (*DelSafeSpanAt_USize(virtPages, (size_t)(pIdx), "sched", 557));
-            Tasks[slot].userPhysPages[pIdx] = (*DelSafeSpanAt_USize(physPages, (size_t)(pIdx), "sched", 558));
+            Tasks[slot].userVirtPages[pIdx] = (*DelSafeSpanAt_USize(virtPages, (size_t)(pIdx), "sched", 565));
+            Tasks[slot].userPhysPages[pIdx] = (*DelSafeSpanAt_USize(physPages, (size_t)(pIdx), "sched", 566));
             pIdx = (pIdx + 1);
         }
         Tasks[slot].exitCode = 0;
@@ -412,7 +418,7 @@ int32_t TaskSpawnUserMappedWithArgs(uintptr_t procCr3, uintptr_t entryRip, uintp
         Tasks[slot].argsLen = copyLen;
         aIdx = 0;
         while ((aIdx < copyLen)) {
-            Tasks[slot].argsBuf[aIdx] = (*DelSafeSpanAt_UInt8(argsSpan, (size_t)(aIdx), "sched", 578));
+            Tasks[slot].argsBuf[aIdx] = (*DelSafeSpanAt_UInt8(argsSpan, (size_t)(aIdx), "sched", 586));
             aIdx = (aIdx + 1);
         }
     }
@@ -617,8 +623,8 @@ uintptr_t SchedReapFinished(void) {
     bool wasUser;
     uint32_t pageCnt;
     uint32_t pIdx;
-    uintptr_t reapVirt[32] = {0};
-    uintptr_t reapPhys[32] = {0};
+    uintptr_t reapVirt[64] = {0};
+    uintptr_t reapPhys[64] = {0};
     bool didFind;
     uintptr_t k;
     if ((!SchedInitialized)) {
@@ -706,8 +712,8 @@ bool SchedReapTask(int32_t taskId) {
     bool wasUser;
     uint32_t pageCnt;
     uint32_t pIdx;
-    uintptr_t reapVirt[32] = {0};
-    uintptr_t reapPhys[32] = {0};
+    uintptr_t reapVirt[64] = {0};
+    uintptr_t reapPhys[64] = {0};
     bool didFind;
     uintptr_t k;
     if ((((!SchedInitialized) || (taskId <= 0)) || (taskId >= MAX_TASKS))) {
@@ -1014,6 +1020,47 @@ int32_t SchedGetTaskExitCode(int32_t taskId) {
     code = Tasks[taskId].exitCode;
     SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
     return code;
+    return result;
+}
+
+bool SchedIsTaskUser(int32_t taskId) {
+    bool result = {0};
+    uintptr_t flags;
+    bool u;
+    if ((((!SchedInitialized) || (taskId < 0)) || (taskId >= MAX_TASKS))) {
+        return false;
+    }
+    flags = SpinLockAcquireIrqSave(SchedLockPtr());
+    u = Tasks[taskId].isUser;
+    SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
+    return u;
+    return result;
+}
+
+bool SchedKillTask(int32_t taskId) {
+    bool result = {0};
+    uintptr_t flags;
+    uint32_t i;
+    if ((((!SchedInitialized) || (taskId <= 0)) || (taskId >= MAX_TASKS))) {
+        return false;
+    }
+    flags = SpinLockAcquireIrqSave(SchedLockPtr());
+    i = 0;
+    while ((i < APIC_MAX_CPUS)) {
+        if ((CpuCurrentTask[i] == taskId)) {
+            SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
+            return false;
+        }
+        i = (i + 1);
+    }
+    if ((((Tasks[taskId].state == TASK_UNUSED) || (Tasks[taskId].state == TASK_FINISHED)) || (Tasks[taskId].state == TASK_EXITING))) {
+        SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
+        return false;
+    }
+    Tasks[taskId].exitCode = (-9);
+    Tasks[taskId].state = TASK_FINISHED;
+    SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
+    return true;
     return result;
 }
 

@@ -1,0 +1,484 @@
+module ac97;
+
+interface
+
+import ports;
+import pit;
+import pci;
+import pmm;
+
+const
+    AC97_PCI_VENDOR         = $8086;
+    AC97_PCI_DEVICE         = $2415;
+    AC97_PCI_CLASS          = $04;
+    AC97_PCI_SUBCLASS       = $01;
+
+    AC97_DMA_PAGES          = 16;
+    AC97_DMA_MAX_BYTES      = 65536;
+    AC97_BDL_MAX            = 32;
+    AC97_BDL_CHUNK_BYTES    = 32768;
+
+    AC97_MIX_RESET          = $00;
+    AC97_MIX_MASTER_VOL     = $02;
+    AC97_MIX_PCM_OUT_VOL    = $18;
+    AC97_MIX_EXT_AUDIO_ID   = $28;
+    AC97_MIX_EXT_AUDIO_CTRL = $2A;
+    AC97_MIX_PCM_FRONT_RATE = $2C;
+
+    AC97_PO_BDBAR           = $10;
+    AC97_PO_CIV             = $14;
+    AC97_PO_LVI             = $15;
+    AC97_PO_SR              = $16;
+    AC97_PO_PICB            = $18;
+    AC97_PO_CR              = $1B;
+    AC97_GLOB_CNT           = $2C;
+    AC97_GLOB_STA           = $30;
+
+    AC97_BDL_FLAG_BUP       = $4000;
+
+type
+    Ac97BdlEntry = packed record
+        bufPhysAddr: UInt32;
+        sampleCount: UInt16;
+        flags: UInt16;
+    end record;
+
+function Ac97VerifyLayout return Bool;
+procedure Ac97Init;
+procedure Ac97Stop;
+function Ac97IsPlaying return Bool;
+function Ac97PlayWavBuffer(bufAddr: USize; len: Int32) return Bool;
+function Ac97IsPresent return Bool;
+function Ac97HasVra return Bool;
+function Ac97GetNambar return UInt16;
+function Ac97GetNabmbar return UInt16;
+function Ac97GetSampleRate return UInt32;
+function Ac97GetLastSamples return UInt32;
+function Ac97GetPlayCount return UInt32;
+
+implementation
+
+var
+    Ac97Present: Bool;
+    Ac97VraSupported: Bool;
+    Ac97Playing: Bool;
+    Ac97Nambar: UInt16;
+    Ac97Nabmbar: UInt16;
+    Ac97BdlPhys: USize;
+    Ac97DmaPhys: USize;
+    Ac97SampleRate: UInt32;
+    Ac97LastSamples: UInt32;
+    Ac97LastChannels: UInt16;
+    Ac97LastBits: UInt16;
+    Ac97PlayCount: UInt32;
+
+function Ac97VerifyLayout return Bool is
+begin
+    return (SizeOf(Ac97BdlEntry) = 8) and
+           (OffsetOf(Ac97BdlEntry, sampleCount) = 4) and
+           (OffsetOf(Ac97BdlEntry, flags) = 6);
+end Ac97VerifyLayout;
+
+function Ac97ReadU8(baseAddr: USize; offset: Int32) return UInt8 is
+var
+    p: ^UInt8;
+    val: UInt8;
+begin
+    unsafe
+        p := PtrFromAddr<UInt8>(baseAddr + (offset as USize));
+        val := p^;
+    end unsafe;
+    return val;
+end Ac97ReadU8;
+
+function Ac97ReadU16LE(baseAddr: USize; offset: Int32) return UInt16 is
+var
+    b0: UInt16;
+    b1: UInt16;
+begin
+    b0 := Ac97ReadU8(baseAddr, offset) as UInt16;
+    b1 := Ac97ReadU8(baseAddr, offset + 1) as UInt16;
+    return b0 or (b1 shl 8);
+end Ac97ReadU16LE;
+
+function Ac97ReadU32LE(baseAddr: USize; offset: Int32) return UInt32 is
+var
+    b0: UInt32;
+    b1: UInt32;
+    b2: UInt32;
+    b3: UInt32;
+begin
+    b0 := Ac97ReadU8(baseAddr, offset) as UInt32;
+    b1 := Ac97ReadU8(baseAddr, offset + 1) as UInt32;
+    b2 := Ac97ReadU8(baseAddr, offset + 2) as UInt32;
+    b3 := Ac97ReadU8(baseAddr, offset + 3) as UInt32;
+    return b0 or (b1 shl 8) or (b2 shl 16) or (b3 shl 24);
+end Ac97ReadU32LE;
+
+procedure Ac97WriteDmaU16(byteOffset: Int32; val: UInt16) is
+var
+    p: ^UInt16;
+begin
+    unsafe
+        p := PtrFromAddr<UInt16>(Ac97DmaPhys + (byteOffset as USize));
+        p^ := val;
+    end unsafe;
+end Ac97WriteDmaU16;
+
+function Ac97TagEquals(baseAddr: USize; offset: Int32; c0: UInt8; c1: UInt8; c2: UInt8; c3: UInt8) return Bool is
+begin
+    return (Ac97ReadU8(baseAddr, offset) = c0) and
+           (Ac97ReadU8(baseAddr, offset + 1) = c1) and
+           (Ac97ReadU8(baseAddr, offset + 2) = c2) and
+           (Ac97ReadU8(baseAddr, offset + 3) = c3);
+end Ac97TagEquals;
+
+procedure Ac97Init is
+var
+    idx: Int32;
+    dev: PciDeviceInfo;
+    i: Int32;
+    extId: UInt16;
+    extCtrl: UInt16;
+begin
+    Ac97Present := false;
+    Ac97VraSupported := false;
+    Ac97Playing := false;
+    Ac97Nambar := 0;
+    Ac97Nabmbar := 0;
+    Ac97BdlPhys := 0;
+    Ac97DmaPhys := 0;
+    Ac97SampleRate := 48000;
+    Ac97LastSamples := 0;
+    Ac97LastChannels := 0;
+    Ac97LastBits := 0;
+    Ac97PlayCount := 0;
+
+    if not Ac97VerifyLayout() then
+        return;
+    end if;
+
+    idx := PciFindByVendorDevice(AC97_PCI_VENDOR, AC97_PCI_DEVICE);
+    if idx < 0 then
+        idx := PciFindByClass(AC97_PCI_CLASS, AC97_PCI_SUBCLASS);
+    end if;
+    if idx < 0 then
+        return;
+    end if;
+
+    dev.bus := 0;
+    dev.slot := 0;
+    dev.func := 0;
+    dev.headerType := 0;
+    dev.vendorId := 0;
+    dev.deviceId := 0;
+    dev.classCode := 0;
+    dev.subClass := 0;
+    dev.progIf := 0;
+    dev.irqLine := 0;
+    dev.bar0 := 0;
+    dev.bar1 := 0;
+
+    unsafe
+        if not PciGetDevice(idx, @dev) then
+            return;
+        end if;
+    end unsafe;
+
+    PciEnableBusMaster(idx);
+
+    Ac97Nambar := (dev.bar0 and $FFFC) as UInt16;
+    Ac97Nabmbar := (dev.bar1 and $FFFC) as UInt16;
+    if (Ac97Nambar = 0) or (Ac97Nabmbar = 0) then
+        Ac97Nambar := 0;
+        Ac97Nabmbar := 0;
+        return;
+    end if;
+
+    // Pre-allocate BDL (1 page) and contiguous stereo PCM DMA buffer (64 KB) once at boot
+    Ac97BdlPhys := PmmAllocFrame();
+    Ac97DmaPhys := PmmAllocContiguous(AC97_DMA_PAGES);
+    if (Ac97BdlPhys = 0) or (Ac97DmaPhys = 0) then
+        return;
+    end if;
+
+    // Cold reset AC97 link (deassert COLD# reset bit 1)
+    OutPortL((Ac97Nabmbar + AC97_GLOB_CNT) as UInt16, $00000002);
+    for i := 0 to 15 do
+        IoWait();
+    end for;
+
+    // Reset codec mixer registers and unmute Master + PCM Out (0 dB attenuation)
+    OutPortW((Ac97Nambar + AC97_MIX_RESET) as UInt16, $0000);
+    for i := 0 to 7 do
+        IoWait();
+    end for;
+    OutPortW((Ac97Nambar + AC97_MIX_MASTER_VOL) as UInt16, $0000);
+    OutPortW((Ac97Nambar + AC97_MIX_PCM_OUT_VOL) as UInt16, $0000);
+
+    // Probe Variable Rate Audio (VRA) capability (Extended Audio ID bit 0)
+    extId := InPortW((Ac97Nambar + AC97_MIX_EXT_AUDIO_ID) as UInt16);
+    if (extId and $0001) <> 0 then
+        extCtrl := InPortW((Ac97Nambar + AC97_MIX_EXT_AUDIO_CTRL) as UInt16);
+        OutPortW((Ac97Nambar + AC97_MIX_EXT_AUDIO_CTRL) as UInt16, extCtrl or $0001);
+        OutPortW((Ac97Nambar + AC97_MIX_PCM_FRONT_RATE) as UInt16, 48000);
+        Ac97VraSupported := true;
+    end if;
+
+    // Ensure PCM Out channel starts cleanly reset
+    OutPortB((Ac97Nabmbar + AC97_PO_CR) as UInt16, $02);
+    i := 0;
+    while ((InPortB((Ac97Nabmbar + AC97_PO_CR) as UInt16) and $02) <> 0) and (i < 10000) do
+        i := i + 1;
+    end while;
+    OutPortW((Ac97Nabmbar + AC97_PO_SR) as UInt16, $001C);
+
+    Ac97Present := true;
+end Ac97Init;
+
+procedure Ac97Stop is
+var
+    i: Int32;
+    crPort: UInt16;
+    srPort: UInt16;
+begin
+    if not Ac97Present then
+        Ac97Playing := false;
+        return;
+    end if;
+
+    crPort := (Ac97Nabmbar + AC97_PO_CR) as UInt16;
+    srPort := (Ac97Nabmbar + AC97_PO_SR) as UInt16;
+
+    OutPortB(crPort, $00);
+    OutPortB(crPort, $02);
+    i := 0;
+    while ((InPortB(crPort) and $02) <> 0) and (i < 10000) do
+        i := i + 1;
+    end while;
+    OutPortW(srPort, $001C);
+    Ac97Playing := false;
+end Ac97Stop;
+
+function Ac97IsPlaying return Bool is
+var
+    cr: UInt8;
+    sr: UInt16;
+begin
+    if (not Ac97Present) or (not Ac97Playing) then
+        return false;
+    end if;
+    cr := InPortB((Ac97Nabmbar + AC97_PO_CR) as UInt16);
+    sr := InPortW((Ac97Nabmbar + AC97_PO_SR) as UInt16);
+    if ((cr and $01) = 0) or ((sr and $0001) <> 0) or ((sr and $0004) <> 0) then
+        Ac97Playing := false;
+        return false;
+    end if;
+    return true;
+end Ac97IsPlaying;
+
+function Ac97PlayWavBuffer(bufAddr: USize; len: Int32) return Bool is
+var
+    pos: Int32;
+    chunkSize: Int32;
+    foundFmt: Bool;
+    foundData: Bool;
+    audioFmt: UInt16;
+    numChannels: UInt16;
+    sampleRate: UInt32;
+    bitsPerSample: UInt16;
+    dataOffset: Int32;
+    dataSize: Int32;
+    srcFrameBytes: Int32;
+    srcFrames: Int32;
+    maxStereoFrames: Int32;
+    framesToCopy: Int32;
+    fIdx: Int32;
+    srcOff: Int32;
+    outOff: Int32;
+    sampleL: UInt16;
+    sampleR: UInt16;
+    u8L: UInt8;
+    u8R: UInt8;
+    outBytes: Int32;
+    bdlCount: Int32;
+    remBytes: Int32;
+    chunkBytes: Int32;
+    dmaOff: Int32;
+    bdlPtr: ^Ac97BdlEntry;
+    lastIdx: UInt8;
+begin
+    if (not Ac97Present) or (bufAddr = 0) or (len < 44) then
+        return false;
+    end if;
+
+    // Verify "RIFF" and "WAVE" signatures
+    if not Ac97TagEquals(bufAddr, 0, 82, 73, 70, 70) then
+        return false;
+    end if;
+    if not Ac97TagEquals(bufAddr, 8, 87, 65, 86, 69) then
+        return false;
+    end if;
+
+    foundFmt := false;
+    foundData := false;
+    audioFmt := 0;
+    numChannels := 0;
+    sampleRate := 0;
+    bitsPerSample := 0;
+    dataOffset := 0;
+    dataSize := 0;
+
+    pos := 12;
+    while (pos + 8) <= len do
+        chunkSize := Ac97ReadU32LE(bufAddr, pos + 4) as Int32;
+        if chunkSize < 0 then
+            return false;
+        end if;
+        // "fmt "
+        if Ac97TagEquals(bufAddr, pos, 102, 109, 116, 32) then
+            if (chunkSize >= 16) and ((pos + 8 + 16) <= len) then
+                audioFmt := Ac97ReadU16LE(bufAddr, pos + 8);
+                numChannels := Ac97ReadU16LE(bufAddr, pos + 10);
+                sampleRate := Ac97ReadU32LE(bufAddr, pos + 12);
+                bitsPerSample := Ac97ReadU16LE(bufAddr, pos + 22);
+                foundFmt := true;
+            end if;
+        // "data"
+        else if Ac97TagEquals(bufAddr, pos, 100, 97, 116, 97) then
+            dataOffset := pos + 8;
+            dataSize := chunkSize;
+            if (dataOffset + dataSize) > len then
+                dataSize := len - dataOffset;
+            end if;
+            foundData := true;
+            break;
+        end if;
+
+        pos := pos + 8 + chunkSize;
+        if (chunkSize and 1) <> 0 then
+            pos := pos + 1;
+        end if;
+    end while;
+
+    if (not foundFmt) or (not foundData) or (dataSize <= 0) then
+        return false;
+    end if;
+    if audioFmt <> 1 then
+        return false;
+    end if;
+    if (numChannels <> 1) and (numChannels <> 2) then
+        return false;
+    end if;
+    if (bitsPerSample <> 8) and (bitsPerSample <> 16) then
+        return false;
+    end if;
+    if (sampleRate < 8000) or (sampleRate > 48000) then
+        return false;
+    end if;
+
+    srcFrameBytes := (numChannels as Int32) * ((bitsPerSample as Int32) div 8);
+    if srcFrameBytes <= 0 then
+        return false;
+    end if;
+    srcFrames := dataSize div srcFrameBytes;
+    maxStereoFrames := AC97_DMA_MAX_BYTES div 4;
+    framesToCopy := srcFrames;
+    if framesToCopy > maxStereoFrames then
+        framesToCopy := maxStereoFrames;
+    end if;
+    if framesToCopy <= 0 then
+        return false;
+    end if;
+
+    // Convert input PCM into contiguous 16-bit signed stereo DMA buffer
+    fIdx := 0;
+    outOff := 0;
+    while fIdx < framesToCopy do
+        srcOff := dataOffset + (fIdx * srcFrameBytes);
+        if bitsPerSample = 8 then
+            u8L := Ac97ReadU8(bufAddr, srcOff);
+            sampleL := (((u8L as Int32) - 128) * 256) as UInt16;
+            if numChannels = 2 then
+                u8R := Ac97ReadU8(bufAddr, srcOff + 1);
+                sampleR := (((u8R as Int32) - 128) * 256) as UInt16;
+            else
+                sampleR := sampleL;
+            end if;
+        else
+            sampleL := Ac97ReadU16LE(bufAddr, srcOff);
+            if numChannels = 2 then
+                sampleR := Ac97ReadU16LE(bufAddr, srcOff + 2);
+            else
+                sampleR := sampleL;
+            end if;
+        end if;
+        Ac97WriteDmaU16(outOff, sampleL);
+        Ac97WriteDmaU16(outOff + 2, sampleR);
+        outOff := outOff + 4;
+        fIdx := fIdx + 1;
+    end while;
+
+    outBytes := outOff;
+    if outBytes <= 0 then
+        return false;
+    end if;
+
+    Ac97Stop();
+
+    if Ac97VraSupported then
+        OutPortW((Ac97Nambar + AC97_MIX_PCM_FRONT_RATE) as UInt16, sampleRate as UInt16);
+    end if;
+
+    // Populate Buffer Descriptor List (BDL) entries (up to 32 KB / 16384 16-bit samples each)
+    bdlCount := 0;
+    remBytes := outBytes;
+    dmaOff := 0;
+    while (remBytes > 0) and (bdlCount < AC97_BDL_MAX) do
+        chunkBytes := remBytes;
+        if chunkBytes > AC97_BDL_CHUNK_BYTES then
+            chunkBytes := AC97_BDL_CHUNK_BYTES;
+        end if;
+        unsafe
+            bdlPtr := PtrFromAddr<Ac97BdlEntry>(Ac97BdlPhys + ((bdlCount * 8) as USize));
+            bdlPtr^.bufPhysAddr := (Ac97DmaPhys + (dmaOff as USize)) as UInt32;
+            bdlPtr^.sampleCount := (chunkBytes div 2) as UInt16;
+            if (remBytes - chunkBytes) <= 0 then
+                bdlPtr^.flags := AC97_BDL_FLAG_BUP;
+            else
+                bdlPtr^.flags := 0;
+            end if;
+        end unsafe;
+        dmaOff := dmaOff + chunkBytes;
+        remBytes := remBytes - chunkBytes;
+        bdlCount := bdlCount + 1;
+    end while;
+
+    if bdlCount <= 0 then
+        return false;
+    end if;
+
+    lastIdx := (bdlCount - 1) as UInt8;
+    OutPortL((Ac97Nabmbar + AC97_PO_BDBAR) as UInt16, Ac97BdlPhys as UInt32);
+    OutPortB((Ac97Nabmbar + AC97_PO_LVI) as UInt16, lastIdx);
+    OutPortW((Ac97Nabmbar + AC97_PO_SR) as UInt16, $001C);
+    OutPortB((Ac97Nabmbar + AC97_PO_CR) as UInt16, $01);
+
+    Ac97Playing := true;
+    Ac97SampleRate := sampleRate;
+    Ac97LastSamples := (outBytes div 2) as UInt32;
+    Ac97LastChannels := numChannels;
+    Ac97LastBits := bitsPerSample;
+    Ac97PlayCount := Ac97PlayCount + 1;
+    return true;
+end Ac97PlayWavBuffer;
+
+function Ac97IsPresent return Bool is begin return Ac97Present; end Ac97IsPresent;
+function Ac97HasVra return Bool is begin return Ac97VraSupported; end Ac97HasVra;
+function Ac97GetNambar return UInt16 is begin return Ac97Nambar; end Ac97GetNambar;
+function Ac97GetNabmbar return UInt16 is begin return Ac97Nabmbar; end Ac97GetNabmbar;
+function Ac97GetSampleRate return UInt32 is begin return Ac97SampleRate; end Ac97GetSampleRate;
+function Ac97GetLastSamples return UInt32 is begin return Ac97LastSamples; end Ac97GetLastSamples;
+function Ac97GetPlayCount return UInt32 is begin return Ac97PlayCount; end Ac97GetPlayCount;
+
+end ac97.

@@ -7,7 +7,7 @@ unit ide;
 interface
 
 uses
-  vfs, fb, keyboard;
+  vfs, fb, keyboard, clipboard;
 
 const
   IDE_ACT_NONE = 0;
@@ -54,6 +54,9 @@ function IdeGetCurLine(): Int32;
 function IdeGetCurCol(): Int32;
 function IdeGetMode(): Int32;
 function IdeIsDirty(): Boolean;
+procedure IdeCopyLine();
+procedure IdeCutLine();
+procedure IdePaste();
 
 implementation
 
@@ -156,16 +159,17 @@ begin
     IdeClearLineSlot(i);
   end;
   IdeSetFilenameCStr(PChar('ide_app.dels'#0));
-  IdeSetLineCStr(0, PChar('program ideapp;'#0));
+  IdeSetLineCStr(0, PChar('module ide_app;'#0));
   IdeSetLineCStr(1, PChar('var x: Int64;'#0));
-  IdeSetLineCStr(2, PChar('begin'#0));
-  IdeSetLineCStr(3, PChar('    x := 42;'#0));
-  IdeSetLineCStr(4, PChar('    Print("[IDE] OK x=");'#0));
-  IdeSetLineCStr(5, PChar('    PrintDec(x);'#0));
-  IdeSetLineCStr(6, PChar('    PrintLn("");'#0));
-  IdeSetLineCStr(7, PChar('    Exit(x);'#0));
-  IdeSetLineCStr(8, PChar('end.'#0));
-  IdeLineCount := 9;
+  IdeSetLineCStr(2, PChar('program Main;'#0));
+  IdeSetLineCStr(3, PChar('begin'#0));
+  IdeSetLineCStr(4, PChar('    x := 42;'#0));
+  IdeSetLineCStr(5, PChar('    Print("[IDE] OK x=");'#0));
+  IdeSetLineCStr(6, PChar('    PrintDec(x);'#0));
+  IdeSetLineCStr(7, PChar('    PrintLn("");'#0));
+  IdeSetLineCStr(8, PChar('    Exit(x);'#0));
+  IdeSetLineCStr(9, PChar('end ide_app.'#0));
+  IdeLineCount := 10;
   IdeCurLine := 0;
   IdeCurCol := 0;
   IdeScrollLine := 0;
@@ -215,7 +219,7 @@ begin
   end;
   for i := 0 to (IdeFilenameLen - 1) do
   begin
-    IdeFilename[i] := DelSafeSpanAt_UInt8(pathSpan, PtrUInt(i), PChar('ide'#0), 378)^;
+    IdeFilename[i] := DelSafeSpanAt_UInt8(pathSpan, PtrUInt(i), PChar('ide'#0), 383)^;
   end;
   IdeFilename[IdeFilenameLen] := 0;
   lineIdx := 0;
@@ -315,7 +319,7 @@ begin
   end;
   // unsafe block
   begin
-    nodeIdx := VfsCreateAndWrite(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((IdeFilename)[0]), PtrUInt(Length(IdeFilename))), Int64(0), Int64(IdeFilenameLen), PChar('ide'#0), 462), PUInt8(PtrUInt(PtrUInt((@IdeFileBuf[0])))), PtrUInt(pos));
+    nodeIdx := VfsCreateAndWrite(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((IdeFilename)[0]), PtrUInt(Length(IdeFilename))), Int64(0), Int64(IdeFilenameLen), PChar('ide'#0), 467), PUInt8(PtrUInt(PtrUInt((@IdeFileBuf[0])))), PtrUInt(pos));
   end;
   if (nodeIdx < 0) then
   begin
@@ -427,29 +431,36 @@ var
 begin
   prefix := nil;
   FillChar(elfBuf, SizeOf(elfBuf), 0);
-  prefix := PChar('compile '#0);
+  if (((IdeFilenameLen > 2) and (IdeFilename[(IdeFilenameLen - 2)] = 46)) and (IdeFilename[(IdeFilenameLen - 1)] = 115)) then
+  begin
+    prefix := PChar('sasm '#0);
+  end
+  else
+  begin
+    prefix := PChar('compile '#0);
+  end;
   pos := 0;
   while (prefix[pos] <> #0) do
   begin
-    DelSafeSpanAt_UInt8(outBuf, PtrUInt(pos), PChar('ide'#0), 521)^ := UInt8(Ord(prefix[pos]));
+    DelSafeSpanAt_UInt8(outBuf, PtrUInt(pos), PChar('ide'#0), 532)^ := UInt8(Ord(prefix[pos]));
     pos := (pos + 1);
   end;
   for i := 0 to (IdeFilenameLen - 1) do
   begin
-    DelSafeSpanAt_UInt8(outBuf, PtrUInt(pos), PChar('ide'#0), 525)^ := IdeFilename[i];
+    DelSafeSpanAt_UInt8(outBuf, PtrUInt(pos), PChar('ide'#0), 536)^ := IdeFilename[i];
     pos := (pos + 1);
   end;
-  DelSafeSpanAt_UInt8(outBuf, PtrUInt(pos), PChar('ide'#0), 528)^ := 32;
+  DelSafeSpanAt_UInt8(outBuf, PtrUInt(pos), PChar('ide'#0), 539)^ := 32;
   pos := (pos + 1);
   elfLen := IdeBuildElfName(DelSafeMakeSpan_UInt8(@((elfBuf)[0]), PtrUInt(Length(elfBuf))));
   for i := 0 to (elfLen - 1) do
   begin
-    DelSafeSpanAt_UInt8(outBuf, PtrUInt(pos), PChar('ide'#0), 532)^ := elfBuf[i];
+    DelSafeSpanAt_UInt8(outBuf, PtrUInt(pos), PChar('ide'#0), 543)^ := elfBuf[i];
     pos := (pos + 1);
   end;
   if (pos < Int32(outBuf.len)) then
   begin
-    DelSafeSpanAt_UInt8(outBuf, PtrUInt(pos), PChar('ide'#0), 536)^ := 0;
+    DelSafeSpanAt_UInt8(outBuf, PtrUInt(pos), PChar('ide'#0), 547)^ := 0;
   end;
   Exit(pos);
 end;
@@ -468,18 +479,18 @@ begin
   pos := 0;
   while (prefix[pos] <> #0) do
   begin
-    DelSafeSpanAt_UInt8(outBuf, PtrUInt(pos), PChar('ide'#0), 552)^ := UInt8(Ord(prefix[pos]));
+    DelSafeSpanAt_UInt8(outBuf, PtrUInt(pos), PChar('ide'#0), 563)^ := UInt8(Ord(prefix[pos]));
     pos := (pos + 1);
   end;
   elfLen := IdeBuildElfName(DelSafeMakeSpan_UInt8(@((elfBuf)[0]), PtrUInt(Length(elfBuf))));
   for i := 0 to (elfLen - 1) do
   begin
-    DelSafeSpanAt_UInt8(outBuf, PtrUInt(pos), PChar('ide'#0), 557)^ := elfBuf[i];
+    DelSafeSpanAt_UInt8(outBuf, PtrUInt(pos), PChar('ide'#0), 568)^ := elfBuf[i];
     pos := (pos + 1);
   end;
   if (pos < Int32(outBuf.len)) then
   begin
-    DelSafeSpanAt_UInt8(outBuf, PtrUInt(pos), PChar('ide'#0), 561)^ := 0;
+    DelSafeSpanAt_UInt8(outBuf, PtrUInt(pos), PChar('ide'#0), 572)^ := 0;
   end;
   Exit(pos);
 end;
@@ -739,7 +750,7 @@ begin
       begin
         if (IdePromptLen > 0) then
         begin
-          IdeLoadFile(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((IdePromptBuf)[0]), PtrUInt(Length(IdePromptBuf))), Int64(0), Int64(IdePromptLen), PChar('ide'#0), 989));
+          IdeLoadFile(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((IdePromptBuf)[0]), PtrUInt(Length(IdePromptBuf))), Int64(0), Int64(IdePromptLen), PChar('ide'#0), 1132));
         end;
         IdeMode := IDE_MODE_EDIT;
       end
@@ -771,6 +782,30 @@ begin
   begin
     IdeSaveFile();
     Exit(IDE_ACT_NONE);
+  end
+  else
+  begin
+    if (code = 3) then
+    begin
+      IdeCopyLine();
+      Exit(IDE_ACT_NONE);
+    end
+    else
+    begin
+      if (code = 24) then
+      begin
+        IdeCutLine();
+        Exit(IDE_ACT_NONE);
+      end
+      else
+      begin
+        if (code = 22) then
+        begin
+          IdePaste();
+          Exit(IDE_ACT_NONE);
+        end;
+      end;
+    end;
   end;
   if (code = KEY_UP) then
   begin
@@ -988,6 +1023,106 @@ begin
   Exit(IdeDirty);
 end;
 
+procedure IdeCopyLine();
+var
+  base: Int32;
+  len: Int32;
+begin
+  if ((IdeCurLine < 0) or (IdeCurLine >= IdeLineCount)) then
+  begin
+    Exit;
+  end;
+  base := (IdeCurLine * IDE_LINE_COLS);
+  len := IdeLineLen[IdeCurLine];
+  // unsafe block
+  begin
+    ClipboardSet(PtrUInt((@IdeLines[base])), len);
+  end;
+  IdeSetStatus(PChar('Line copied.'#0));
+end;
+
+procedure IdeCutLine();
+var
+  r: Int32;
+  i: Int32;
+  dstBase: Int32;
+  srcBase: Int32;
+begin
+  IdeCopyLine();
+  if (IdeLineCount <= 1) then
+  begin
+    IdeClearLineSlot(0);
+    IdeCurCol := 0;
+  end
+  else
+  begin
+    r := IdeCurLine;
+    while (r < (IdeLineCount - 1)) do
+    begin
+      dstBase := (r * IDE_LINE_COLS);
+      srcBase := ((r + 1) * IDE_LINE_COLS);
+      for i := 0 to (IDE_LINE_COLS - 1) do
+      begin
+        IdeLines[(dstBase + i)] := IdeLines[(srcBase + i)];
+      end;
+      IdeLineLen[r] := IdeLineLen[(r + 1)];
+      r := (r + 1);
+    end;
+    IdeLineCount := (IdeLineCount - 1);
+    IdeClearLineSlot(IdeLineCount);
+    if (IdeCurLine >= IdeLineCount) then
+    begin
+      IdeCurLine := (IdeLineCount - 1);
+    end;
+    if (IdeCurCol > IdeLineLen[IdeCurLine]) then
+    begin
+      IdeCurCol := IdeLineLen[IdeCurLine];
+    end;
+  end;
+  IdeDirty := true;
+  IdeSetStatus(PChar('Line cut.'#0));
+end;
+
+procedure IdePaste();
+var
+  pasteBuf: array[0..63] of UInt8;
+  pLen: Int32;
+  i: Int32;
+  b: UInt8;
+  base: Int32;
+  len: Int32;
+  k: Int32;
+begin
+  FillChar(pasteBuf, SizeOf(pasteBuf), 0);
+  pLen := ClipboardGet(clipboard.TDelSafeSpan_UInt8(DelSafeMakeSpan_UInt8(@((pasteBuf)[0]), PtrUInt(Length(pasteBuf)))));
+  if (pLen <= 0) then
+  begin
+    Exit;
+  end;
+  base := (IdeCurLine * IDE_LINE_COLS);
+  i := 0;
+  while (i < pLen) do
+  begin
+    b := pasteBuf[i];
+    len := IdeLineLen[IdeCurLine];
+    if (((b >= 32) and (b <= 126)) and (len < (IDE_LINE_COLS - 1))) then
+    begin
+      k := len;
+      while (k > IdeCurCol) do
+      begin
+        IdeLines[(base + k)] := IdeLines[((base + k) - 1)];
+        k := (k - 1);
+      end;
+      IdeLines[(base + IdeCurCol)] := b;
+      IdeLineLen[IdeCurLine] := (len + 1);
+      IdeCurCol := (IdeCurCol + 1);
+      IdeDirty := true;
+    end;
+    i := (i + 1);
+  end;
+  IdeSetStatus(PChar('Pasted from clipboard.'#0));
+end;
+
 procedure IdeSetStatus(const msg: PChar);
 var
   i: Int32;
@@ -1184,12 +1319,19 @@ begin
   if ((((((stemLen > 5) and (IdeFilename[(stemLen - 5)] = 46)) and (IdeFilename[(stemLen - 4)] = 100)) and (IdeFilename[(stemLen - 3)] = 101)) and (IdeFilename[(stemLen - 2)] = 108)) and (IdeFilename[(stemLen - 1)] = 115)) then
   begin
     stemLen := (stemLen - 5);
+  end
+  else
+  begin
+    if (((stemLen > 2) and (IdeFilename[(stemLen - 2)] = 46)) and (IdeFilename[(stemLen - 1)] = 115)) then
+    begin
+      stemLen := (stemLen - 2);
+    end;
   end;
   pos := 0;
   i := 0;
   while ((i < stemLen) and (pos < (Int32(outBuf.len) - 5))) do
   begin
-    DelSafeSpanAt_UInt8(outBuf, PtrUInt(pos), PChar('ide'#0), 496)^ := IdeFilename[i];
+    DelSafeSpanAt_UInt8(outBuf, PtrUInt(pos), PChar('ide'#0), 503)^ := IdeFilename[i];
     pos := (pos + 1);
     i := (i + 1);
   end;
@@ -1197,7 +1339,7 @@ begin
   i := 0;
   while (ext[i] <> #0) do
   begin
-    DelSafeSpanAt_UInt8(outBuf, PtrUInt(pos), PChar('ide'#0), 503)^ := UInt8(Ord(ext[i]));
+    DelSafeSpanAt_UInt8(outBuf, PtrUInt(pos), PChar('ide'#0), 510)^ := UInt8(Ord(ext[i]));
     pos := (pos + 1);
     i := (i + 1);
   end;
@@ -1292,6 +1434,34 @@ begin
   begin
     Exit(IDE_KW_FG);
   end;
+  if IdeTokEq(base, startCol, tokLen, PChar('downto'#0)) then
+  begin
+    Exit(IDE_KW_FG);
+  end;
+  if IdeTokEq(base, startCol, tokLen, PChar('array'#0)) then
+  begin
+    Exit(IDE_KW_FG);
+  end;
+  if IdeTokEq(base, startCol, tokLen, PChar('of'#0)) then
+  begin
+    Exit(IDE_KW_FG);
+  end;
+  if IdeTokEq(base, startCol, tokLen, PChar('asm'#0)) then
+  begin
+    Exit(IDE_KW_FG);
+  end;
+  if IdeTokEq(base, startCol, tokLen, PChar('shl'#0)) then
+  begin
+    Exit(IDE_KW_FG);
+  end;
+  if IdeTokEq(base, startCol, tokLen, PChar('shr'#0)) then
+  begin
+    Exit(IDE_KW_FG);
+  end;
+  if IdeTokEq(base, startCol, tokLen, PChar('xor'#0)) then
+  begin
+    Exit(IDE_KW_FG);
+  end;
   if IdeTokEq(base, startCol, tokLen, PChar('return'#0)) then
   begin
     Exit(IDE_KW_FG);
@@ -1348,6 +1518,62 @@ begin
   begin
     Exit(IDE_KW_FG);
   end;
+  if IdeTokEq(base, startCol, tokLen, PChar('extern'#0)) then
+  begin
+    Exit(IDE_KW_FG);
+  end;
+  if IdeTokEq(base, startCol, tokLen, PChar('export'#0)) then
+  begin
+    Exit(IDE_KW_FG);
+  end;
+  if IdeTokEq(base, startCol, tokLen, PChar('global'#0)) then
+  begin
+    Exit(IDE_KW_FG);
+  end;
+  if IdeTokEq(base, startCol, tokLen, PChar('Main'#0)) then
+  begin
+    Exit(IDE_KW_FG);
+  end;
+  if IdeTokEq(base, startCol, tokLen, PChar('mov'#0)) then
+  begin
+    Exit(IDE_KW_FG);
+  end;
+  if IdeTokEq(base, startCol, tokLen, PChar('lea'#0)) then
+  begin
+    Exit(IDE_KW_FG);
+  end;
+  if IdeTokEq(base, startCol, tokLen, PChar('call'#0)) then
+  begin
+    Exit(IDE_KW_FG);
+  end;
+  if IdeTokEq(base, startCol, tokLen, PChar('jmp'#0)) then
+  begin
+    Exit(IDE_KW_FG);
+  end;
+  if IdeTokEq(base, startCol, tokLen, PChar('ret'#0)) then
+  begin
+    Exit(IDE_KW_FG);
+  end;
+  if IdeTokEq(base, startCol, tokLen, PChar('push'#0)) then
+  begin
+    Exit(IDE_KW_FG);
+  end;
+  if IdeTokEq(base, startCol, tokLen, PChar('pop'#0)) then
+  begin
+    Exit(IDE_KW_FG);
+  end;
+  if IdeTokEq(base, startCol, tokLen, PChar('int'#0)) then
+  begin
+    Exit(IDE_KW_FG);
+  end;
+  if IdeTokEq(base, startCol, tokLen, PChar('db'#0)) then
+  begin
+    Exit(IDE_KW_FG);
+  end;
+  if IdeTokEq(base, startCol, tokLen, PChar('dq'#0)) then
+  begin
+    Exit(IDE_KW_FG);
+  end;
   if IdeTokEq(base, startCol, tokLen, PChar('Print'#0)) then
   begin
     Exit(IDE_BUILTIN_FG);
@@ -1357,6 +1583,106 @@ begin
     Exit(IDE_BUILTIN_FG);
   end;
   if IdeTokEq(base, startCol, tokLen, PChar('PrintDec'#0)) then
+  begin
+    Exit(IDE_BUILTIN_FG);
+  end;
+  if IdeTokEq(base, startCol, tokLen, PChar('PrintHex'#0)) then
+  begin
+    Exit(IDE_BUILTIN_FG);
+  end;
+  if IdeTokEq(base, startCol, tokLen, PChar('Syscall'#0)) then
+  begin
+    Exit(IDE_BUILTIN_FG);
+  end;
+  if IdeTokEq(base, startCol, tokLen, PChar('GetPid'#0)) then
+  begin
+    Exit(IDE_BUILTIN_FG);
+  end;
+  if IdeTokEq(base, startCol, tokLen, PChar('Uptime'#0)) then
+  begin
+    Exit(IDE_BUILTIN_FG);
+  end;
+  if IdeTokEq(base, startCol, tokLen, PChar('Sleep'#0)) then
+  begin
+    Exit(IDE_BUILTIN_FG);
+  end;
+  if IdeTokEq(base, startCol, tokLen, PChar('Beep'#0)) then
+  begin
+    Exit(IDE_BUILTIN_FG);
+  end;
+  if IdeTokEq(base, startCol, tokLen, PChar('Yield'#0)) then
+  begin
+    Exit(IDE_BUILTIN_FG);
+  end;
+  if IdeTokEq(base, startCol, tokLen, PChar('Rdtsc'#0)) then
+  begin
+    Exit(IDE_BUILTIN_FG);
+  end;
+  if IdeTokEq(base, startCol, tokLen, PChar('TimeYear'#0)) then
+  begin
+    Exit(IDE_BUILTIN_FG);
+  end;
+  if IdeTokEq(base, startCol, tokLen, PChar('TimeMonth'#0)) then
+  begin
+    Exit(IDE_BUILTIN_FG);
+  end;
+  if IdeTokEq(base, startCol, tokLen, PChar('TimeDay'#0)) then
+  begin
+    Exit(IDE_BUILTIN_FG);
+  end;
+  if IdeTokEq(base, startCol, tokLen, PChar('TimeHour'#0)) then
+  begin
+    Exit(IDE_BUILTIN_FG);
+  end;
+  if IdeTokEq(base, startCol, tokLen, PChar('TimeMin'#0)) then
+  begin
+    Exit(IDE_BUILTIN_FG);
+  end;
+  if IdeTokEq(base, startCol, tokLen, PChar('TimeSec'#0)) then
+  begin
+    Exit(IDE_BUILTIN_FG);
+  end;
+  if IdeTokEq(base, startCol, tokLen, PChar('FbWidth'#0)) then
+  begin
+    Exit(IDE_BUILTIN_FG);
+  end;
+  if IdeTokEq(base, startCol, tokLen, PChar('FbHeight'#0)) then
+  begin
+    Exit(IDE_BUILTIN_FG);
+  end;
+  if IdeTokEq(base, startCol, tokLen, PChar('FbPixel'#0)) then
+  begin
+    Exit(IDE_BUILTIN_FG);
+  end;
+  if IdeTokEq(base, startCol, tokLen, PChar('FbBlit'#0)) then
+  begin
+    Exit(IDE_BUILTIN_FG);
+  end;
+  if IdeTokEq(base, startCol, tokLen, PChar('AddrOf'#0)) then
+  begin
+    Exit(IDE_BUILTIN_FG);
+  end;
+  if IdeTokEq(base, startCol, tokLen, PChar('Peek8'#0)) then
+  begin
+    Exit(IDE_BUILTIN_FG);
+  end;
+  if IdeTokEq(base, startCol, tokLen, PChar('Poke8'#0)) then
+  begin
+    Exit(IDE_BUILTIN_FG);
+  end;
+  if IdeTokEq(base, startCol, tokLen, PChar('Peek32'#0)) then
+  begin
+    Exit(IDE_BUILTIN_FG);
+  end;
+  if IdeTokEq(base, startCol, tokLen, PChar('Poke32'#0)) then
+  begin
+    Exit(IDE_BUILTIN_FG);
+  end;
+  if IdeTokEq(base, startCol, tokLen, PChar('Peek64'#0)) then
+  begin
+    Exit(IDE_BUILTIN_FG);
+  end;
+  if IdeTokEq(base, startCol, tokLen, PChar('Poke64'#0)) then
   begin
     Exit(IDE_BUILTIN_FG);
   end;

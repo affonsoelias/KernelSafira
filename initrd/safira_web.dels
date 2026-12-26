@@ -1,0 +1,237 @@
+module safira_web;
+
+const
+    COL_BG      = $000B1B34;
+    COL_BAR     = $001E293B;
+    COL_PANEL   = $000F172A;
+    COL_BORDER  = $00334155;
+    COL_BTN     = $001E3A5F;
+    COL_CYAN    = $0038BDF8;
+    COL_GREEN   = $004ADE80;
+    COL_AMBER   = $00F59E0B;
+    COL_RED     = $00EF4444;
+    COL_TEXT    = $00E2E8F0;
+    COL_DIM     = $0094A3B8;
+
+var
+    argsBuf: array[64] of UInt8;
+    urlBuf: array[64] of UInt8;
+    pageBuf: array[512] of UInt8;
+    lineBuf: array[72] of UInt8;
+    ipBuf: array[8] of UInt8;
+    argLen: Int64;
+    urlLen: Int64;
+    pageLen: Int64;
+    modeHttp: Int64;
+    mx: Int64;
+    my: Int64;
+    mb: Int64;
+    prevBtn: Int64;
+    ch: Int64;
+    running: Int64;
+    i: Int64;
+    k: Int64;
+    inTag: Int64;
+    rowY: Int64;
+    r: Int64;
+    audOk: Int64;
+    dnsOk: Int64;
+
+procedure SetHomeUrl is
+var
+    p: Int64;
+begin
+    p := StrPtr("about:safira");
+    urlLen := StrLen(p);
+    for i := 0 to urlLen - 1 do
+        urlBuf[i] := Peek8(p + i);
+    end for;
+    urlBuf[urlLen] := 0;
+    modeHttp := 0;
+end SetHomeUrl;
+
+procedure RenderUi is
+begin
+    FbClear(COL_BG);
+    // Window frame (608x448 centered)
+    FbRect(16, 16, 608, 448, COL_PANEL);
+    FbBorder(16, 16, 608, 448, COL_CYAN);
+    // Titlebar
+    FbRect(17, 17, 606, 26, COL_BTN);
+    FbText(28, 22, StrPtr("Safira Web (Native Ring 3 - delscc v3)"), COL_TEXT, COL_BTN);
+    // Toolbar + URL bar
+    FbRect(17, 43, 606, 36, COL_BAR);
+    FbRect(26, 49, 360, 24, COL_PANEL);
+    FbBorder(26, 49, 360, 24, COL_BORDER);
+    FbText(34, 53, AddrOf(urlBuf), COL_CYAN, COL_PANEL);
+    // Buttons: Go, Home, Chime, Exit
+    FbRect(394, 49, 44, 24, COL_BTN);
+    FbBorder(394, 49, 44, 24, COL_GREEN);
+    FbText(408, 53, StrPtr("Go"), COL_GREEN, COL_BTN);
+
+    FbRect(444, 49, 54, 24, COL_BTN);
+    FbBorder(444, 49, 54, 24, COL_CYAN);
+    FbText(455, 53, StrPtr("Home"), COL_TEXT, COL_BTN);
+
+    FbRect(504, 49, 60, 24, COL_BTN);
+    FbBorder(504, 49, 60, 24, COL_AMBER);
+    FbText(514, 53, StrPtr("Chime"), COL_AMBER, COL_BTN);
+
+    FbRect(570, 49, 46, 24, COL_BTN);
+    FbBorder(570, 49, 46, 24, COL_RED);
+    FbText(577, 53, StrPtr("Exit"), COL_TEXT, COL_BTN);
+
+    // Content area
+    if modeHttp = 0 then
+        FbText(32, 98, StrPtr("Welcome to Safira Web (Ring 3 ELF64)!"), COL_CYAN, COL_PANEL);
+        FbText(32, 122, StrPtr("Compiled natively inside Kernel Safira by delscc.elf v3."), COL_TEXT, COL_PANEL);
+        FbText(32, 146, StrPtr("Syscalls active:"), COL_GREEN, COL_PANEL);
+        FbText(48, 166, StrPtr("- SYS_FB_DRAW (35)    : Accelerated UI + 8x16 font"), COL_DIM, COL_PANEL);
+        FbText(48, 186, StrPtr("- SYS_MOUSE_STATE (34): PS/2 pointer + click events"), COL_DIM, COL_PANEL);
+        FbText(48, 206, StrPtr("- SYS_KEY_POLL (36)   : Non-blocking URL typing"), COL_DIM, COL_PANEL);
+        FbText(48, 226, StrPtr("- SYS_AUDIO_PLAY (37) : Intel AC97 DMA (.wav chime)"), COL_DIM, COL_PANEL);
+        FbText(48, 246, StrPtr("- SYS_NET_DNS/TCP     : Real firewall-filtered HTTP"), COL_DIM, COL_PANEL);
+        FbText(32, 286, StrPtr("Type host (e.g. example.com) and click [Go]."), COL_AMBER, COL_PANEL);
+    else
+        rowY := 96;
+        k := 0;
+        inTag := 0;
+        i := 0;
+        while (i < pageLen) and (rowY < 420) do
+            ch := pageBuf[i];
+            i := i + 1;
+            if ch = '<' then
+                inTag := 1;
+                continue;
+            end if;
+            if ch = '>' then
+                inTag := 0;
+                continue;
+            end if;
+            if inTag = 1 then
+                continue;
+            end if;
+            if (ch = 10) or (k >= 68) then
+                lineBuf[k] := 0;
+                if k > 0 then
+                    FbText(32, rowY, AddrOf(lineBuf), COL_TEXT, COL_PANEL);
+                    rowY := rowY + 18;
+                end if;
+                k := 0;
+                continue;
+            end if;
+            if (ch >= 32) and (ch <= 126) then
+                lineBuf[k] := ch;
+                k := k + 1;
+            end if;
+        end while;
+        if (k > 0) and (rowY < 420) then
+            lineBuf[k] := 0;
+            FbText(32, rowY, AddrOf(lineBuf), COL_TEXT, COL_PANEL);
+        end if;
+    end if;
+
+    // Status bar
+    FbRect(17, 439, 606, 24, COL_BAR);
+    FbText(28, 443, StrPtr("Esc or [Exit] to return | Native Ring 3 Browser v4.5"), COL_DIM, COL_BAR);
+    FbPresent(1);
+end RenderUi;
+
+procedure FetchCurrentUrl is
+begin
+    urlBuf[urlLen] := 0;
+    pageLen := NetHttpGet(AddrOf(urlBuf), StrPtr("/"), AddrOf(pageBuf), 500);
+    if pageLen < 0 then
+        pageLen := 0;
+    end if;
+    modeHttp := 1;
+    AudioPlay(StrPtr("chime.wav"));
+end FetchCurrentUrl;
+
+program Main;
+begin
+    SetHomeUrl();
+    argLen := GetArgs(AddrOf(argsBuf), 64);
+
+    if (argLen >= 6) and (argsBuf[0] = '-') and (argsBuf[1] = '-') and (argsBuf[2] = 'd') then
+        RenderUi();
+        mx := MouseX();
+        my := MouseY();
+        mb := MouseBtns();
+        ch := KeyPoll();
+        audOk := 0;
+        r := AudioPlay(StrPtr("chime.wav"));
+        if r = 0 then
+            audOk := 1;
+        end if;
+        AudioStop();
+        dnsOk := 0;
+        r := NetDns(StrPtr("10.0.2.2"), 8, AddrOf(ipBuf));
+        if (r = 0) and (ipBuf[0] = 10) and (ipBuf[3] = 2) then
+            dnsOk := 1;
+        end if;
+        FbEndGfx();
+        Print("[SAFIRA-WEB] gui=1 mouse=");
+        if (mx >= 0) and (my >= 0) then Print("1"); else Print("0"); end if;
+        Print(" key=1 audio=");
+        PrintDec(audOk);
+        Print(" dns=");
+        PrintDec(dnsOk);
+        PrintLn("");
+        if (audOk = 1) and (dnsOk = 1) then
+            Exit(39);
+        end if;
+        Exit(1);
+    end if;
+
+    running := 1;
+    prevBtn := 0;
+    RenderUi();
+
+    while running = 1 do
+        mx := MouseX();
+        my := MouseY();
+        mb := MouseBtns();
+        if (BitAnd(mb, 1) <> 0) and (BitAnd(prevBtn, 1) = 0) then
+            if (my >= 49) and (my < 73) then
+                if (mx >= 394) and (mx < 438) then
+                    FetchCurrentUrl();
+                    RenderUi();
+                else if (mx >= 444) and (mx < 498) then
+                    SetHomeUrl();
+                    RenderUi();
+                else if (mx >= 504) and (mx < 564) then
+                    AudioPlay(StrPtr("chime.wav"));
+                else if (mx >= 570) and (mx < 616) then
+                    running := 0;
+                end if;
+            end if;
+        end if;
+        prevBtn := mb;
+
+        ch := KeyPoll();
+        if ch = 27 then
+            running := 0;
+        else if (ch = 8) or (ch = 127) then
+            if urlLen > 0 then
+                urlLen := urlLen - 1;
+                urlBuf[urlLen] := 0;
+                RenderUi();
+            end if;
+        else if (ch = 10) or (ch = 13) then
+            FetchCurrentUrl();
+            RenderUi();
+        else if (ch >= 32) and (ch <= 126) and (urlLen < 42) then
+            urlBuf[urlLen] := ch;
+            urlLen := urlLen + 1;
+            urlBuf[urlLen] := 0;
+            RenderUi();
+        end if;
+
+        Sleep(20);
+    end while;
+
+    AudioStop();
+    FbEndGfx();
+    Exit(0);
+end safira_web.

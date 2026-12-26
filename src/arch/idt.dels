@@ -5,6 +5,7 @@ interface
 import ports;
 import pic;
 import pit;
+import speaker;
 import keyboard;
 import mouse;
 import serial;
@@ -181,6 +182,7 @@ begin
         HaltForever();
     else if vec = 32 then
         PitOnTick();
+        SpeakerOnTick();
         if ApicIsIoApicActive() then
             ApicSendEoi();
         else

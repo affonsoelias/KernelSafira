@@ -27,7 +27,7 @@ static inline DelSafeSpan_UInt8 DelSafeSubSpan_UInt8(DelSafeSpan_UInt8 s, int64_
     return (DelSafeSpan_UInt8){ (len > 0) ? (s.ptr + (size_t)start) : NULL, (size_t)len };
 }
 
-static TVfsNode VfsNodes[64];
+static TVfsNode VfsNodes[96];
 static int32_t VfsCount;
 static DelSafeCFn_P4_DED78E1C VfsCreateFn;
 static DelSafeCFn_P1_D28C2F06 VfsRemoveFn;

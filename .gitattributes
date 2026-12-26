@@ -9,6 +9,9 @@
 *.dels linguist-detectable=true
 *.dels linguist-language=Pascal
 
+# Ensure Unix shell scripts keep LF line endings on Linux and macOS
+*.sh text eol=lf
+
 # Exclude transpiled outputs and build artifacts from repository language statistics
 generated/** linguist-generated=true
 generated_c/** linguist-generated=true

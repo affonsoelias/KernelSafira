@@ -1,0 +1,438 @@
+module taskmgr;
+
+interface
+
+import fb;
+import pmm;
+import apic;
+import sched;
+import pit;
+
+const
+    TASKMGR_ACT_NONE       = 0;
+    TASKMGR_ACT_SPAWN_DEMO = 1;
+
+procedure TaskMgrInit;
+procedure TaskMgrRender(wx: Int32; wy: Int32; ww: Int32; wh: Int32; focused: Bool);
+function TaskMgrHandleClick(wx: Int32; wy: Int32; ww: Int32; wh: Int32; mx: Int32; my: Int32) return Int32;
+function TaskMgrGetSelectedTid return Int32;
+function TaskMgrGetVisibleCount return Int32;
+
+implementation
+
+const
+    TM_PANEL_BG   = $00111C2E;
+    TM_BAR_BG     = $001E293B;
+    TM_BTN_BG     = $001E293B;
+    TM_ROW_SEL    = $001E3A5F;
+    TM_BORDER     = $00334155;
+    TM_TEXT_FG    = $00E2E8F0;
+    TM_TEXT_DIM   = $0094A3B8;
+    TM_ACCENT     = $0038BDF8;
+    TM_GREEN      = $004ADE80;
+    TM_AMBER      = $00F59E0B;
+    TM_RED        = $00EF4444;
+    TM_MAX_VIS    = 8;
+
+var
+    TmSelectedTid: Int32;
+    TmStatusBuf: array[64] of UInt8;
+    TmStatusLen: Int32;
+    TmStatusIsErr: Bool;
+    TmVisibleRows: array[16] of Int32;
+    TmVisibleCount: Int32;
+
+procedure TmSetStatus(msg: CStr; isErr: Bool) is
+var
+    i: Int32;
+begin
+    i := 0;
+    while (msg[i] <> '\0') and (i < 63) do
+        TmStatusBuf[i] := msg[i] as UInt8;
+        i := i + 1;
+    end while;
+    TmStatusBuf[i] := 0;
+    TmStatusLen := i;
+    TmStatusIsErr := isErr;
+end TmSetStatus;
+
+procedure TmSetStatusWithTid(prefix: CStr; tid: Int32; isErr: Bool) is
+var
+    i: Int32;
+    t: Int32;
+    tmp: array[12] of UInt8 := Default(array[12] of UInt8);
+    tLen: Int32;
+begin
+    i := 0;
+    while (prefix[i] <> '\0') and (i < 50) do
+        TmStatusBuf[i] := prefix[i] as UInt8;
+        i := i + 1;
+    end while;
+    if tid < 0 then
+        TmStatusBuf[i] := '-' as UInt8;
+        i := i + 1;
+        t := -tid;
+    else
+        t := tid;
+    end if;
+    if t = 0 then
+        TmStatusBuf[i] := '0' as UInt8;
+        i := i + 1;
+    else
+        tLen := 0;
+        while (t > 0) and (tLen < 12) do
+            tmp[tLen] := (48 + (t mod 10)) as UInt8;
+            t := t div 10;
+            tLen := tLen + 1;
+        end while;
+        while (tLen > 0) and (i < 63) do
+            tLen := tLen - 1;
+            TmStatusBuf[i] := tmp[tLen];
+            i := i + 1;
+        end while;
+    end if;
+    TmStatusBuf[i] := 0;
+    TmStatusLen := i;
+    TmStatusIsErr := isErr;
+end TmSetStatusWithTid;
+
+procedure TaskMgrRefreshList is
+var
+    tid: Int32;
+    foundSel: Bool;
+begin
+    TmVisibleCount := 0;
+    foundSel := false;
+    tid := 0;
+    while tid < MAX_TASKS do
+        if SchedGetTaskState(tid) <> TASK_UNUSED then
+            TmVisibleRows[TmVisibleCount] := tid;
+            if tid = TmSelectedTid then
+                foundSel := true;
+            end if;
+            TmVisibleCount := TmVisibleCount + 1;
+        end if;
+        tid := tid + 1;
+    end while;
+    if (not foundSel) and (TmVisibleCount > 0) then
+        TmSelectedTid := TmVisibleRows[0];
+    end if;
+end TaskMgrRefreshList;
+
+procedure TaskMgrInit is
+begin
+    TmSelectedTid := 0;
+    TmStatusIsErr := false;
+    TmSetStatus("Ready. Select a task to inspect.", false);
+    TaskMgrRefreshList();
+end TaskMgrInit;
+
+function TaskMgrGetSelectedTid return Int32 is
+begin
+    return TmSelectedTid;
+end TaskMgrGetSelectedTid;
+
+function TaskMgrGetVisibleCount return Int32 is
+begin
+    return TmVisibleCount;
+end TaskMgrGetVisibleCount;
+
+function TmBufStr(buf: Span<UInt8>; pos: Int32; s: CStr) return Int32 is
+var
+    p: Int32;
+    i: Int32;
+    cap: Int32;
+begin
+    p := pos;
+    cap := (buf.len as Int32) - 1;
+    i := 0;
+    while (s[i] <> '\0') and (p < cap) do
+        buf[p] := s[i] as UInt8;
+        p := p + 1;
+        i := i + 1;
+    end while;
+    buf[p] := 0;
+    return p;
+end TmBufStr;
+
+function TmBufDec(buf: Span<UInt8>; pos: Int32; val: UInt64) return Int32 is
+var
+    p: Int32;
+    cap: Int32;
+    tmp: array[20] of UInt8 := Default(array[20] of UInt8);
+    tLen: Int32;
+    n: UInt64;
+begin
+    p := pos;
+    cap := (buf.len as Int32) - 1;
+    if val = 0 then
+        if p < cap then
+            buf[p] := '0' as UInt8;
+            p := p + 1;
+            buf[p] := 0;
+        end if;
+        return p;
+    end if;
+    n := val;
+    tLen := 0;
+    while (n > 0) and (tLen < 20) do
+        tmp[tLen] := (48 + (n mod 10)) as UInt8;
+        n := n div 10;
+        tLen := tLen + 1;
+    end while;
+    while (tLen > 0) and (p < cap) do
+        tLen := tLen - 1;
+        buf[p] := tmp[tLen];
+        p := p + 1;
+    end while;
+    buf[p] := 0;
+    return p;
+end TmBufDec;
+
+procedure TmDrawBuf(px: Int32; py: Int32; buf: Span<UInt8>; len: Int32; maxChars: Int32; fg: UInt32; bg: UInt32) is
+var
+    i: Int32;
+    lim: Int32;
+begin
+    lim := len;
+    if lim > maxChars then lim := maxChars; end if;
+    i := 0;
+    while i < lim do
+        FbDrawChar(px + (i * 8), py, buf[i] as Char, fg, bg);
+        i := i + 1;
+    end while;
+end TmDrawBuf;
+
+procedure TmDrawBtn(bx: Int32; by: Int32; bw: Int32; bh: Int32; label: CStr; borderCol: UInt32; fgCol: UInt32) is
+var
+    len: Int32;
+    tx: Int32;
+    ty: Int32;
+begin
+    FbFillRect(bx, by, bw, bh, TM_BTN_BG);
+    FbDrawRectBorder(bx, by, bw, bh, borderCol);
+    len := 0;
+    while label[len] <> '\0' do
+        len := len + 1;
+    end while;
+    tx := bx + ((bw - (len * 8)) div 2);
+    ty := by + ((bh - 16) div 2);
+    FbDrawText(tx, ty, label, fgCol, TM_BTN_BG);
+end TmDrawBtn;
+
+function TmStateName(st: UInt32) return CStr is
+begin
+    if st = TASK_READY then return "READY"; end if;
+    if st = TASK_RUNNING then return "RUN  "; end if;
+    if st = TASK_FINISHED then return "DONE "; end if;
+    if st = TASK_SLEEPING then return "SLEEP"; end if;
+    if st = TASK_BLOCKED then return "BLOCK"; end if;
+    if st = TASK_EXITING then return "EXIT "; end if;
+    return "-----";
+end TmStateName;
+
+function TmStateColor(st: UInt32) return UInt32 is
+begin
+    if st = TASK_RUNNING then return TM_GREEN; end if;
+    if st = TASK_READY then return TM_ACCENT; end if;
+    if st = TASK_FINISHED then return TM_TEXT_DIM; end if;
+    if st = TASK_SLEEPING then return TM_AMBER; end if;
+    if st = TASK_BLOCKED then return TM_AMBER; end if;
+    return TM_RED;
+end TmStateColor;
+
+procedure TaskMgrRender(wx: Int32; wy: Int32; ww: Int32; wh: Int32; focused: Bool) is
+var
+    totalKb: UInt64;
+    usedKb: UInt64;
+    ramPct: Int32;
+    ramFillW: Int32;
+    ramCol: UInt32;
+    actTasks: UInt32;
+    taskFillW: Int32;
+    lineBuf: array[64] of UInt8 := Default(array[64] of UInt8);
+    pos: Int32;
+    row: Int32;
+    tid: Int32;
+    ry: Int32;
+    rowBg: UInt32;
+    st: UInt32;
+    ec: Int32;
+    colFg: UInt32;
+    sbY: Int32;
+    stFg: UInt32;
+    uptimeS: UInt64;
+begin
+    TaskMgrRefreshList();
+
+    // Top resource gauges panel
+    FbFillRect(wx + 8, wy + 28, ww - 16, 58, TM_PANEL_BG);
+    FbDrawRectBorder(wx + 8, wy + 28, ww - 16, 58, TM_BORDER);
+
+    totalKb := (PmmGetTotalFrames() as UInt64) * 4;
+    usedKb := (PmmGetUsedFrames() as UInt64) * 4;
+    ramPct := 0;
+    if totalKb > 0 then
+        ramPct := ((usedKb * 100) div totalKb) as Int32;
+    end if;
+    if ramPct > 100 then ramPct := 100; end if;
+    ramCol := TM_ACCENT;
+    if ramPct >= 80 then
+        ramCol := TM_RED;
+    else if ramPct >= 55 then
+        ramCol := TM_AMBER;
+    end if;
+
+    pos := TmBufStr(SpanFromArray(lineBuf), 0, "RAM:");
+    pos := TmBufDec(SpanFromArray(lineBuf), pos, usedKb div 1024);
+    pos := TmBufStr(SpanFromArray(lineBuf), pos, "/");
+    pos := TmBufDec(SpanFromArray(lineBuf), pos, totalKb div 1024);
+    pos := TmBufStr(SpanFromArray(lineBuf), pos, "MB (");
+    pos := TmBufDec(SpanFromArray(lineBuf), pos, ramPct as UInt64);
+    pos := TmBufStr(SpanFromArray(lineBuf), pos, "%)");
+    TmDrawBuf(wx + 14, wy + 31, SpanFromArray(lineBuf), pos, 24, TM_TEXT_FG, TM_PANEL_BG);
+
+    FbFillRect(wx + 14, wy + 49, 196, 12, TM_BAR_BG);
+    ramFillW := (194 * ramPct) div 100;
+    if ramFillW > 0 then
+        FbFillRect(wx + 15, wy + 50, ramFillW, 10, ramCol);
+    end if;
+    FbDrawRectBorder(wx + 14, wy + 49, 196, 12, TM_BORDER);
+
+    actTasks := SchedGetActiveTaskCount();
+    pos := TmBufStr(SpanFromArray(lineBuf), 0, "CPUs:");
+    pos := TmBufDec(SpanFromArray(lineBuf), pos, ApicGetOnlineCpuCount() as UInt64);
+    pos := TmBufStr(SpanFromArray(lineBuf), pos, " Tasks:");
+    pos := TmBufDec(SpanFromArray(lineBuf), pos, actTasks as UInt64);
+    pos := TmBufStr(SpanFromArray(lineBuf), pos, "/16");
+    TmDrawBuf(wx + 230, wy + 31, SpanFromArray(lineBuf), pos, 25, TM_TEXT_FG, TM_PANEL_BG);
+
+    FbFillRect(wx + 230, wy + 49, 200, 12, TM_BAR_BG);
+    taskFillW := (198 * (actTasks as Int32)) div MAX_TASKS;
+    if taskFillW > 198 then taskFillW := 198; end if;
+    if taskFillW > 0 then
+        FbFillRect(wx + 231, wy + 50, taskFillW, 10, TM_GREEN);
+    end if;
+    FbDrawRectBorder(wx + 230, wy + 49, 200, 12, TM_BORDER);
+
+    uptimeS := PitGetTicks() div 100;
+    pos := TmBufStr(SpanFromArray(lineBuf), 0, "SW:");
+    pos := TmBufDec(SpanFromArray(lineBuf), pos, SchedGetCoopSwitches());
+    pos := TmBufStr(SpanFromArray(lineBuf), pos, "/");
+    pos := TmBufDec(SpanFromArray(lineBuf), pos, SchedGetPreemptSwitches());
+    pos := TmBufStr(SpanFromArray(lineBuf), pos, " FPU:");
+    pos := TmBufDec(SpanFromArray(lineBuf), pos, SchedGetFpuSwitches());
+    pos := TmBufStr(SpanFromArray(lineBuf), pos, " UP:");
+    pos := TmBufDec(SpanFromArray(lineBuf), pos, uptimeS);
+    pos := TmBufStr(SpanFromArray(lineBuf), pos, "s");
+    TmDrawBuf(wx + 14, wy + 66, SpanFromArray(lineBuf), pos, 52, TM_TEXT_DIM, TM_PANEL_BG);
+
+    // Action toolbar
+    TmDrawBtn(wx + 10, wy + 92, 88, 24, "End Task", TM_RED, TM_RED);
+    TmDrawBtn(wx + 104, wy + 92, 64, 24, "Reap", TM_AMBER, TM_TEXT_FG);
+    TmDrawBtn(wx + 174, wy + 92, 104, 24, "Spawn Demo", TM_GREEN, TM_GREEN);
+    TmDrawBtn(wx + 284, wy + 92, 78, 24, "Refresh", TM_ACCENT, TM_TEXT_FG);
+
+    // Table header
+    FbFillRect(wx + 8, wy + 122, ww - 16, 18, TM_BAR_BG);
+    FbDrawText(wx + 14, wy + 123, "ID   RING  STATE   CPU  TICKS     EXIT", TM_ACCENT, TM_BAR_BG);
+
+    // Task rows
+    row := 0;
+    while (row < TmVisibleCount) and (row < TM_MAX_VIS) do
+        tid := TmVisibleRows[row];
+        ry := wy + 142 + (row * 18);
+        if tid = TmSelectedTid then
+            rowBg := TM_ROW_SEL;
+        else
+            rowBg := TM_PANEL_BG;
+        end if;
+        FbFillRect(wx + 8, ry, ww - 16, 17, rowBg);
+
+        pos := TmBufStr(SpanFromArray(lineBuf), 0, "#");
+        pos := TmBufDec(SpanFromArray(lineBuf), pos, tid as UInt64);
+        TmDrawBuf(wx + 14, ry + 1, SpanFromArray(lineBuf), pos, 4, TM_TEXT_FG, rowBg);
+
+        if SchedIsTaskUser(tid) then
+            FbDrawText(wx + 54, ry + 1, "R3", TM_GREEN, rowBg);
+        else
+            FbDrawText(wx + 54, ry + 1, "R0", TM_ACCENT, rowBg);
+        end if;
+
+        st := SchedGetTaskState(tid);
+        colFg := TmStateColor(st);
+        FbDrawText(wx + 102, ry + 1, TmStateName(st), colFg, rowBg);
+
+        pos := TmBufStr(SpanFromArray(lineBuf), 0, "C");
+        pos := TmBufDec(SpanFromArray(lineBuf), pos, SchedGetTaskLastCpu(tid) as UInt64);
+        TmDrawBuf(wx + 166, ry + 1, SpanFromArray(lineBuf), pos, 3, TM_TEXT_FG, rowBg);
+
+        pos := TmBufDec(SpanFromArray(lineBuf), 0, SchedGetTaskTicks(tid));
+        TmDrawBuf(wx + 206, ry + 1, SpanFromArray(lineBuf), pos, 9, TM_TEXT_FG, rowBg);
+
+        ec := SchedGetTaskExitCode(tid);
+        if ec < 0 then
+            pos := TmBufStr(SpanFromArray(lineBuf), 0, "-");
+            pos := TmBufDec(SpanFromArray(lineBuf), pos, (0 - ec) as UInt64);
+        else
+            pos := TmBufDec(SpanFromArray(lineBuf), 0, ec as UInt64);
+        end if;
+        TmDrawBuf(wx + 286, ry + 1, SpanFromArray(lineBuf), pos, 6, TM_TEXT_DIM, rowBg);
+
+        row := row + 1;
+    end while;
+
+    // Bottom status bar
+    sbY := wy + wh - 22;
+    FbFillRect(wx + 1, sbY, ww - 2, 21, TM_BAR_BG);
+    if TmStatusIsErr then
+        stFg := TM_RED;
+    else
+        stFg := TM_TEXT_DIM;
+    end if;
+    TmDrawBuf(wx + 10, sbY + 2, SpanFromArray(TmStatusBuf), TmStatusLen, (ww - 20) div 8, stFg, TM_BAR_BG);
+end TaskMgrRender;
+
+function TaskMgrHandleClick(wx: Int32; wy: Int32; ww: Int32; wh: Int32; mx: Int32; my: Int32) return Int32 is
+var
+    row: Int32;
+    reaped: USize;
+begin
+    // Toolbar buttons
+    if (my >= (wy + 92)) and (my < (wy + 116)) then
+        if (mx >= (wx + 10)) and (mx < (wx + 98)) then
+            if SchedKillTask(TmSelectedTid) then
+                TmSetStatusWithTid("Terminated task #", TmSelectedTid, false);
+            else
+                TmSetStatusWithTid("Protected/cannot kill #", TmSelectedTid, true);
+            end if;
+            TaskMgrRefreshList();
+            return TASKMGR_ACT_NONE;
+        else if (mx >= (wx + 104)) and (mx < (wx + 168)) then
+            reaped := SchedReapFinished();
+            TmSetStatusWithTid("Reaped finished tasks: ", reaped as Int32, false);
+            TaskMgrRefreshList();
+            return TASKMGR_ACT_NONE;
+        else if (mx >= (wx + 174)) and (mx < (wx + 278)) then
+            TmSetStatus("Spawning fib.elf demo...", false);
+            return TASKMGR_ACT_SPAWN_DEMO;
+        else if (mx >= (wx + 284)) and (mx < (wx + 362)) then
+            TaskMgrRefreshList();
+            TmSetStatus("Task list refreshed.", false);
+            return TASKMGR_ACT_NONE;
+        end if;
+    end if;
+
+    // Task rows
+    if (my >= (wy + 142)) and (my < (wy + 142 + (TM_MAX_VIS * 18))) and
+       (mx >= (wx + 8)) and (mx < (wx + ww - 8)) then
+        row := (my - (wy + 142)) div 18;
+        if (row >= 0) and (row < TmVisibleCount) then
+            TmSelectedTid := TmVisibleRows[row];
+            TmSetStatusWithTid("Selected task #", TmSelectedTid, false);
+        end if;
+    end if;
+    return TASKMGR_ACT_NONE;
+end TaskMgrHandleClick;
+
+end taskmgr.

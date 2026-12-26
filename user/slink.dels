@@ -1,0 +1,414 @@
+module slink;
+
+interface
+
+import libuser;
+
+export extern c function user_main return Int32;
+
+implementation
+
+const
+    OBJ_MAX_BYTES = 4096;
+    OUT_MAX_BYTES = 4096;
+    ELF_HDR_SIZE  = 120;
+    ELF_LOAD_BASE = $40000000;
+    SYM_NAME_MAX  = 24;
+    MAX_ARGS      = 7;   // up to 6 input .sobj + 1 output .elf
+    ARG_STR_MAX   = 48;
+    MAX_EXPORTS   = 64;
+    MAX_RELOCS    = 128;
+
+    SOBJ_REL32    = 1;
+    SOBJ_ABS64    = 2;
+
+var
+    ObjBuf: array[4096] of UInt8;
+    OutBuf: array[4096] of UInt8;
+    OutPos: Int32;
+
+    ArgBufs: array[336] of UInt8; // 7 * 48
+    ArgLens: array[7] of Int32;
+    ArgCount: Int32;
+
+    SymNames: array[1536] of UInt8; // 64 * 24
+    SymLens: array[64] of Int32;
+    SymVaddrs: array[64] of UInt64;
+    SymCount: Int32;
+
+    RelNames: array[3072] of UInt8; // 128 * 24
+    RelLens: array[128] of Int32;
+    RelPatchOffs: array[128] of Int32;
+    RelTypes: array[128] of UInt8;
+    RelCount: Int32;
+
+    HasEntry: Bool;
+    EntryVaddr: UInt64;
+
+function ReadU16(buf: Span<UInt8>; off: Int32) return Int32 is
+begin
+    return (buf[off] as Int32) or ((buf[off + 1] as Int32) shl 8);
+end ReadU16;
+
+function ReadU32(buf: Span<UInt8>; off: Int32) return UInt32 is
+begin
+    return (buf[off] as UInt32) or
+           ((buf[off + 1] as UInt32) shl 8) or
+           ((buf[off + 2] as UInt32) shl 16) or
+           ((buf[off + 3] as UInt32) shl 24);
+end ReadU32;
+
+procedure WriteU16At(pos: Int32; v: Int32) is
+begin
+    OutBuf[pos + 0] := (v and $FF) as UInt8;
+    OutBuf[pos + 1] := ((v shr 8) and $FF) as UInt8;
+end WriteU16At;
+
+procedure WriteU32At(pos: Int32; v: UInt32) is
+begin
+    OutBuf[pos + 0] := (v and $FF) as UInt8;
+    OutBuf[pos + 1] := ((v shr 8) and $FF) as UInt8;
+    OutBuf[pos + 2] := ((v shr 16) and $FF) as UInt8;
+    OutBuf[pos + 3] := ((v shr 24) and $FF) as UInt8;
+end WriteU32At;
+
+procedure WriteU64At(pos: Int32; v: UInt64) is
+begin
+    WriteU32At(pos, (v and $FFFFFFFF) as UInt32);
+    WriteU32At(pos + 4, ((v shr 32) and $FFFFFFFF) as UInt32);
+end WriteU64At;
+
+function MeasureNameLen(buf: Span<UInt8>; off: Int32) return Int32 is
+var
+    n: Int32;
+begin
+    n := 0;
+    while (n < SYM_NAME_MAX) and (buf[off + n] <> 0) do
+        n := n + 1;
+    end while;
+    return n;
+end MeasureNameLen;
+
+function FindGlobalSym(names: Span<UInt8>; nameOff: Int32; nameLen: Int32) return Int32 is
+var
+    s: Int32;
+    i: Int32;
+    base: Int32;
+    ok: Bool;
+begin
+    s := 0;
+    while s < SymCount do
+        if SymLens[s] = nameLen then
+            base := s * SYM_NAME_MAX;
+            ok := true;
+            i := 0;
+            while i < nameLen do
+                if SymNames[base + i] <> names[nameOff + i] then
+                    ok := false;
+                    break;
+                end if;
+                i := i + 1;
+            end while;
+            if ok then return s; end if;
+        end if;
+        s := s + 1;
+    end while;
+    return -1;
+end FindGlobalSym;
+
+function ParseArgs return Bool is
+var
+    raw: array[128] of UInt8 := Default(array[128] of UInt8);
+    rawLen: UInt64;
+    n: Int32;
+    i: Int32;
+    base: Int32;
+    len: Int32;
+begin
+    unsafe rawLen := SysGetArgs(AddrOf(@raw[0]), 128); end unsafe;
+    if (rawLen = $FFFFFFFFFFFFFFFF) or (rawLen = 0) then return false; end if;
+    n := rawLen as Int32;
+    i := 0;
+    ArgCount := 0;
+    while (i < n) and (ArgCount < MAX_ARGS) do
+        while (i < n) and ((raw[i] = 32) or (raw[i] = 9)) do i := i + 1; end while;
+        if i >= n then break; end if;
+        base := ArgCount * ARG_STR_MAX;
+        len := 0;
+        while (i < n) and (raw[i] <> 32) and (raw[i] <> 9) and (len < (ARG_STR_MAX - 1)) do
+            ArgBufs[base + len] := raw[i];
+            len := len + 1;
+            i := i + 1;
+        end while;
+        if len > 0 then
+            ArgLens[ArgCount] := len;
+            ArgCount := ArgCount + 1;
+        end if;
+    end while;
+    return ArgCount >= 2;
+end ParseArgs;
+
+function LoadOneObject(argIdx: Int32) return Bool is
+var
+    nameBase: Int32;
+    nameLen: Int32;
+    readLen: UInt64;
+    objLen: Int32;
+    ver: Int32;
+    expCnt: Int32;
+    relCnt: Int32;
+    flags: Int32;
+    entryOff: Int32;
+    codeLen: Int32;
+    pos: Int32;
+    blobStart: Int32;
+    i: Int32;
+    j: Int32;
+    sLen: Int32;
+    symBase: Int32;
+    rBase: Int32;
+    symOff: UInt32;
+begin
+    nameBase := argIdx * ARG_STR_MAX;
+    nameLen := ArgLens[argIdx];
+    unsafe
+        readLen := SysFileRead(
+            AddrOf(@ArgBufs[nameBase]),
+            nameLen as USize,
+            AddrOf(@ObjBuf[0]),
+            OBJ_MAX_BYTES as USize
+        );
+    end unsafe;
+    if (readLen = $FFFFFFFFFFFFFFFF) or (readLen < 16) then
+        SysWriteLn("[SLINK ERROR] Failed to read .sobj input.");
+        return false;
+    end if;
+    objLen := readLen as Int32;
+
+    if (ObjBuf[0] <> $53) or (ObjBuf[1] <> $4F) or (ObjBuf[2] <> $42) or (ObjBuf[3] <> $4A) then
+        SysWriteLn("[SLINK ERROR] Invalid SOBJ magic header.");
+        return false;
+    end if;
+    ver := ReadU16(SpanFromArray(ObjBuf), 4);
+    expCnt := ReadU16(SpanFromArray(ObjBuf), 6);
+    relCnt := ReadU16(SpanFromArray(ObjBuf), 8);
+    flags := ReadU16(SpanFromArray(ObjBuf), 10);
+    entryOff := ReadU16(SpanFromArray(ObjBuf), 12);
+    codeLen := ReadU16(SpanFromArray(ObjBuf), 14);
+
+    if ver <> 1 then
+        SysWriteLn("[SLINK ERROR] Unsupported SOBJ version.");
+        return false;
+    end if;
+    if (16 + (expCnt * 28) + (relCnt * 32) + codeLen) > objLen then
+        SysWriteLn("[SLINK ERROR] Truncated SOBJ file.");
+        return false;
+    end if;
+    if (OutPos + codeLen) > OUT_MAX_BYTES then
+        SysWriteLn("[SLINK ERROR] Linked binary exceeds 4096 bytes.");
+        return false;
+    end if;
+
+    blobStart := OutPos;
+
+    if (flags and 1) <> 0 then
+        if HasEntry then
+            SysWriteLn("[SLINK ERROR] Duplicate entry point across objects.");
+            return false;
+        end if;
+        HasEntry := true;
+        EntryVaddr := (ELF_LOAD_BASE + blobStart + entryOff) as UInt64;
+    end if;
+
+    pos := 16;
+    i := 0;
+    while i < expCnt do
+        sLen := MeasureNameLen(SpanFromArray(ObjBuf), pos);
+        if sLen = 0 then
+            SysWriteLn("[SLINK ERROR] Empty export symbol name.");
+            return false;
+        end if;
+        if FindGlobalSym(SpanFromArray(ObjBuf), pos, sLen) >= 0 then
+            SysWriteStr("[SLINK ERROR] Duplicate symbol: ");
+            unsafe SysWrite(AddrOf(@ObjBuf[pos]), sLen as USize); end unsafe;
+            SysWriteLn("");
+            return false;
+        end if;
+        if SymCount >= MAX_EXPORTS then
+            SysWriteLn("[SLINK ERROR] Export table overflow.");
+            return false;
+        end if;
+        symOff := ReadU32(SpanFromArray(ObjBuf), pos + 24);
+        symBase := SymCount * SYM_NAME_MAX;
+        SymLens[SymCount] := sLen;
+        SymVaddrs[SymCount] := ((ELF_LOAD_BASE + blobStart) as UInt64) + (symOff as UInt64);
+        j := 0;
+        while j < sLen do
+            SymNames[symBase + j] := ObjBuf[pos + j];
+            j := j + 1;
+        end while;
+        SymCount := SymCount + 1;
+        pos := pos + 28;
+        i := i + 1;
+    end while;
+
+    i := 0;
+    while i < relCnt do
+        if RelCount >= MAX_RELOCS then
+            SysWriteLn("[SLINK ERROR] Relocation table overflow.");
+            return false;
+        end if;
+        sLen := MeasureNameLen(SpanFromArray(ObjBuf), pos);
+        rBase := RelCount * SYM_NAME_MAX;
+        RelLens[RelCount] := sLen;
+        RelPatchOffs[RelCount] := blobStart + (ReadU32(SpanFromArray(ObjBuf), pos + 24) as Int32);
+        RelTypes[RelCount] := ObjBuf[pos + 28];
+        j := 0;
+        while j < sLen do
+            RelNames[rBase + j] := ObjBuf[pos + j];
+            j := j + 1;
+        end while;
+        RelCount := RelCount + 1;
+        pos := pos + 32;
+        i := i + 1;
+    end while;
+
+    // Append code/data blob
+    i := 0;
+    while i < codeLen do
+        OutBuf[blobStart + i] := ObjBuf[pos + i];
+        i := i + 1;
+    end while;
+    OutPos := blobStart + codeLen;
+    return true;
+end LoadOneObject;
+
+function ApplyRelocations return Bool is
+var
+    r: Int32;
+    rBase: Int32;
+    symIdx: Int32;
+    targetVaddr: UInt64;
+    patchOff: Int32;
+    patchVaddr: UInt64;
+    rel32: Int32;
+begin
+    r := 0;
+    while r < RelCount do
+        rBase := r * SYM_NAME_MAX;
+        symIdx := FindGlobalSym(SpanFromArray(RelNames), rBase, RelLens[r]);
+        if symIdx < 0 then
+            SysWriteStr("[SLINK ERROR] Undefined symbol: ");
+            unsafe SysWrite(AddrOf(@RelNames[rBase]), RelLens[r] as USize); end unsafe;
+            SysWriteLn("");
+            return false;
+        end if;
+        targetVaddr := SymVaddrs[symIdx];
+        patchOff := RelPatchOffs[r];
+        patchVaddr := (ELF_LOAD_BASE + patchOff) as UInt64;
+        if RelTypes[r] = SOBJ_REL32 then
+            rel32 := ((targetVaddr as Int64) - ((patchVaddr as Int64) + 4)) as Int32;
+            WriteU32At(patchOff, rel32 as UInt32);
+        else if RelTypes[r] = SOBJ_ABS64 then
+            WriteU64At(patchOff, targetVaddr);
+        else
+            SysWriteLn("[SLINK ERROR] Unsupported relocation type.");
+            return false;
+        end if;
+        r := r + 1;
+    end while;
+    return true;
+end ApplyRelocations;
+
+procedure WriteElfHeader is
+var
+    i: Int32;
+begin
+    i := 0; while i < ELF_HDR_SIZE do OutBuf[i] := 0; i := i + 1; end while;
+    OutBuf[0] := $7F; OutBuf[1] := 69; OutBuf[2] := 76; OutBuf[3] := 70;
+    OutBuf[4] := 2; OutBuf[5] := 1; OutBuf[6] := 1;
+    WriteU16At(16, 2);
+    WriteU16At(18, 62);
+    WriteU32At(20, 1);
+    WriteU64At(24, EntryVaddr);
+    WriteU64At(32, 64);
+    WriteU16At(52, 64);
+    WriteU16At(54, 56);
+    WriteU16At(56, 1);
+
+    WriteU32At(64, 1);
+    WriteU32At(68, 7);
+    WriteU64At(72, 0);
+    WriteU64At(80, ELF_LOAD_BASE as UInt64);
+    WriteU64At(88, ELF_LOAD_BASE as UInt64);
+    WriteU64At(96, OutPos as UInt64);
+    WriteU64At(104, OutPos as UInt64);
+    WriteU64At(112, $1000);
+end WriteElfHeader;
+
+export extern c function user_main return Int32 is
+var
+    inCount: Int32;
+    i: Int32;
+    outArgBase: Int32;
+    outArgLen: Int32;
+    written: UInt64;
+begin
+    if not ParseArgs() then
+        SysWriteLn("Usage: slink <in1.sobj> [in2.sobj ...] <out.elf>");
+        return 1;
+    end if;
+
+    inCount := ArgCount - 1;
+    outArgBase := inCount * ARG_STR_MAX;
+    outArgLen := ArgLens[inCount];
+
+    OutPos := ELF_HDR_SIZE;
+    SymCount := 0;
+    RelCount := 0;
+    HasEntry := false;
+    EntryVaddr := 0;
+
+    i := 0;
+    while i < inCount do
+        if not LoadOneObject(i) then
+            return 1;
+        end if;
+        i := i + 1;
+    end while;
+
+    if not HasEntry then
+        SysWriteLn("[SLINK ERROR] No entry point found (missing program Main or _start).");
+        return 1;
+    end if;
+
+    if not ApplyRelocations() then
+        return 1;
+    end if;
+
+    WriteElfHeader();
+
+    unsafe
+        written := SysFileWrite(
+            AddrOf(@ArgBufs[outArgBase]),
+            outArgLen as USize,
+            AddrOf(@OutBuf[0]),
+            OutPos as USize
+        );
+    end unsafe;
+    if written = $FFFFFFFFFFFFFFFF then
+        SysWriteLn("[SLINK ERROR] Failed to write linked ELF64 output.");
+        return 1;
+    end if;
+
+    SysWriteStr("[SLINK] Linked ");
+    SysWriteDec(inCount as UInt64);
+    SysWriteStr(" objects -> ");
+    unsafe SysWrite(AddrOf(@ArgBufs[outArgBase]), outArgLen as USize); end unsafe;
+    SysWriteStr(" (");
+    SysWriteDec(OutPos as UInt64);
+    SysWriteLn(" B ELF64).");
+    return 0;
+end user_main;
+
+end slink.

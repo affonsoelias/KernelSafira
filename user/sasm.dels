@@ -1,0 +1,1319 @@
+module sasm;
+
+interface
+
+import libuser;
+
+export extern c function user_main return Int32;
+
+implementation
+
+const
+    SRC_MAX_BYTES = 4096;
+    OUT_MAX_BYTES = 4096;
+    MAX_LABELS    = 64;
+    MAX_GLOBALS   = 32;
+    MAX_EXTERNS   = 32;
+    MAX_EQUS      = 32;
+    MAX_RELOCS    = 64;
+    SYM_NAME_MAX  = 24;
+    ELF_HDR_SIZE  = 120;
+    ELF_LOAD_BASE = $40000000;
+
+    SOBJ_REL32    = 1;
+    SOBJ_ABS64    = 2;
+
+    TOK_EOF       = 0;
+    TOK_IDENT     = 1;
+    TOK_INT       = 2;
+    TOK_STR       = 3;
+    TOK_COMMA     = 4;
+    TOK_COLON     = 5;
+    TOK_LBRACK    = 6;
+    TOK_RBRACK    = 7;
+    TOK_PLUS      = 8;
+    TOK_MINUS     = 9;
+    TOK_NEWLINE   = 10;
+
+var
+    SrcBuf: array[4096] of UInt8;
+    SrcLen: Int32;
+    SrcPos: Int32;
+    SrcLine: Int32;
+
+    CodeBuf: array[4096] of UInt8;
+    FileOutBuf: array[4096] of UInt8;
+    CodePos: Int32;
+    PassNum: Int32;
+    EmitObjMode: Bool;
+
+    TokKind: Int32;
+    TokText: array[128] of UInt8;
+    TokTextLen: Int32;
+    TokIntVal: Int64;
+
+    LabelNames: array[1536] of UInt8; // 64 * 24
+    LabelLens: array[64] of Int32;
+    LabelAddrs: array[64] of Int32;
+    LabelCount: Int32;
+
+    GlobNames: array[768] of UInt8;   // 32 * 24
+    GlobLens: array[32] of Int32;
+    GlobCount: Int32;
+
+    ExtNames: array[768] of UInt8;    // 32 * 24
+    ExtLens: array[32] of Int32;
+    ExtCount: Int32;
+
+    EquNames: array[768] of UInt8;    // 32 * 24
+    EquLens: array[32] of Int32;
+    EquVals: array[32] of Int64;
+    EquCount: Int32;
+
+    RelNames: array[1536] of UInt8;   // 64 * 24
+    RelLens: array[64] of Int32;
+    RelOffsets: array[64] of Int32;
+    RelTypes: array[64] of UInt8;
+    RelCount: Int32;
+
+    HasError: Bool;
+    ErrMsg: CStr;
+    ErrLine: Int32;
+
+    SrcNameBuf: array[64] of UInt8;
+    SrcNameLen: Int32;
+    OutNameBuf: array[64] of UInt8;
+    OutNameLen: Int32;
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+procedure SetError(msg: CStr) is
+begin
+    if not HasError then
+        HasError := true;
+        ErrMsg := msg;
+        ErrLine := SrcLine;
+    end if;
+end SetError;
+
+function ToLowerByte(b: UInt8) return UInt8 is
+begin
+    if (b >= 65) and (b <= 90) then
+        return (b + 32) as UInt8;
+    end if;
+    return b;
+end ToLowerByte;
+
+function TokEqI(lit: CStr) return Bool is
+var
+    i: Int32;
+begin
+    i := 0;
+    while lit[i] <> '\0' do
+        if (i >= TokTextLen) or (ToLowerByte(TokText[i]) <> ToLowerByte(lit[i] as UInt8)) then
+            return false;
+        end if;
+        i := i + 1;
+    end while;
+    return i = TokTextLen;
+end TokEqI;
+
+function OutNameEndsWithSobj return Bool is
+begin
+    if OutNameLen < 5 then return false; end if;
+    return (OutNameBuf[OutNameLen - 5] = 46) and
+           (OutNameBuf[OutNameLen - 4] = 115) and
+           (OutNameBuf[OutNameLen - 3] = 111) and
+           (OutNameBuf[OutNameLen - 2] = 98) and
+           (OutNameBuf[OutNameLen - 1] = 106);
+end OutNameEndsWithSobj;
+
+function IsIdentStart(b: UInt8) return Bool is
+begin
+    return ((b >= 65) and (b <= 90)) or ((b >= 97) and (b <= 122)) or (b = 95) or (b = 46);
+end IsIdentStart;
+
+function IsIdentPart(b: UInt8) return Bool is
+begin
+    return IsIdentStart(b) or ((b >= 48) and (b <= 57));
+end IsIdentPart;
+
+function HexDigitVal(b: UInt8) return Int32 is
+begin
+    if (b >= 48) and (b <= 57) then return (b - 48) as Int32; end if;
+    if (b >= 65) and (b <= 70) then return (b - 55) as Int32; end if;
+    if (b >= 97) and (b <= 102) then return (b - 87) as Int32; end if;
+    return -1;
+end HexDigitVal;
+
+function FindSym(names: Span<UInt8>; lens: Span<Int32>; count: Int32) return Int32 is
+var
+    s: Int32;
+    i: Int32;
+    base: Int32;
+    ok: Bool;
+begin
+    s := 0;
+    while s < count do
+        if lens[s] = TokTextLen then
+            base := s * SYM_NAME_MAX;
+            ok := true;
+            i := 0;
+            while i < TokTextLen do
+                if names[base + i] <> TokText[i] then ok := false; break; end if;
+                i := i + 1;
+            end while;
+            if ok then return s; end if;
+        end if;
+        s := s + 1;
+    end while;
+    return -1;
+end FindSym;
+
+function FindSymByCStr(names: Span<UInt8>; lens: Span<Int32>; count: Int32; lit: CStr) return Int32 is
+var
+    litLen: Int32;
+    s: Int32;
+    i: Int32;
+    base: Int32;
+    ok: Bool;
+begin
+    litLen := 0;
+    while lit[litLen] <> '\0' do litLen := litLen + 1; end while;
+    s := 0;
+    while s < count do
+        if lens[s] = litLen then
+            base := s * SYM_NAME_MAX;
+            ok := true;
+            i := 0;
+            while i < litLen do
+                if names[base + i] <> (lit[i] as UInt8) then ok := false; break; end if;
+                i := i + 1;
+            end while;
+            if ok then return s; end if;
+        end if;
+        s := s + 1;
+    end while;
+    return -1;
+end FindSymByCStr;
+
+procedure AddLabel(addr: Int32) is
+var
+    idx: Int32;
+    base: Int32;
+    i: Int32;
+begin
+    if PassNum <> 1 then return; end if;
+    if FindSym(SpanFromArray(LabelNames), SpanFromArray(LabelLens), LabelCount) >= 0 then
+        SetError("Duplicate label");
+        return;
+    end if;
+    if (LabelCount >= MAX_LABELS) or (TokTextLen >= SYM_NAME_MAX) then
+        SetError("Label table overflow");
+        return;
+    end if;
+    idx := LabelCount;
+    LabelCount := LabelCount + 1;
+    LabelLens[idx] := TokTextLen;
+    LabelAddrs[idx] := addr;
+    base := idx * SYM_NAME_MAX;
+    i := 0;
+    while i < TokTextLen do
+        LabelNames[base + i] := TokText[i];
+        i := i + 1;
+    end while;
+end AddLabel;
+
+procedure AddGlobal is
+var
+    idx: Int32;
+    base: Int32;
+    i: Int32;
+begin
+    if PassNum <> 1 then return; end if;
+    if FindSym(SpanFromArray(GlobNames), SpanFromArray(GlobLens), GlobCount) >= 0 then return; end if;
+    if (GlobCount >= MAX_GLOBALS) or (TokTextLen >= SYM_NAME_MAX) then
+        SetError("Global table overflow");
+        return;
+    end if;
+    idx := GlobCount;
+    GlobCount := GlobCount + 1;
+    GlobLens[idx] := TokTextLen;
+    base := idx * SYM_NAME_MAX;
+    i := 0;
+    while i < TokTextLen do GlobNames[base + i] := TokText[i]; i := i + 1; end while;
+end AddGlobal;
+
+procedure AddExtern is
+var
+    idx: Int32;
+    base: Int32;
+    i: Int32;
+begin
+    if PassNum <> 1 then return; end if;
+    if FindSym(SpanFromArray(ExtNames), SpanFromArray(ExtLens), ExtCount) >= 0 then return; end if;
+    if (ExtCount >= MAX_EXTERNS) or (TokTextLen >= SYM_NAME_MAX) then
+        SetError("Extern table overflow");
+        return;
+    end if;
+    idx := ExtCount;
+    ExtCount := ExtCount + 1;
+    ExtLens[idx] := TokTextLen;
+    base := idx * SYM_NAME_MAX;
+    i := 0;
+    while i < TokTextLen do ExtNames[base + i] := TokText[i]; i := i + 1; end while;
+end AddExtern;
+
+procedure AddEqu(val: Int64) is
+var
+    idx: Int32;
+    base: Int32;
+    i: Int32;
+begin
+    if PassNum <> 1 then return; end if;
+    if FindSym(SpanFromArray(EquNames), SpanFromArray(EquLens), EquCount) >= 0 then return; end if;
+    if (EquCount >= MAX_EQUS) or (TokTextLen >= SYM_NAME_MAX) then
+        SetError("EQU table overflow");
+        return;
+    end if;
+    idx := EquCount;
+    EquCount := EquCount + 1;
+    EquLens[idx] := TokTextLen;
+    EquVals[idx] := val;
+    base := idx * SYM_NAME_MAX;
+    i := 0;
+    while i < TokTextLen do EquNames[base + i] := TokText[i]; i := i + 1; end while;
+end AddEqu;
+
+procedure AddReloc(symIdx: Int32; patchOff: Int32; relType: UInt8) is
+var
+    rIdx: Int32;
+    sBase: Int32;
+    dBase: Int32;
+    i: Int32;
+begin
+    if PassNum <> 2 then return; end if;
+    if RelCount >= MAX_RELOCS then SetError("Too many relocations"); return; end if;
+    rIdx := RelCount;
+    RelCount := RelCount + 1;
+    RelOffsets[rIdx] := patchOff;
+    RelTypes[rIdx] := relType;
+    RelLens[rIdx] := ExtLens[symIdx];
+    sBase := symIdx * SYM_NAME_MAX;
+    dBase := rIdx * SYM_NAME_MAX;
+    i := 0;
+    while i < ExtLens[symIdx] do
+        RelNames[dBase + i] := ExtNames[sBase + i];
+        i := i + 1;
+    end while;
+end AddReloc;
+
+// ---------------------------------------------------------------------------
+// Emitters
+// ---------------------------------------------------------------------------
+procedure EmitU8(b: UInt8) is
+begin
+    if CodePos >= OUT_MAX_BYTES then
+        SetError("Output exceeds 4096 bytes");
+        return;
+    end if;
+    if PassNum = 2 then
+        CodeBuf[CodePos] := b;
+    end if;
+    CodePos := CodePos + 1;
+end EmitU8;
+
+procedure EmitU32(v: UInt32) is
+begin
+    EmitU8((v and $FF) as UInt8);
+    EmitU8(((v shr 8) and $FF) as UInt8);
+    EmitU8(((v shr 16) and $FF) as UInt8);
+    EmitU8(((v shr 24) and $FF) as UInt8);
+end EmitU32;
+
+procedure EmitU64(v: UInt64) is
+begin
+    EmitU32((v and $FFFFFFFF) as UInt32);
+    EmitU32(((v shr 32) and $FFFFFFFF) as UInt32);
+end EmitU64;
+
+procedure EmitRex(w: Int32; r: Int32; x: Int32; b: Int32) is
+var
+    v: UInt8;
+begin
+    v := ($40 or ((w and 1) shl 3) or ((r and 1) shl 2) or ((x and 1) shl 1) or (b and 1)) as UInt8;
+    EmitU8(v);
+end EmitRex;
+
+procedure EmitModRm(m: Int32; reg: Int32; rm: Int32) is
+var
+    v: UInt8;
+begin
+    v := (((m and 3) shl 6) or ((reg and 7) shl 3) or (rm and 7)) as UInt8;
+    EmitU8(v);
+end EmitModRm;
+
+// Always uses mod=10 (disp32) so rbp/r13/rsp/r12 all encode uniformly
+procedure EmitMemModRm(regField: Int32; baseReg: Int32; disp: Int32) is
+begin
+    EmitModRm(2, regField and 7, baseReg and 7);
+    if (baseReg and 7) = 4 then
+        EmitU8($24);
+    end if;
+    EmitU32(disp as UInt32);
+end EmitMemModRm;
+
+// ---------------------------------------------------------------------------
+// Lexer (supports ; and // comments, decimal, $hex, 0xhex, 'c', "str")
+// ---------------------------------------------------------------------------
+procedure NextToken is
+var
+    b: UInt8;
+    n: UInt8;
+    val: Int64;
+    hd: Int32;
+begin
+    while SrcPos < SrcLen do
+        b := SrcBuf[SrcPos];
+        if (b = 32) or (b = 9) or (b = 13) then
+            SrcPos := SrcPos + 1;
+        else if b = 59 then // ';' comment
+            while (SrcPos < SrcLen) and (SrcBuf[SrcPos] <> 10) do SrcPos := SrcPos + 1; end while;
+        else if (b = 47) and ((SrcPos + 1) < SrcLen) and (SrcBuf[SrcPos + 1] = 47) then // '//' comment
+            while (SrcPos < SrcLen) and (SrcBuf[SrcPos] <> 10) do SrcPos := SrcPos + 1; end while;
+        else
+            break;
+        end if;
+    end while;
+
+    if SrcPos >= SrcLen then
+        TokKind := TOK_EOF;
+        TokTextLen := 0;
+        return;
+    end if;
+
+    b := SrcBuf[SrcPos];
+    if b = 10 then
+        SrcPos := SrcPos + 1;
+        SrcLine := SrcLine + 1;
+        TokKind := TOK_NEWLINE;
+        TokTextLen := 0;
+        return;
+    end if;
+
+    if IsIdentStart(b) then
+        TokKind := TOK_IDENT;
+        TokTextLen := 0;
+        while (SrcPos < SrcLen) and IsIdentPart(SrcBuf[SrcPos]) do
+            if TokTextLen < 127 then
+                TokText[TokTextLen] := SrcBuf[SrcPos];
+                TokTextLen := TokTextLen + 1;
+            end if;
+            SrcPos := SrcPos + 1;
+        end while;
+        return;
+    end if;
+
+    if b = 36 then // $hex
+        SrcPos := SrcPos + 1;
+        val := 0;
+        if (SrcPos >= SrcLen) or (HexDigitVal(SrcBuf[SrcPos]) < 0) then
+            SetError("Expected hex digits after '$'");
+            TokKind := TOK_EOF;
+            return;
+        end if;
+        while SrcPos < SrcLen do
+            hd := HexDigitVal(SrcBuf[SrcPos]);
+            if hd < 0 then break; end if;
+            val := (val shl 4) or (hd as Int64);
+            SrcPos := SrcPos + 1;
+        end while;
+        TokKind := TOK_INT;
+        TokIntVal := val;
+        return;
+    end if;
+
+    if (b >= 48) and (b <= 57) then
+        TokKind := TOK_INT;
+        if (b = 48) and ((SrcPos + 1) < SrcLen) and
+           ((SrcBuf[SrcPos + 1] = 120) or (SrcBuf[SrcPos + 1] = 88)) then
+            SrcPos := SrcPos + 2;
+            val := 0;
+            while SrcPos < SrcLen do
+                hd := HexDigitVal(SrcBuf[SrcPos]);
+                if hd < 0 then break; end if;
+                val := (val shl 4) or (hd as Int64);
+                SrcPos := SrcPos + 1;
+            end while;
+            TokIntVal := val;
+            return;
+        end if;
+        val := 0;
+        while (SrcPos < SrcLen) and (SrcBuf[SrcPos] >= 48) and (SrcBuf[SrcPos] <= 57) do
+            val := (val * 10) + ((SrcBuf[SrcPos] - 48) as Int64);
+            SrcPos := SrcPos + 1;
+        end while;
+        TokIntVal := val;
+        return;
+    end if;
+
+    if b = 39 then // 'char'
+        SrcPos := SrcPos + 1;
+        if SrcPos >= SrcLen then SetError("Unterminated char literal"); TokKind := TOK_EOF; return; end if;
+        n := SrcBuf[SrcPos];
+        SrcPos := SrcPos + 1;
+        if (n = 92) and (SrcPos < SrcLen) then
+            if SrcBuf[SrcPos] = 110 then n := 10;
+            else if SrcBuf[SrcPos] = 116 then n := 9;
+            else n := SrcBuf[SrcPos]; end if;
+            SrcPos := SrcPos + 1;
+        end if;
+        if (SrcPos < SrcLen) and (SrcBuf[SrcPos] = 39) then SrcPos := SrcPos + 1;
+        else SetError("Expected closing quote"); end if;
+        TokKind := TOK_INT;
+        TokIntVal := n as Int64;
+        return;
+    end if;
+
+    if b = 34 then // "string"
+        TokKind := TOK_STR;
+        TokTextLen := 0;
+        SrcPos := SrcPos + 1;
+        while (SrcPos < SrcLen) and (SrcBuf[SrcPos] <> 34) do
+            n := SrcBuf[SrcPos];
+            if (n = 92) and ((SrcPos + 1) < SrcLen) then
+                SrcPos := SrcPos + 1;
+                if SrcBuf[SrcPos] = 110 then n := 10;
+                else if SrcBuf[SrcPos] = 116 then n := 9;
+                else n := SrcBuf[SrcPos]; end if;
+            end if;
+            if TokTextLen < 127 then
+                TokText[TokTextLen] := n;
+                TokTextLen := TokTextLen + 1;
+            end if;
+            SrcPos := SrcPos + 1;
+        end while;
+        if SrcPos < SrcLen then SrcPos := SrcPos + 1;
+        else SetError("Unterminated string literal"); end if;
+        return;
+    end if;
+
+    SrcPos := SrcPos + 1;
+    if b = 44 then TokKind := TOK_COMMA;
+    else if b = 58 then TokKind := TOK_COLON;
+    else if b = 91 then TokKind := TOK_LBRACK;
+    else if b = 93 then TokKind := TOK_RBRACK;
+    else if b = 43 then TokKind := TOK_PLUS;
+    else if b = 45 then TokKind := TOK_MINUS;
+    else
+        SetError("Unexpected character");
+        TokKind := TOK_EOF;
+    end if;
+end NextToken;
+
+procedure SkipToNewline is
+begin
+    while (TokKind <> TOK_NEWLINE) and (TokKind <> TOK_EOF) do
+        NextToken();
+    end while;
+end SkipToNewline;
+
+procedure ExpectComma is
+begin
+    if TokKind <> TOK_COMMA then
+        SetError("Expected ','");
+        return;
+    end if;
+    NextToken();
+end ExpectComma;
+
+// ---------------------------------------------------------------------------
+// Register & operand parsers
+// ---------------------------------------------------------------------------
+function TryParseReg(outReg: ^Int32) return Bool is
+var
+    r: Int32;
+begin
+    if TokKind <> TOK_IDENT then return false; end if;
+    r := -1;
+    if TokEqI("rax") or TokEqI("eax") then r := 0;
+    else if TokEqI("rcx") or TokEqI("ecx") then r := 1;
+    else if TokEqI("rdx") or TokEqI("edx") then r := 2;
+    else if TokEqI("rbx") or TokEqI("ebx") then r := 3;
+    else if TokEqI("rsp") or TokEqI("esp") then r := 4;
+    else if TokEqI("rbp") or TokEqI("ebp") then r := 5;
+    else if TokEqI("rsi") or TokEqI("esi") then r := 6;
+    else if TokEqI("rdi") or TokEqI("edi") then r := 7;
+    else if TokEqI("r8") or TokEqI("r8d") then r := 8;
+    else if TokEqI("r9") or TokEqI("r9d") then r := 9;
+    else if TokEqI("r10") or TokEqI("r10d") then r := 10;
+    else if TokEqI("r11") or TokEqI("r11d") then r := 11;
+    else if TokEqI("r12") or TokEqI("r12d") then r := 12;
+    else if TokEqI("r13") or TokEqI("r13d") then r := 13;
+    else if TokEqI("r14") or TokEqI("r14d") then r := 14;
+    else if TokEqI("r15") or TokEqI("r15d") then r := 15;
+    end if;
+    if r >= 0 then
+        unsafe outReg^ := r; end unsafe;
+        return true;
+    end if;
+    return false;
+end TryParseReg;
+
+function ParseMemOperand(outBase: ^Int32; outDisp: ^Int32) return Bool is
+var
+    baseReg: Int32;
+    disp: Int64;
+    sign: Int64;
+begin
+    if TokKind <> TOK_LBRACK then return false; end if;
+    NextToken();
+    baseReg := 0;
+    unsafe
+        if not TryParseReg(@baseReg) then
+            SetError("Expected base register in [...]");
+            return false;
+        end if;
+    end unsafe;
+    NextToken();
+    disp := 0;
+    if (TokKind = TOK_PLUS) or (TokKind = TOK_MINUS) then
+        if TokKind = TOK_MINUS then sign := -1; else sign := 1; end if;
+        NextToken();
+        if TokKind <> TOK_INT then
+            SetError("Expected displacement integer");
+            return false;
+        end if;
+        disp := sign * TokIntVal;
+        NextToken();
+    end if;
+    if TokKind <> TOK_RBRACK then
+        SetError("Expected ']'");
+        return false;
+    end if;
+    NextToken();
+    unsafe
+        outBase^ := baseReg;
+        outDisp^ := disp as Int32;
+    end unsafe;
+    return true;
+end ParseMemOperand;
+
+function TryParseImmOrEqu(outVal: ^Int64) return Bool is
+var
+    neg: Bool;
+    v: Int64;
+    eIdx: Int32;
+begin
+    neg := false;
+    if TokKind = TOK_MINUS then neg := true; NextToken(); end if;
+    if TokKind = TOK_INT then
+        v := TokIntVal;
+        if neg then v := -v; end if;
+        unsafe outVal^ := v; end unsafe;
+        NextToken();
+        return true;
+    end if;
+    if (not neg) and (TokKind = TOK_IDENT) then
+        eIdx := FindSym(SpanFromArray(EquNames), SpanFromArray(EquLens), EquCount);
+        if eIdx >= 0 then
+            unsafe outVal^ := EquVals[eIdx]; end unsafe;
+            NextToken();
+            return true;
+        end if;
+    end if;
+    if neg then
+        SetError("Expected integer after '-'");
+    end if;
+    return false;
+end TryParseImmOrEqu;
+
+procedure EmitBranchTarget is
+var
+    lIdx: Int32;
+    eIdx: Int32;
+    rel: Int32;
+begin
+    if TokKind <> TOK_IDENT then
+        SetError("Expected label or extern symbol");
+        return;
+    end if;
+    if PassNum = 1 then
+        EmitU32(0);
+        NextToken();
+        return;
+    end if;
+    lIdx := FindSym(SpanFromArray(LabelNames), SpanFromArray(LabelLens), LabelCount);
+    if lIdx >= 0 then
+        rel := LabelAddrs[lIdx] - (CodePos + 4);
+        EmitU32(rel as UInt32);
+        NextToken();
+        return;
+    end if;
+    eIdx := FindSym(SpanFromArray(ExtNames), SpanFromArray(ExtLens), ExtCount);
+    if eIdx >= 0 then
+        AddReloc(eIdx, CodePos, SOBJ_REL32);
+        EmitU32(0);
+        NextToken();
+        return;
+    end if;
+    SetError("Undefined jump/call target");
+end EmitBranchTarget;
+
+procedure EmitJcc(ccOp: UInt8) is
+begin
+    NextToken();
+    EmitU8($0F);
+    EmitU8(ccOp);
+    EmitBranchTarget();
+end EmitJcc;
+
+// ---------------------------------------------------------------------------
+// Line parser (run twice: Pass 1 collects labels, Pass 2 emits final bytes)
+// ---------------------------------------------------------------------------
+procedure ParseLine is
+var
+    savedLen: Int32;
+    savedName: array[32] of UInt8 := Default(array[32] of UInt8);
+    dstReg: Int32;
+    srcReg: Int32;
+    memBase: Int32;
+    memDisp: Int32;
+    imm: Int64;
+    aluOp: UInt8;
+    aluLoadOp: UInt8;
+    aluExt: Int32;
+    shiftExt: Int32;
+    lIdx: Int32;
+    eIdx: Int32;
+    i: Int32;
+    rel: Int32;
+begin
+    while TokKind = TOK_NEWLINE do NextToken(); end while;
+    if TokKind = TOK_EOF then return; end if;
+
+    if TokKind <> TOK_IDENT then
+        SetError("Expected label, directive, or instruction");
+        return;
+    end if;
+
+    // Directives starting with keyword
+    if TokEqI("global") or TokEqI(".global") or TokEqI(".globl") then
+        NextToken();
+        if TokKind <> TOK_IDENT then SetError("Expected symbol after global"); return; end if;
+        AddGlobal();
+        NextToken();
+        return;
+    else if TokEqI("extern") or TokEqI(".extern") then
+        NextToken();
+        if TokKind <> TOK_IDENT then SetError("Expected symbol after extern"); return; end if;
+        AddExtern();
+        NextToken();
+        return;
+    else if TokEqI(".text") or TokEqI(".data") or TokEqI(".section") or
+            TokEqI(".intel_syntax") or TokEqI(".code64") or TokEqI("section") or
+            TokEqI("bits") then
+        SkipToNewline();
+        return;
+    end if;
+
+    // Save identifier to detect label: or NAME equ VAL
+    savedLen := TokTextLen;
+    i := 0;
+    while (i < savedLen) and (i < 31) do savedName[i] := TokText[i]; i := i + 1; end while;
+
+    // Peek if it's a label or equ before treating as mnemonic
+    if (SrcPos < SrcLen) and (SrcBuf[SrcPos] = 58) then
+        AddLabel(CodePos);
+        NextToken(); // read ':'
+        NextToken(); // consume ':'
+        return;
+    end if;
+
+    if TokEqI("db") then
+        NextToken();
+        while (not HasError) and (TokKind <> TOK_NEWLINE) and (TokKind <> TOK_EOF) do
+            if TokKind = TOK_STR then
+                i := 0;
+                while i < TokTextLen do EmitU8(TokText[i]); i := i + 1; end while;
+                NextToken();
+            else if TokKind = TOK_INT then
+                EmitU8((TokIntVal and $FF) as UInt8);
+                NextToken();
+            else
+                SetError("Expected byte or string in db");
+                return;
+            end if;
+            if TokKind = TOK_COMMA then NextToken(); else break; end if;
+        end while;
+        return;
+    else if TokEqI("dq") then
+        NextToken();
+        while (not HasError) and (TokKind <> TOK_NEWLINE) and (TokKind <> TOK_EOF) do
+            imm := 0;
+            unsafe
+                if not TryParseImmOrEqu(@imm) then SetError("Expected int64 in dq"); return; end if;
+            end unsafe;
+            EmitU64(imm as UInt64);
+            if TokKind = TOK_COMMA then NextToken(); else break; end if;
+        end while;
+        return;
+    end if;
+
+    // 0-operand instructions
+    if TokEqI("nop") then EmitU8($90); NextToken(); return;
+    else if TokEqI("ret") then EmitU8($C3); NextToken(); return;
+    else if TokEqI("rdtsc") then EmitU8($0F); EmitU8($31); NextToken(); return;
+    else if TokEqI("cpuid") then EmitU8($0F); EmitU8($A2); NextToken(); return;
+    else if TokEqI("pause") then EmitU8($F3); EmitU8($90); NextToken(); return;
+    else if TokEqI("cqo") then EmitU8($48); EmitU8($99); NextToken(); return;
+    else if TokEqI("cli") then EmitU8($FA); NextToken(); return;
+    else if TokEqI("sti") then EmitU8($FB); NextToken(); return;
+    else if TokEqI("hlt") then EmitU8($F4); NextToken(); return;
+    else if TokEqI("syscall") then EmitU8($0F); EmitU8($05); NextToken(); return;
+
+    // Control flow
+    else if TokEqI("call") then NextToken(); EmitU8($E8); EmitBranchTarget(); return;
+    else if TokEqI("jmp") then NextToken(); EmitU8($E9); EmitBranchTarget(); return;
+    else if TokEqI("je") or TokEqI("jz") then EmitJcc($84); return;
+    else if TokEqI("jne") or TokEqI("jnz") then EmitJcc($85); return;
+    else if TokEqI("jl") then EmitJcc($8C); return;
+    else if TokEqI("jle") then EmitJcc($8E); return;
+    else if TokEqI("jg") then EmitJcc($8F); return;
+    else if TokEqI("jge") then EmitJcc($8D); return;
+    else if TokEqI("jb") or TokEqI("jc") then EmitJcc($82); return;
+    else if TokEqI("jae") or TokEqI("jnc") then EmitJcc($83); return;
+    else if TokEqI("ja") then EmitJcc($87); return;
+    else if TokEqI("jbe") then EmitJcc($86); return;
+
+    // Interrupt & stack
+    else if TokEqI("int") then
+        NextToken();
+        if TokKind <> TOK_INT then SetError("Expected vector byte"); return; end if;
+        EmitU8($CD); EmitU8((TokIntVal and $FF) as UInt8); NextToken(); return;
+    else if TokEqI("push") then
+        NextToken(); dstReg := 0;
+        unsafe if not TryParseReg(@dstReg) then SetError("Expected register"); return; end if; end unsafe;
+        if dstReg >= 8 then EmitU8($41); end if;
+        EmitU8(($50 + (dstReg and 7)) as UInt8); NextToken(); return;
+    else if TokEqI("pop") then
+        NextToken(); dstReg := 0;
+        unsafe if not TryParseReg(@dstReg) then SetError("Expected register"); return; end if; end unsafe;
+        if dstReg >= 8 then EmitU8($41); end if;
+        EmitU8(($58 + (dstReg and 7)) as UInt8); NextToken(); return;
+
+    // 1-op ALU
+    else if TokEqI("inc") or TokEqI("dec") then
+        aluExt := 0; if TokEqI("dec") then aluExt := 1; end if;
+        NextToken(); dstReg := 0;
+        unsafe if not TryParseReg(@dstReg) then SetError("Expected register"); return; end if; end unsafe;
+        EmitRex(1, 0, 0, dstReg shr 3); EmitU8($FF); EmitModRm(3, aluExt, dstReg and 7); NextToken(); return;
+    else if TokEqI("not") or TokEqI("neg") or TokEqI("mul") or TokEqI("div") or TokEqI("idiv") then
+        aluExt := 2;
+        if TokEqI("neg") then aluExt := 3;
+        else if TokEqI("mul") then aluExt := 4;
+        else if TokEqI("div") then aluExt := 6;
+        else if TokEqI("idiv") then aluExt := 7;
+        end if;
+        NextToken(); dstReg := 0;
+        unsafe if not TryParseReg(@dstReg) then SetError("Expected register"); return; end if; end unsafe;
+        EmitRex(1, 0, 0, dstReg shr 3); EmitU8($F7); EmitModRm(3, aluExt, dstReg and 7); NextToken(); return;
+    else if TokEqI("imul") then
+        NextToken(); dstReg := 0;
+        unsafe if not TryParseReg(@dstReg) then SetError("Expected register"); return; end if; end unsafe;
+        NextToken();
+        if TokKind = TOK_COMMA then
+            NextToken(); srcReg := 0;
+            unsafe if not TryParseReg(@srcReg) then SetError("Expected register"); return; end if; end unsafe;
+            EmitRex(1, dstReg shr 3, 0, srcReg shr 3); EmitU8($0F); EmitU8($AF); EmitModRm(3, dstReg and 7, srcReg and 7); NextToken();
+        else
+            EmitRex(1, 0, 0, dstReg shr 3); EmitU8($F7); EmitModRm(3, 5, dstReg and 7);
+        end if;
+        return;
+
+    // lea reg, [base +/- disp] | label | extern (RIP-relative!)
+    else if TokEqI("lea") then
+        NextToken(); dstReg := 0;
+        unsafe if not TryParseReg(@dstReg) then SetError("Expected register"); return; end if; end unsafe;
+        NextToken(); ExpectComma();
+        if TokKind = TOK_LBRACK then
+            memBase := 0; memDisp := 0;
+            unsafe if not ParseMemOperand(@memBase, @memDisp) then return; end if; end unsafe;
+            EmitRex(1, dstReg shr 3, 0, memBase shr 3);
+            EmitU8($8D);
+            EmitMemModRm(dstReg, memBase, memDisp);
+        else if TokKind = TOK_IDENT then
+            EmitRex(1, dstReg shr 3, 0, 0);
+            EmitU8($8D);
+            EmitModRm(0, dstReg and 7, 5); // RIP-relative
+            if PassNum = 1 then
+                EmitU32(0);
+            else
+                lIdx := FindSym(SpanFromArray(LabelNames), SpanFromArray(LabelLens), LabelCount);
+                if lIdx >= 0 then
+                    rel := LabelAddrs[lIdx] - (CodePos + 4);
+                    EmitU32(rel as UInt32);
+                else
+                    eIdx := FindSym(SpanFromArray(ExtNames), SpanFromArray(ExtLens), ExtCount);
+                    if eIdx >= 0 then
+                        AddReloc(eIdx, CodePos, SOBJ_REL32);
+                        EmitU32(0);
+                    else
+                        SetError("Undefined symbol in lea");
+                        return;
+                    end if;
+                end if;
+            end if;
+            NextToken();
+        else
+            SetError("Invalid lea operand");
+        end if;
+        return;
+
+    // mov dst, src
+    else if TokEqI("mov") then
+        NextToken();
+        dstReg := 0; srcReg := 0; memBase := 0; memDisp := 0; imm := 0;
+        if TokKind = TOK_LBRACK then
+            unsafe if not ParseMemOperand(@memBase, @memDisp) then return; end if; end unsafe;
+            ExpectComma();
+            unsafe if not TryParseReg(@srcReg) then SetError("Expected register source"); return; end if; end unsafe;
+            EmitRex(1, srcReg shr 3, 0, memBase shr 3);
+            EmitU8($89);
+            EmitMemModRm(srcReg, memBase, memDisp);
+            NextToken();
+            return;
+        end if;
+        unsafe if not TryParseReg(@dstReg) then SetError("Expected register or [mem]"); return; end if; end unsafe;
+        NextToken(); ExpectComma();
+        if TokKind = TOK_LBRACK then
+            unsafe if not ParseMemOperand(@memBase, @memDisp) then return; end if; end unsafe;
+            EmitRex(1, dstReg shr 3, 0, memBase shr 3);
+            EmitU8($8B);
+            EmitMemModRm(dstReg, memBase, memDisp);
+            return;
+        end if;
+        unsafe
+            if TryParseReg(@srcReg) then
+                EmitRex(1, srcReg shr 3, 0, dstReg shr 3);
+                EmitU8($89);
+                EmitModRm(3, srcReg and 7, dstReg and 7);
+                NextToken();
+                return;
+            end if;
+            if TryParseImmOrEqu(@imm) then
+                EmitRex(1, 0, 0, dstReg shr 3);
+                EmitU8(($B8 + (dstReg and 7)) as UInt8);
+                EmitU64(imm as UInt64);
+                return;
+            end if;
+        end unsafe;
+        if TokKind = TOK_IDENT then
+            EmitRex(1, 0, 0, dstReg shr 3);
+            EmitU8(($B8 + (dstReg and 7)) as UInt8);
+            if PassNum = 1 then
+                EmitU64(0);
+            else
+                lIdx := FindSym(SpanFromArray(LabelNames), SpanFromArray(LabelLens), LabelCount);
+                if lIdx >= 0 then
+                    EmitU64(((ELF_LOAD_BASE + ELF_HDR_SIZE) + LabelAddrs[lIdx]) as UInt64);
+                else
+                    eIdx := FindSym(SpanFromArray(ExtNames), SpanFromArray(ExtLens), ExtCount);
+                    if eIdx >= 0 then
+                        AddReloc(eIdx, CodePos, SOBJ_ABS64);
+                        EmitU64(0);
+                    else
+                        SetError("Undefined symbol in mov");
+                        return;
+                    end if;
+                end if;
+            end if;
+            NextToken();
+            return;
+        end if;
+        SetError("Invalid mov operand");
+        return;
+
+    // test reg, reg
+    else if TokEqI("test") then
+        NextToken(); dstReg := 0; srcReg := 0;
+        unsafe if not TryParseReg(@dstReg) then SetError("Expected register"); return; end if; end unsafe;
+        NextToken(); ExpectComma();
+        unsafe if not TryParseReg(@srcReg) then SetError("Expected register"); return; end if; end unsafe;
+        EmitRex(1, srcReg shr 3, 0, dstReg shr 3); EmitU8($85); EmitModRm(3, srcReg and 7, dstReg and 7); NextToken(); return;
+
+    // ALU: add, sub, xor, and, or, cmp
+    else if TokEqI("add") or TokEqI("sub") or TokEqI("xor") or
+            TokEqI("and") or TokEqI("or") or TokEqI("cmp") then
+        aluOp := $01; aluLoadOp := $03; aluExt := 0;
+        if TokEqI("sub") then aluOp := $29; aluLoadOp := $2B; aluExt := 5;
+        else if TokEqI("xor") then aluOp := $31; aluLoadOp := $33; aluExt := 6;
+        else if TokEqI("and") then aluOp := $21; aluLoadOp := $23; aluExt := 4;
+        else if TokEqI("or") then aluOp := $09; aluLoadOp := $0B; aluExt := 1;
+        else if TokEqI("cmp") then aluOp := $39; aluLoadOp := $3B; aluExt := 7;
+        end if;
+        NextToken(); dstReg := 0; srcReg := 0; memBase := 0; memDisp := 0; imm := 0;
+        if TokKind = TOK_LBRACK then
+            unsafe if not ParseMemOperand(@memBase, @memDisp) then return; end if; end unsafe;
+            ExpectComma();
+            unsafe if not TryParseReg(@srcReg) then SetError("Expected register"); return; end if; end unsafe;
+            EmitRex(1, srcReg shr 3, 0, memBase shr 3);
+            EmitU8(aluOp);
+            EmitMemModRm(srcReg, memBase, memDisp);
+            NextToken();
+            return;
+        end if;
+        unsafe if not TryParseReg(@dstReg) then SetError("Expected register or [mem]"); return; end if; end unsafe;
+        NextToken(); ExpectComma();
+        if TokKind = TOK_LBRACK then
+            unsafe if not ParseMemOperand(@memBase, @memDisp) then return; end if; end unsafe;
+            EmitRex(1, dstReg shr 3, 0, memBase shr 3);
+            EmitU8(aluLoadOp);
+            EmitMemModRm(dstReg, memBase, memDisp);
+            return;
+        end if;
+        unsafe
+            if TryParseReg(@srcReg) then
+                EmitRex(1, srcReg shr 3, 0, dstReg shr 3);
+                EmitU8(aluOp);
+                EmitModRm(3, srcReg and 7, dstReg and 7);
+                NextToken();
+                return;
+            end if;
+            if TryParseImmOrEqu(@imm) then
+                EmitRex(1, 0, 0, dstReg shr 3);
+                EmitU8($81);
+                EmitModRm(3, aluExt, dstReg and 7);
+                EmitU32(imm as UInt32);
+                return;
+            end if;
+        end unsafe;
+        SetError("Invalid ALU operand");
+        return;
+
+    // Shifts: shl, shr, sar reg, imm8
+    else if TokEqI("shl") or TokEqI("shr") or TokEqI("sar") then
+        shiftExt := 4;
+        if TokEqI("shr") then shiftExt := 5; else if TokEqI("sar") then shiftExt := 7; end if;
+        NextToken(); dstReg := 0;
+        unsafe if not TryParseReg(@dstReg) then SetError("Expected register"); return; end if; end unsafe;
+        NextToken(); ExpectComma();
+        if TokKind <> TOK_INT then SetError("Expected shift count"); return; end if;
+        EmitRex(1, 0, 0, dstReg shr 3); EmitU8($C1); EmitModRm(3, shiftExt, dstReg and 7); EmitU8((TokIntVal and 63) as UInt8); NextToken(); return;
+    end if;
+
+    // Check for `NAME equ VAL`
+    NextToken();
+    if (TokKind = TOK_IDENT) and TokEqI("equ") then
+        NextToken();
+        imm := 0;
+        unsafe
+            if not TryParseImmOrEqu(@imm) then SetError("Expected value after equ"); return; end if;
+        end unsafe;
+        TokTextLen := savedLen;
+        i := 0; while i < savedLen do TokText[i] := savedName[i]; i := i + 1; end while;
+        AddEqu(imm);
+        return;
+    end if;
+
+    SetError("Unknown instruction or directive");
+end ParseLine;
+
+procedure AssembleTwoPass is
+begin
+    LabelCount := 0;
+    GlobCount := 0;
+    ExtCount := 0;
+    EquCount := 0;
+    RelCount := 0;
+    HasError := false;
+
+    // Pass 1: collect labels, globals, externs, equs, compute exact byte offsets
+    PassNum := 1;
+    SrcPos := 0;
+    SrcLine := 1;
+    CodePos := 0;
+    NextToken();
+    while (not HasError) and (TokKind <> TOK_EOF) do
+        ParseLine();
+    end while;
+    if HasError then return; end if;
+
+    // Pass 2: emit exact machine code + relocations
+    PassNum := 2;
+    SrcPos := 0;
+    SrcLine := 1;
+    CodePos := 0;
+    RelCount := 0;
+    NextToken();
+    while (not HasError) and (TokKind <> TOK_EOF) do
+        ParseLine();
+    end while;
+end AssembleTwoPass;
+
+procedure WriteU16At(pos: Int32; v: Int32) is
+begin
+    FileOutBuf[pos + 0] := (v and $FF) as UInt8;
+    FileOutBuf[pos + 1] := ((v shr 8) and $FF) as UInt8;
+end WriteU16At;
+
+procedure WriteU32At(pos: Int32; v: UInt32) is
+begin
+    FileOutBuf[pos + 0] := (v and $FF) as UInt8;
+    FileOutBuf[pos + 1] := ((v shr 8) and $FF) as UInt8;
+    FileOutBuf[pos + 2] := ((v shr 16) and $FF) as UInt8;
+    FileOutBuf[pos + 3] := ((v shr 24) and $FF) as UInt8;
+end WriteU32At;
+
+procedure WriteU64At(pos: Int32; v: UInt64) is
+begin
+    WriteU32At(pos, (v and $FFFFFFFF) as UInt32);
+    WriteU32At(pos + 4, ((v shr 32) and $FFFFFFFF) as UInt32);
+end WriteU64At;
+
+function PackSobj return Int32 is
+var
+    pos: Int32;
+    i: Int32;
+    j: Int32;
+    gBase: Int32;
+    lIdx: Int32;
+    expCount: Int32;
+    flags: Int32;
+    entryOff: Int32;
+    startIdx: Int32;
+    total: Int32;
+begin
+    // Count globals that match defined labels
+    expCount := 0;
+    i := 0;
+    while i < GlobCount do
+        gBase := i * SYM_NAME_MAX;
+        TokTextLen := GlobLens[i];
+        j := 0; while j < TokTextLen do TokText[j] := GlobNames[gBase + j]; j := j + 1; end while;
+        lIdx := FindSym(SpanFromArray(LabelNames), SpanFromArray(LabelLens), LabelCount);
+        if lIdx < 0 then
+            SetError("Global symbol not defined as label");
+            return -1;
+        end if;
+        expCount := expCount + 1;
+        i := i + 1;
+    end while;
+
+    total := 16 + (expCount * 28) + (RelCount * 32) + CodePos;
+    if total > OUT_MAX_BYTES then
+        SetError("SOBJ output exceeds 4096 bytes");
+        return -1;
+    end if;
+
+    flags := 0;
+    entryOff := 0;
+    startIdx := FindSymByCStr(SpanFromArray(LabelNames), SpanFromArray(LabelLens), LabelCount, "_start");
+    if startIdx >= 0 then
+        flags := 1;
+        entryOff := LabelAddrs[startIdx];
+    end if;
+
+    FileOutBuf[0] := $53; FileOutBuf[1] := $4F; FileOutBuf[2] := $42; FileOutBuf[3] := $4A;
+    WriteU16At(4, 1);
+    WriteU16At(6, expCount);
+    WriteU16At(8, RelCount);
+    WriteU16At(10, flags);
+    WriteU16At(12, entryOff);
+    WriteU16At(14, CodePos);
+    pos := 16;
+
+    i := 0;
+    while i < GlobCount do
+        gBase := i * SYM_NAME_MAX;
+        TokTextLen := GlobLens[i];
+        j := 0;
+        while j < SYM_NAME_MAX do
+            if j < GlobLens[i] then
+                TokText[j] := GlobNames[gBase + j];
+                FileOutBuf[pos + j] := GlobNames[gBase + j];
+            else
+                FileOutBuf[pos + j] := 0;
+            end if;
+            j := j + 1;
+        end while;
+        lIdx := FindSym(SpanFromArray(LabelNames), SpanFromArray(LabelLens), LabelCount);
+        WriteU32At(pos + 24, LabelAddrs[lIdx] as UInt32);
+        pos := pos + 28;
+        i := i + 1;
+    end while;
+
+    i := 0;
+    while i < RelCount do
+        gBase := i * SYM_NAME_MAX;
+        j := 0;
+        while j < SYM_NAME_MAX do
+            if j < RelLens[i] then FileOutBuf[pos + j] := RelNames[gBase + j];
+            else FileOutBuf[pos + j] := 0; end if;
+            j := j + 1;
+        end while;
+        WriteU32At(pos + 24, RelOffsets[i] as UInt32);
+        FileOutBuf[pos + 28] := RelTypes[i];
+        FileOutBuf[pos + 29] := 0; FileOutBuf[pos + 30] := 0; FileOutBuf[pos + 31] := 0;
+        pos := pos + 32;
+        i := i + 1;
+    end while;
+
+    i := 0;
+    while i < CodePos do
+        FileOutBuf[pos + i] := CodeBuf[i];
+        i := i + 1;
+    end while;
+    return pos + CodePos;
+end PackSobj;
+
+function PackElf64 return Int32 is
+var
+    startIdx: Int32;
+    entryOff: Int32;
+    total: Int32;
+    i: Int32;
+begin
+    if RelCount > 0 then
+        SetError("Unresolved extern (assemble to .sobj and link with slink)");
+        return -1;
+    end if;
+    total := ELF_HDR_SIZE + CodePos;
+    if total > OUT_MAX_BYTES then
+        SetError("ELF64 output exceeds 4096 bytes");
+        return -1;
+    end if;
+
+    entryOff := 0;
+    startIdx := FindSymByCStr(SpanFromArray(LabelNames), SpanFromArray(LabelLens), LabelCount, "_start");
+    if startIdx >= 0 then
+        entryOff := LabelAddrs[startIdx];
+    end if;
+
+    i := 0; while i < ELF_HDR_SIZE do FileOutBuf[i] := 0; i := i + 1; end while;
+    FileOutBuf[0] := $7F; FileOutBuf[1] := 69; FileOutBuf[2] := 76; FileOutBuf[3] := 70;
+    FileOutBuf[4] := 2; FileOutBuf[5] := 1; FileOutBuf[6] := 1;
+    WriteU16At(16, 2);
+    WriteU16At(18, 62);
+    WriteU32At(20, 1);
+    WriteU64At(24, ((ELF_LOAD_BASE + ELF_HDR_SIZE) + entryOff) as UInt64);
+    WriteU64At(32, 64);
+    WriteU16At(52, 64);
+    WriteU16At(54, 56);
+    WriteU16At(56, 1);
+
+    WriteU32At(64, 1);
+    WriteU32At(68, 7);
+    WriteU64At(72, 0);
+    WriteU64At(80, ELF_LOAD_BASE as UInt64);
+    WriteU64At(88, ELF_LOAD_BASE as UInt64);
+    WriteU64At(96, total as UInt64);
+    WriteU64At(104, total as UInt64);
+    WriteU64At(112, $1000);
+
+    i := 0;
+    while i < CodePos do
+        FileOutBuf[ELF_HDR_SIZE + i] := CodeBuf[i];
+        i := i + 1;
+    end while;
+    return total;
+end PackElf64;
+
+function ParseCliArgs return Bool is
+var
+    rawArgs: array[128] of UInt8 := Default(array[128] of UInt8);
+    argLen: UInt64;
+    i: Int32;
+    n: Int32;
+begin
+    unsafe argLen := SysGetArgs(AddrOf(@rawArgs[0]), 128); end unsafe;
+    if (argLen = $FFFFFFFFFFFFFFFF) or (argLen = 0) then return false; end if;
+    n := argLen as Int32;
+    i := 0;
+    while (i < n) and ((rawArgs[i] = 32) or (rawArgs[i] = 9)) do i := i + 1; end while;
+    SrcNameLen := 0;
+    while (i < n) and (rawArgs[i] <> 32) and (rawArgs[i] <> 9) and (SrcNameLen < 63) do
+        SrcNameBuf[SrcNameLen] := rawArgs[i]; SrcNameLen := SrcNameLen + 1; i := i + 1;
+    end while;
+    if SrcNameLen = 0 then return false; end if;
+
+    while (i < n) and ((rawArgs[i] = 32) or (rawArgs[i] = 9)) do i := i + 1; end while;
+    OutNameLen := 0;
+    while (i < n) and (rawArgs[i] <> 32) and (rawArgs[i] <> 9) and (OutNameLen < 63) do
+        OutNameBuf[OutNameLen] := rawArgs[i]; OutNameLen := OutNameLen + 1; i := i + 1;
+    end while;
+    if OutNameLen = 0 then
+        OutNameBuf[0] := 111; OutNameBuf[1] := 117; OutNameBuf[2] := 116;
+        OutNameBuf[3] := 46; OutNameBuf[4] := 101; OutNameBuf[5] := 108; OutNameBuf[6] := 102;
+        OutNameLen := 7;
+    end if;
+    return true;
+end ParseCliArgs;
+
+export extern c function user_main return Int32 is
+var
+    readLen: UInt64;
+    written: UInt64;
+    finalSize: Int32;
+begin
+    if not ParseCliArgs() then
+        SysWriteLn("Usage: sasm <src.s> [out.elf | out.sobj]");
+        return 1;
+    end if;
+
+    EmitObjMode := OutNameEndsWithSobj();
+
+    unsafe
+        readLen := SysFileRead(AddrOf(@SrcNameBuf[0]), SrcNameLen as USize, AddrOf(@SrcBuf[0]), SRC_MAX_BYTES as USize);
+    end unsafe;
+    if (readLen = $FFFFFFFFFFFFFFFF) or (readLen = 0) then
+        SysWriteLn("[SASM ERROR] Could not read assembly source.");
+        return 1;
+    end if;
+    SrcLen := readLen as Int32;
+
+    AssembleTwoPass();
+    if HasError then
+        SysWriteStr("[SASM ERROR] ");
+        SysWriteStr(ErrMsg);
+        SysWriteStr(" (line ");
+        SysWriteDec(ErrLine as UInt64);
+        SysWriteLn(")");
+        return 1;
+    end if;
+
+    if EmitObjMode then
+        finalSize := PackSobj();
+    else
+        finalSize := PackElf64();
+    end if;
+    if HasError or (finalSize < 0) then
+        SysWriteStr("[SASM ERROR] ");
+        SysWriteLn(ErrMsg);
+        return 1;
+    end if;
+
+    unsafe
+        written := SysFileWrite(AddrOf(@OutNameBuf[0]), OutNameLen as USize, AddrOf(@FileOutBuf[0]), finalSize as USize);
+    end unsafe;
+    if written = $FFFFFFFFFFFFFFFF then
+        SysWriteLn("[SASM ERROR] Failed to write output file.");
+        return 1;
+    end if;
+
+    SysWriteStr("[SASM] Assembled ");
+    unsafe SysWrite(AddrOf(@SrcNameBuf[0]), SrcNameLen as USize); end unsafe;
+    SysWriteStr(" -> ");
+    unsafe SysWrite(AddrOf(@OutNameBuf[0]), OutNameLen as USize); end unsafe;
+    SysWriteStr(" (");
+    SysWriteDec(finalSize as UInt64);
+    if EmitObjMode then
+        SysWriteLn(" B SOBJ).");
+    else
+        SysWriteLn(" B ELF64).");
+    end if;
+    return 0;
+end user_main;
+
+end sasm.

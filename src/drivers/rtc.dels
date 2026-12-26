@@ -1,0 +1,294 @@
+module rtc;
+
+interface
+
+import ports;
+
+const
+    CMOS_ADDR = $0070;
+    CMOS_DATA = $0071;
+
+type
+    RtcDateTime = packed record
+        year: UInt16;
+        month: UInt8;
+        day: UInt8;
+        hour: UInt8;
+        minute: UInt8;
+        second: UInt8;
+        weekday: UInt8;
+    end record;
+
+function RtcVerifyLayout return Bool;
+procedure RtcInit;
+procedure RtcGetDateTime(outDt: ^RtcDateTime);
+procedure RtcSetTzOffset(hours: Int32);
+function RtcGetTzOffset return Int32;
+function RtcIsLeapYear(year: Int32) return Bool;
+function RtcDaysInMonth(year: Int32; month: Int32) return Int32;
+function RtcDayOfWeek(year: Int32; month: Int32; day: Int32) return Int32;
+function RtcMonthName(month: Int32) return CStr;
+
+implementation
+
+var
+    RtcTzOffsetHours: Int32;
+
+function RtcVerifyLayout return Bool is
+begin
+    return (SizeOf(RtcDateTime) = 8) and
+           (OffsetOf(RtcDateTime, month) = 2) and
+           (OffsetOf(RtcDateTime, hour) = 4) and
+           (OffsetOf(RtcDateTime, weekday) = 7);
+end RtcVerifyLayout;
+
+function CmosRead(reg: UInt8) return UInt8 is
+begin
+    OutPortB(CMOS_ADDR, reg);
+    IoWait();
+    return InPortB(CMOS_DATA);
+end CmosRead;
+
+function RtcUpdateInProgress return Bool is
+begin
+    return (CmosRead($0A) and $80) <> 0;
+end RtcUpdateInProgress;
+
+function RtcBcdToBin(val: UInt8) return UInt8 is
+begin
+    return (((val shr 4) and $0F) * 10) + (val and $0F);
+end RtcBcdToBin;
+
+function RtcIsLeapYear(year: Int32) return Bool is
+begin
+    if (year mod 400) = 0 then
+        return true;
+    end if;
+    if (year mod 100) = 0 then
+        return false;
+    end if;
+    return (year mod 4) = 0;
+end RtcIsLeapYear;
+
+function RtcDaysInMonth(year: Int32; month: Int32) return Int32 is
+begin
+    if (month = 1) or (month = 3) or (month = 5) or (month = 7) or
+       (month = 8) or (month = 10) or (month = 12) then
+        return 31;
+    end if;
+    if (month = 4) or (month = 6) or (month = 9) or (month = 11) then
+        return 30;
+    end if;
+    if month = 2 then
+        if RtcIsLeapYear(year) then
+            return 29;
+        end if;
+        return 28;
+    end if;
+    return 30;
+end RtcDaysInMonth;
+
+// Sakamoto's algorithm: returns 0=Sunday .. 6=Saturday
+function RtcDayOfWeek(year: Int32; month: Int32; day: Int32) return Int32 is
+var
+    y: Int32;
+    m: Int32;
+    t: Int32;
+begin
+    y := year;
+    m := month;
+    if m < 3 then
+        y := y - 1;
+    end if;
+    t := 0;
+    if m = 2 then t := 3;
+    else if m = 3 then t := 2;
+    else if m = 4 then t := 5;
+    else if m = 5 then t := 0;
+    else if m = 6 then t := 3;
+    else if m = 7 then t := 5;
+    else if m = 8 then t := 1;
+    else if m = 9 then t := 4;
+    else if m = 10 then t := 6;
+    else if m = 11 then t := 2;
+    else if m = 12 then t := 4;
+    end if;
+    return (y + (y div 4) - (y div 100) + (y div 400) + t + day) mod 7;
+end RtcDayOfWeek;
+
+function RtcMonthName(month: Int32) return CStr is
+begin
+    if month = 1 then return "January";
+    else if month = 2 then return "February";
+    else if month = 3 then return "March";
+    else if month = 4 then return "April";
+    else if month = 5 then return "May";
+    else if month = 6 then return "June";
+    else if month = 7 then return "July";
+    else if month = 8 then return "August";
+    else if month = 9 then return "September";
+    else if month = 10 then return "October";
+    else if month = 11 then return "November";
+    else if month = 12 then return "December";
+    end if;
+    return "Unknown";
+end RtcMonthName;
+
+procedure RtcInit is
+begin
+    RtcTzOffsetHours := 0;
+end RtcInit;
+
+procedure RtcSetTzOffset(hours: Int32) is
+var
+    h: Int32;
+begin
+    h := hours;
+    if h < -12 then h := -12; end if;
+    if h > 14 then h := 14; end if;
+    RtcTzOffsetHours := h;
+end RtcSetTzOffset;
+
+function RtcGetTzOffset return Int32 is
+begin
+    return RtcTzOffsetHours;
+end RtcGetTzOffset;
+
+procedure RtcGetDateTime(outDt: ^RtcDateTime) is
+var
+    sec: UInt8;
+    min: UInt8;
+    hr: UInt8;
+    day: UInt8;
+    mon: UInt8;
+    yr: UInt8;
+    cent: UInt8;
+    lSec: UInt8;
+    lMin: UInt8;
+    lHr: UInt8;
+    lDay: UInt8;
+    lMon: UInt8;
+    lYr: UInt8;
+    lCent: UInt8;
+    regB: UInt8;
+    isPm: Bool;
+    guard: Int32;
+    tries: Int32;
+    fullYear: Int32;
+    mInt: Int32;
+    dInt: Int32;
+    hInt: Int32;
+begin
+    if outDt = nil then
+        return;
+    end if;
+
+    guard := 0;
+    while RtcUpdateInProgress() and (guard < 10000) do
+        guard := guard + 1;
+    end while;
+
+    sec := CmosRead($00);
+    min := CmosRead($02);
+    hr := CmosRead($04);
+    day := CmosRead($07);
+    mon := CmosRead($08);
+    yr := CmosRead($09);
+    cent := CmosRead($32);
+
+    tries := 0;
+    while tries < 8 do
+        guard := 0;
+        while RtcUpdateInProgress() and (guard < 10000) do
+            guard := guard + 1;
+        end while;
+        lSec := sec; lMin := min; lHr := hr;
+        lDay := day; lMon := mon; lYr := yr; lCent := cent;
+
+        sec := CmosRead($00);
+        min := CmosRead($02);
+        hr := CmosRead($04);
+        day := CmosRead($07);
+        mon := CmosRead($08);
+        yr := CmosRead($09);
+        cent := CmosRead($32);
+
+        if (lSec = sec) and (lMin = min) and (lHr = hr) and
+           (lDay = day) and (lMon = mon) and (lYr = yr) and (lCent = cent) then
+            break;
+        end if;
+        tries := tries + 1;
+    end while;
+
+    regB := CmosRead($0B);
+    isPm := (hr and $80) <> 0;
+
+    if (regB and $04) = 0 then
+        // BCD mode
+        sec := RtcBcdToBin(sec);
+        min := RtcBcdToBin(min);
+        hr := RtcBcdToBin(hr and $7F);
+        day := RtcBcdToBin(day);
+        mon := RtcBcdToBin(mon);
+        yr := RtcBcdToBin(yr);
+        cent := RtcBcdToBin(cent);
+    else
+        hr := hr and $7F;
+    end if;
+
+    // Convert 12-hour format to 24-hour format when needed
+    if ((regB and $02) = 0) and isPm then
+        hr := ((hr + 12) mod 24) as UInt8;
+    end if;
+
+    if (cent < 19) or (cent > 21) then
+        cent := 20;
+    end if;
+
+    fullYear := ((cent as Int32) * 100) + (yr as Int32);
+    mInt := mon as Int32;
+    dInt := day as Int32;
+    hInt := (hr as Int32) + RtcTzOffsetHours;
+
+    // Normalize timezone rollover across hour/day/month/year boundaries
+    while hInt < 0 do
+        hInt := hInt + 24;
+        dInt := dInt - 1;
+        if dInt < 1 then
+            mInt := mInt - 1;
+            if mInt < 1 then
+                mInt := 12;
+                fullYear := fullYear - 1;
+            end if;
+            dInt := RtcDaysInMonth(fullYear, mInt);
+        end if;
+    end while;
+
+    while hInt >= 24 do
+        hInt := hInt - 24;
+        dInt := dInt + 1;
+        if dInt > RtcDaysInMonth(fullYear, mInt) then
+            dInt := 1;
+            mInt := mInt + 1;
+            if mInt > 12 then
+                mInt := 1;
+                fullYear := fullYear + 1;
+            end if;
+        end if;
+    end while;
+
+    if (mInt < 1) or (mInt > 12) then mInt := 1; end if;
+    if (dInt < 1) or (dInt > 31) then dInt := 1; end if;
+
+    unsafe
+        outDt^.year := fullYear as UInt16;
+        outDt^.month := mInt as UInt8;
+        outDt^.day := dInt as UInt8;
+        outDt^.hour := hInt as UInt8;
+        outDt^.minute := min;
+        outDt^.second := sec;
+        outDt^.weekday := RtcDayOfWeek(fullYear, mInt, dInt) as UInt8;
+    end unsafe;
+end RtcGetDateTime;
+
+end rtc.

@@ -1,0 +1,158 @@
+module calc_app;
+
+// Native Ring 3 Calculator compiled by delscc.elf v3.
+
+const
+    COL_BG     = $000B1B34;
+    COL_BAR    = $001E293B;
+    COL_PANEL  = $000F172A;
+    COL_BORDER = $00334155;
+    COL_BTN    = $001E3A5F;
+    COL_CYAN   = $0038BDF8;
+    COL_GREEN  = $004ADE80;
+    COL_RED    = $00EF4444;
+    COL_TEXT   = $00E2E8F0;
+    COL_DIM    = $0094A3B8;
+
+var
+    argsBuf: array[64] of UInt8;
+    lcdBuf: array[24] of UInt8;
+    argLen: Int64;
+    acc: Int64;
+    cur: Int64;
+    op: Int64;
+    mx: Int64;
+    my: Int64;
+    mb: Int64;
+    prevBtn: Int64;
+    ch: Int64;
+    running: Int64;
+
+procedure FormatCur is
+var
+    tmp: array[24] of UInt8;
+    v: Int64;
+    len: Int64;
+    pos: Int64;
+begin
+    v := cur;
+    pos := 0;
+    if v < 0 then
+        lcdBuf[0] := '-';
+        pos := 1;
+        v := -v;
+    end if;
+    if v = 0 then
+        lcdBuf[pos] := '0';
+        lcdBuf[pos + 1] := 0;
+        return;
+    end if;
+    len := 0;
+    while (v > 0) and (len < 20) do
+        tmp[len] := '0' + (v mod 10);
+        v := v div 10;
+        len := len + 1;
+    end while;
+    while len > 0 do
+        len := len - 1;
+        lcdBuf[pos] := tmp[len];
+        pos := pos + 1;
+    end while;
+    lcdBuf[pos] := 0;
+end FormatCur;
+
+procedure ApplyOp is
+begin
+    if op = 1 then cur := acc + cur;
+    else if op = 2 then cur := acc - cur;
+    else if op = 3 then cur := acc * cur;
+    else if (op = 4) and (cur <> 0) then cur := acc div cur;
+    end if;
+    op := 0;
+end ApplyOp;
+
+procedure RenderUi is
+begin
+    FormatCur();
+    FbClear(COL_BG);
+    FbRect(180, 72, 280, 320, COL_PANEL);
+    FbBorder(180, 72, 280, 320, COL_CYAN);
+    FbRect(181, 73, 278, 26, COL_BTN);
+    FbText(192, 78, StrPtr("Calculator (Ring 3 ELF)"), COL_TEXT, COL_BTN);
+
+    FbRect(196, 112, 248, 36, COL_BAR);
+    FbBorder(196, 112, 248, 36, COL_BORDER);
+    FbText(208, 122, AddrOf(lcdBuf), COL_GREEN, COL_BAR);
+
+    FbRect(196, 162, 54, 34, COL_BTN); FbBorder(196, 162, 54, 34, COL_BORDER); FbText(218, 171, StrPtr("7"), COL_TEXT, COL_BTN);
+    FbRect(260, 162, 54, 34, COL_BTN); FbBorder(260, 162, 54, 34, COL_BORDER); FbText(282, 171, StrPtr("8"), COL_TEXT, COL_BTN);
+    FbRect(324, 162, 54, 34, COL_BTN); FbBorder(324, 162, 54, 34, COL_BORDER); FbText(346, 171, StrPtr("9"), COL_TEXT, COL_BTN);
+    FbRect(388, 162, 56, 34, COL_BTN); FbBorder(388, 162, 56, 34, COL_CYAN);   FbText(412, 171, StrPtr("/"), COL_CYAN, COL_BTN);
+
+    FbRect(196, 206, 54, 34, COL_BTN); FbBorder(196, 206, 54, 34, COL_BORDER); FbText(218, 215, StrPtr("4"), COL_TEXT, COL_BTN);
+    FbRect(260, 206, 54, 34, COL_BTN); FbBorder(260, 206, 54, 34, COL_BORDER); FbText(282, 215, StrPtr("5"), COL_TEXT, COL_BTN);
+    FbRect(324, 206, 54, 34, COL_BTN); FbBorder(324, 206, 54, 34, COL_BORDER); FbText(346, 215, StrPtr("6"), COL_TEXT, COL_BTN);
+    FbRect(388, 206, 56, 34, COL_BTN); FbBorder(388, 206, 56, 34, COL_CYAN);   FbText(412, 215, StrPtr("*"), COL_CYAN, COL_BTN);
+
+    FbRect(196, 250, 54, 34, COL_BTN); FbBorder(196, 250, 54, 34, COL_BORDER); FbText(218, 259, StrPtr("1"), COL_TEXT, COL_BTN);
+    FbRect(260, 250, 54, 34, COL_BTN); FbBorder(260, 250, 54, 34, COL_BORDER); FbText(282, 259, StrPtr("2"), COL_TEXT, COL_BTN);
+    FbRect(324, 250, 54, 34, COL_BTN); FbBorder(324, 250, 54, 34, COL_BORDER); FbText(346, 259, StrPtr("3"), COL_TEXT, COL_BTN);
+    FbRect(388, 250, 56, 34, COL_BTN); FbBorder(388, 250, 56, 34, COL_CYAN);   FbText(412, 259, StrPtr("-"), COL_CYAN, COL_BTN);
+
+    FbRect(196, 294, 54, 34, COL_BTN); FbBorder(196, 294, 54, 34, COL_RED);    FbText(218, 303, StrPtr("C"), COL_RED, COL_BTN);
+    FbRect(260, 294, 54, 34, COL_BTN); FbBorder(260, 294, 54, 34, COL_BORDER); FbText(282, 303, StrPtr("0"), COL_TEXT, COL_BTN);
+    FbRect(324, 294, 54, 34, COL_BTN); FbBorder(324, 294, 54, 34, COL_GREEN);  FbText(346, 303, StrPtr("="), COL_GREEN, COL_BTN);
+    FbRect(388, 294, 56, 34, COL_BTN); FbBorder(388, 294, 56, 34, COL_CYAN);   FbText(412, 303, StrPtr("+"), COL_CYAN, COL_BTN);
+
+    FbRect(196, 342, 248, 28, COL_BTN); FbBorder(196, 342, 248, 28, COL_RED);
+    FbText(284, 348, StrPtr("Exit (Esc)"), COL_TEXT, COL_BTN);
+    FbPresent(1);
+end RenderUi;
+
+program Main;
+begin
+    acc := 0; cur := 0; op := 0;
+    argLen := GetArgs(AddrOf(argsBuf), 64);
+
+    if (argLen >= 6) and (argsBuf[0] = '-') and (argsBuf[2] = 'd') then
+        acc := 12; op := 1; cur := 30; ApplyOp();
+        acc := cur; op := 3; cur := 2; ApplyOp();
+        RenderUi();
+        FbEndGfx();
+        Print("[CALC-APP] gui=1 res=");
+        PrintDec(cur);
+        PrintLn("");
+        if cur = 84 then Exit(41); end if;
+        Exit(1);
+    end if;
+
+    running := 1; prevBtn := 0;
+    RenderUi();
+    while running = 1 do
+        mx := MouseX(); my := MouseY(); mb := MouseBtns();
+        if (BitAnd(mb, 1) <> 0) and (BitAnd(prevBtn, 1) = 0) then
+            if (mx >= 196) and (mx < 444) and (my >= 342) and (my < 370) then running := 0;
+            else if (my >= 294) and (my < 328) then
+                if (mx >= 196) and (mx < 250) then acc := 0; cur := 0; op := 0; RenderUi();
+                else if (mx >= 260) and (mx < 314) then cur := cur * 10; RenderUi();
+                else if (mx >= 324) and (mx < 378) then ApplyOp(); RenderUi();
+                else if (mx >= 388) and (mx < 444) then acc := cur; cur := 0; op := 1; RenderUi();
+                end if;
+            end if;
+        end if;
+        prevBtn := mb;
+        ch := KeyPoll();
+        if ch = 27 then running := 0;
+        else if (ch >= '0') and (ch <= '9') then cur := (cur * 10) + (ch - '0'); RenderUi();
+        else if ch = '+' then acc := cur; cur := 0; op := 1;
+        else if ch = '-' then acc := cur; cur := 0; op := 2;
+        else if ch = '*' then acc := cur; cur := 0; op := 3;
+        else if ch = '/' then acc := cur; cur := 0; op := 4;
+        else if (ch = '=') or (ch = 10) or (ch = 13) then ApplyOp(); RenderUi();
+        else if (ch = 'c') or (ch = 'C') then acc := 0; cur := 0; op := 0; RenderUi();
+        end if;
+        Sleep(20);
+    end while;
+    FbEndGfx();
+    Exit(0);
+end calc_app.

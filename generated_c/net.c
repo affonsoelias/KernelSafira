@@ -199,7 +199,7 @@ void NetGetIp(DelSafeSpan_UInt8 outIp) {
         return;
     }
     for (i = 0; i <= 3; i++) {
-        (*DelSafeSpanAt_UInt8(outIp, (size_t)(i), "net", 276)) = LocalIp[i];
+        (*DelSafeSpanAt_UInt8(outIp, (size_t)(i), "net", 277)) = LocalIp[i];
     }
 }
 
@@ -209,7 +209,7 @@ void NetGetGateway(DelSafeSpan_UInt8 outGw) {
         return;
     }
     for (i = 0; i <= 3; i++) {
-        (*DelSafeSpanAt_UInt8(outGw, (size_t)(i), "net", 288)) = GatewayIp[i];
+        (*DelSafeSpanAt_UInt8(outGw, (size_t)(i), "net", 289)) = GatewayIp[i];
     }
 }
 
@@ -219,7 +219,7 @@ void NetGetDnsServer(DelSafeSpan_UInt8 outDns) {
         return;
     }
     for (i = 0; i <= 3; i++) {
-        (*DelSafeSpanAt_UInt8(outDns, (size_t)(i), "net", 300)) = DnsServerIp[i];
+        (*DelSafeSpanAt_UInt8(outDns, (size_t)(i), "net", 301)) = DnsServerIp[i];
     }
 }
 
@@ -247,7 +247,7 @@ bool NetParseIpv4(DelSafeSpan_UInt8 sp, DelSafeSpan_UInt8 outIp) {
     val = 0;
     hasDigit = false;
     for (i = 0; i <= (len - 1); i++) {
-        b = (*DelSafeSpanAt_UInt8(sp, (size_t)(i), "net", 330));
+        b = (*DelSafeSpanAt_UInt8(sp, (size_t)(i), "net", 331));
         if (((b >= 48) && (b <= 57))) {
             val = ((val * 10) + ((int32_t)((b - 48))));
             if ((val > 255)) {
@@ -259,7 +259,7 @@ bool NetParseIpv4(DelSafeSpan_UInt8 sp, DelSafeSpan_UInt8 outIp) {
                 if (((!hasDigit) || (part >= 3))) {
                     return false;
                 }
-                (*DelSafeSpanAt_UInt8(outIp, (size_t)(part), "net", 341)) = ((uint8_t)(val));
+                (*DelSafeSpanAt_UInt8(outIp, (size_t)(part), "net", 342)) = ((uint8_t)(val));
                 part = (part + 1);
                 val = 0;
                 hasDigit = false;
@@ -271,7 +271,7 @@ bool NetParseIpv4(DelSafeSpan_UInt8 sp, DelSafeSpan_UInt8 outIp) {
     if (((!hasDigit) || (part != 3))) {
         return false;
     }
-    (*DelSafeSpanAt_UInt8(outIp, (size_t)(3), "net", 353)) = ((uint8_t)(val));
+    (*DelSafeSpanAt_UInt8(outIp, (size_t)(3), "net", 354)) = ((uint8_t)(val));
     return true;
     return result;
 }
@@ -355,8 +355,23 @@ bool NetSendIpv4(uint8_t dst0, uint8_t dst1, uint8_t dst2, uint8_t dst3, uint8_t
     TIpv4Header* ip = NULL;
     int32_t i;
     uint8_t* sPtr = NULL;
+    uint16_t pHi;
+    uint16_t pLo;
+    uint16_t dstPort;
     uint16_t ident;
     if ((((!NetReady) || (payloadLen < 0)) || (payloadLen > 1480))) {
+        return false;
+    }
+    dstPort = 0;
+    if ((((proto == IP_PROTO_UDP) || (proto == IP_PROTO_TCP)) && (payloadLen >= 4))) {
+        // unsafe block
+        {
+            pHi = ((uint16_t)((*(((uint8_t*)(uintptr_t)((payloadAddr + 2)))))));
+            pLo = ((uint16_t)((*(((uint8_t*)(uintptr_t)((payloadAddr + 3)))))));
+        }
+        dstPort = ((pHi << 8) | pLo);
+    }
+    if ((!FwCheckPacket(FW_DIR_OUT, proto, dst0, dst1, dst2, dst3, dstPort))) {
         return false;
     }
     if ((!NetResolveNextHopMac(dst0, dst1, dst2, dst3, ((DelSafeSpan_UInt8){ &((dstMac)[0]), (size_t)6 })))) {
@@ -408,6 +423,7 @@ bool NetPollIpv4(uint8_t expectedProto, DelSafeSpan_UInt8 outSrcIp, uintptr_t ds
     int32_t ihlBytes;
     int32_t ipTotal;
     int32_t payLen;
+    uint16_t srcPort;
     int32_t i;
     uint8_t* dPtr = NULL;
     if (((!NetReady) || (maxLen <= 0))) {
@@ -449,9 +465,16 @@ bool NetPollIpv4(uint8_t expectedProto, DelSafeSpan_UInt8 outSrcIp, uintptr_t ds
         if ((payLen > maxLen)) {
             payLen = maxLen;
         }
+        srcPort = 0;
+        if ((((expectedProto == IP_PROTO_UDP) || (expectedProto == IP_PROTO_TCP)) && (payLen >= 4))) {
+            srcPort = ((((uint16_t)(RxFrameBuf[(14 + ihlBytes)])) << 8) | ((uint16_t)(RxFrameBuf[((14 + ihlBytes) + 1)])));
+        }
+        if ((!FwCheckPacket(FW_DIR_IN, expectedProto, (*(rxIp)).srcIp[0], (*(rxIp)).srcIp[1], (*(rxIp)).srcIp[2], (*(rxIp)).srcIp[3], srcPort))) {
+            return false;
+        }
         if ((((int32_t)(outSrcIp.len)) >= 4)) {
             for (i = 0; i <= 3; i++) {
-                (*DelSafeSpanAt_UInt8(outSrcIp, (size_t)(i), "net", 654)) = (*(rxIp)).srcIp[i];
+                (*DelSafeSpanAt_UInt8(outSrcIp, (size_t)(i), "net", 680)) = (*(rxIp)).srcIp[i];
             }
         }
         i = 0;
@@ -565,6 +588,9 @@ bool NetPing(uint8_t ip0, uint8_t ip1, uint8_t ip2, uint8_t ip3, uint16_t seq, u
     if ((!NetReady)) {
         return false;
     }
+    if ((!FwCheckPacket(FW_DIR_OUT, IP_PROTO_ICMP, ip0, ip1, ip2, ip3, 0))) {
+        return false;
+    }
     if ((!NetResolveNextHopMac(ip0, ip1, ip2, ip3, ((DelSafeSpan_UInt8){ &((dstMac)[0]), (size_t)6 })))) {
         return false;
     }
@@ -624,6 +650,9 @@ bool NetPing(uint8_t ip0, uint8_t ip1, uint8_t ip2, uint8_t ip3, uint16_t seq, u
                         if ((((*(rxIp)).proto == IP_PROTO_ICMP) && (rxLen >= ((uintptr_t)(((14 + ihlBytes) + 8)))))) {
                             rxIcmp = ((TIcmpHeader*)(uintptr_t)(((uintptr_t)((&(RxFrameBuf[(14 + ihlBytes)]))))));
                             if ((((((*(rxIcmp)).icmpType == ICMP_ECHO_REP) && ((*(rxIcmp)).code == 0)) && (Ntohs((*(rxIcmp)).ident) == 0x5346)) && (Ntohs((*(rxIcmp)).seq) == seq))) {
+                                if ((!FwCheckPacket(FW_DIR_IN, IP_PROTO_ICMP, (*(rxIp)).srcIp[0], (*(rxIp)).srcIp[1], (*(rxIp)).srcIp[2], (*(rxIp)).srcIp[3], 0))) {
+                                    return false;
+                                }
                                 if ((outRttTicks != NULL)) {
                                     (*(outRttTicks)) = (PitGetTicks() - startTick);
                                 }
@@ -661,7 +690,7 @@ static bool ArpCacheLookup(uint8_t ip0, uint8_t ip1, uint8_t ip2, uint8_t ip3, D
         if (((((ArpCache[i].valid && (ArpCache[i].ip[0] == ip0)) && (ArpCache[i].ip[1] == ip1)) && (ArpCache[i].ip[2] == ip2)) && (ArpCache[i].ip[3] == ip3))) {
             if ((((int32_t)(outMac.len)) >= 6)) {
                 for (j = 0; j <= 5; j++) {
-                    (*DelSafeSpanAt_UInt8(outMac, (size_t)(j), "net", 370)) = ArpCache[i].mac[j];
+                    (*DelSafeSpanAt_UInt8(outMac, (size_t)(j), "net", 371)) = ArpCache[i].mac[j];
                 }
             }
             return true;

@@ -42,10 +42,11 @@ function Invoke-HeadlessBoot([string]$diskPath, [string]$virtioPath, [string]$lo
     $qemuArgs += @("-drive", "file=$virtioPath,format=raw,if=none,id=vd0")
     $qemuArgs += @("-device", "virtio-blk-pci,drive=vd0,disable-modern=on")
     $qemuArgs += @("-nic", "user,model=e1000e")
+    $qemuArgs += @("-audiodev", "none,id=snd0", "-device", "AC97,audiodev=snd0")
     $qemuArgs += @("-display", "none", "-serial", "file:$logPath", "-no-reboot")
     $proc = Start-Process -FilePath $QemuBin -ArgumentList $qemuArgs -PassThru
     $waitedMs = 0
-    while ($waitedMs -lt 4000) {
+    while ($waitedMs -lt 10000) {
         Start-Sleep -Milliseconds 100
         $waitedMs += 100
         if (Test-Path $logPath) {
@@ -133,7 +134,7 @@ Write-Host "Press Ctrl+C or close the QEMU window to exit." -ForegroundColor Dar
 Write-Host ""
 
 if (Test-Path $InitrdTar) {
-    & $QemuBin -smp 2 -kernel $KernelElf -initrd $InitrdTar -drive "file=$DiskImg,format=raw,if=ide,index=0,media=disk" -drive "file=$VirtioImg,format=raw,if=none,id=vd0" -device "virtio-blk-pci,drive=vd0,disable-modern=on" -nic "user,model=e1000e" -serial stdio -name "Kernel Safira v2.0 (x86_64 DelSafe -> FPC / C99)"
+    & $QemuBin -smp 2 -kernel $KernelElf -initrd $InitrdTar -drive "file=$DiskImg,format=raw,if=ide,index=0,media=disk" -drive "file=$VirtioImg,format=raw,if=none,id=vd0" -device "virtio-blk-pci,drive=vd0,disable-modern=on" -nic "user,model=e1000e" -audiodev "dsound,id=snd0" -device "AC97,audiodev=snd0" -serial stdio -name "Kernel Safira v5.0 (x86_64 DelSafe -> FPC / C99)"
 } else {
-    & $QemuBin -smp 2 -kernel $KernelElf -drive "file=$DiskImg,format=raw,if=ide,index=0,media=disk" -drive "file=$VirtioImg,format=raw,if=none,id=vd0" -device "virtio-blk-pci,drive=vd0,disable-modern=on" -nic "user,model=e1000e" -serial stdio -name "Kernel Safira v2.0 (x86_64 DelSafe -> FPC / C99)"
+    & $QemuBin -smp 2 -kernel $KernelElf -drive "file=$DiskImg,format=raw,if=ide,index=0,media=disk" -drive "file=$VirtioImg,format=raw,if=none,id=vd0" -device "virtio-blk-pci,drive=vd0,disable-modern=on" -nic "user,model=e1000e" -audiodev "dsound,id=snd0" -device "AC97,audiodev=snd0" -serial stdio -name "Kernel Safira v5.0 (x86_64 DelSafe -> FPC / C99)"
 }

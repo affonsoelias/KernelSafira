@@ -38,26 +38,30 @@ static const int32_t WM_START_W = 64;
 static const int32_t WM_TABS_X = 74;
 static const int32_t WM_TAB_W = 76;
 static const int32_t WM_TAB_STRIDE = 80;
-static const int32_t WM_MAX_TABS = 5;
+static const int32_t WM_MAX_TABS = 4;
 static const int32_t WM_MENU_X = 4;
 static const int32_t WM_MENU_W = 168;
 static const int32_t WM_MENU_ITEM_H = 22;
-static const int32_t WM_MENU_ITEMS = 10;
-static const int32_t WM_MENU_H = 228;
+static const int32_t WM_MENU_ITEMS = 17;
+static const int32_t WM_MENU_H = 382;
 static const int32_t WM_ICON_X = 12;
 static const int32_t WM_ICON_W = 58;
 static const int32_t WM_ICON_H = 48;
 static const int32_t WM_ICON_Y0 = 14;
 static const int32_t WM_ICON_STRIDE = 60;
 static const int32_t WM_ICON_COUNT = 7;
+static const int32_t WM_CTX_W = 144;
+static const int32_t WM_CTX_ITEM_H = 20;
+static const int32_t WM_CTX_ITEMS = 4;
+static const int32_t WM_CTX_H = 88;
 
-#ifndef DELSAFE_CFN_P4_400F366A_DEFINED
-#define DELSAFE_CFN_P4_400F366A_DEFINED
-typedef uintptr_t (*DelSafeCFn_P4_400F366A)(int32_t, uintptr_t, uint8_t*, uintptr_t);
-#endif
 #ifndef DELSAFE_CFN_P1_2776E65A_DEFINED
 #define DELSAFE_CFN_P1_2776E65A_DEFINED
 typedef void (*DelSafeCFn_P1_2776E65A)(uintptr_t);
+#endif
+#ifndef DELSAFE_CFN_P4_400F366A_DEFINED
+#define DELSAFE_CFN_P4_400F366A_DEFINED
+typedef uintptr_t (*DelSafeCFn_P4_400F366A)(int32_t, uintptr_t, uint8_t*, uintptr_t);
 #endif
 #ifndef DELSAFE_CFN_P4_DED78E1C_DEFINED
 #define DELSAFE_CFN_P4_DED78E1C_DEFINED
@@ -75,26 +79,10 @@ typedef int32_t (*DelSafeCFn_P2_5867960C)(uint8_t*, int32_t);
 #define DELSAFE_CFN_P3_94CB94FC_DEFINED
 typedef bool (*DelSafeCFn_P3_94CB94FC)(int32_t, uint8_t*, int32_t);
 #endif
-#ifndef DELSAFE_SPAN_UInt8_DEFINED
-#define DELSAFE_SPAN_UInt8_DEFINED
-typedef struct { uint8_t* ptr; size_t len; } DelSafeSpan_UInt8;
-#endif
 #ifndef DELSAFE_SPAN_USize_DEFINED
 #define DELSAFE_SPAN_USize_DEFINED
 typedef struct { uintptr_t* ptr; size_t len; } DelSafeSpan_USize;
 #endif
-static inline uint8_t* DelSafeSpanAt_UInt8(DelSafeSpan_UInt8 s, size_t idx, const char* file, int32_t line) {
-    if (idx >= s.len) {
-        DelSafePanic("Span index out of bounds", file, line);
-    }
-    return &s.ptr[idx];
-}
-static inline DelSafeSpan_UInt8 DelSafeSubSpan_UInt8(DelSafeSpan_UInt8 s, int64_t start, int64_t len, const char* file, int32_t line) {
-    if (start < 0 || len < 0 || (size_t)start > s.len || (size_t)len > (s.len - (size_t)start)) {
-        DelSafePanic("SubSpan out of bounds", file, line);
-    }
-    return (DelSafeSpan_UInt8){ (len > 0) ? (s.ptr + (size_t)start) : NULL, (size_t)len };
-}
 static inline uintptr_t* DelSafeSpanAt_USize(DelSafeSpan_USize s, size_t idx, const char* file, int32_t line) {
     if (idx >= s.len) {
         DelSafePanic("Span index out of bounds", file, line);
@@ -107,8 +95,20 @@ static inline DelSafeSpan_USize DelSafeSubSpan_USize(DelSafeSpan_USize s, int64_
     }
     return (DelSafeSpan_USize){ (len > 0) ? (s.ptr + (size_t)start) : NULL, (size_t)len };
 }
+static inline uint8_t* DelSafeSpanAt_UInt8(DelSafeSpan_UInt8 s, size_t idx, const char* file, int32_t line) {
+    if (idx >= s.len) {
+        DelSafePanic("Span index out of bounds", file, line);
+    }
+    return &s.ptr[idx];
+}
+static inline DelSafeSpan_UInt8 DelSafeSubSpan_UInt8(DelSafeSpan_UInt8 s, int64_t start, int64_t len, const char* file, int32_t line) {
+    if (start < 0 || len < 0 || (size_t)start > s.len || (size_t)len > (s.len - (size_t)start)) {
+        DelSafePanic("SubSpan out of bounds", file, line);
+    }
+    return (DelSafeSpan_UInt8){ (len > 0) ? (s.ptr + (size_t)start) : NULL, (size_t)len };
+}
 
-static TWmWindow WmWindows[8];
+static TWmWindow WmWindows[15];
 static int32_t WmFocusedId;
 static int32_t WmDragWinId;
 static int32_t WmDragOffX;
@@ -118,6 +118,9 @@ static int32_t WmNextZ;
 static uint64_t WmFrameCount;
 static bool WmStartMenuOpen;
 static int32_t WmPendingAction;
+static int32_t WmCtxKind;
+static int32_t WmCtxX;
+static int32_t WmCtxY;
 static TWmShellHooks WmShellCb;
 static bool WmHasShellCb;
 static uint8_t WmTermBuf[4864];
@@ -134,6 +137,7 @@ static int32_t WmTermHistWrite;
 static int32_t WmTermHistNav;
 static uint8_t WmTermOutBuf[4096];
 static uint64_t WmTermCmdCount;
+static uint32_t WmLaunchedElfCount;
 
 static int32_t WmTermVisibleOutRows(void);
 static void WmTermPushLine(uintptr_t srcAddr, int32_t len);
@@ -156,9 +160,16 @@ static void WmBufAppendDec(DelSafeSpan_UInt8 buf, int32_t* pos, uint64_t val);
 static void WmUpdateMonitorWindow(int32_t winId);
 static void WmRunFilesPendingCmd(void);
 static void WmOpenFilesPendingInIde(void);
+static void WmOpenFilesPendingInImgView(void);
+static void WmOpenFilesPendingInPlayer(void);
 static void WmHandleIdeAction(int32_t act);
 static void WmHandleSettingsAction(int32_t act);
+static void WmHandleTaskMgrAction(int32_t act);
+static void WmToggleCalendar(void);
 static void WmDispatchStartMenuItem(int32_t idx);
+static void WmDispatchContextItem(int32_t kind, int32_t idx);
+static void WmTermCopyToClipboard(void);
+static void WmTermPasteFromClipboard(void);
 static void WmDrawIconBadge(int32_t x, int32_t y, uint32_t accent, const char* label, char glyph);
 static void WmRenderDesktopIcons(void);
 static void WmRenderTitlebarButtons(int32_t wx, int32_t wy, int32_t ww, bool isMax);
@@ -167,6 +178,7 @@ static void WmRenderWindow(int32_t winId);
 static void WmRenderTaskbar(void);
 static void WmDrawStartMenuRow(int32_t idx, const char* label, uint32_t fgRgb);
 static void WmRenderStartMenu(void);
+static void WmRenderContextMenu(void);
 static void WmRefreshMonitors(void);
 
 void WmInit(void) {
@@ -210,6 +222,10 @@ void WmInit(void) {
     WmFrameCount = 0;
     WmStartMenuOpen = false;
     WmPendingAction = WM_ACT_NONE;
+    WmCtxKind = WM_CTX_NONE;
+    WmCtxX = 0;
+    WmCtxY = 0;
+    ClipboardClear();
     WmTermClear();
     WmTermInputLen = 0;
     WmTermHistCount = 0;
@@ -219,6 +235,13 @@ void WmInit(void) {
     FilesInit();
     IdeInit();
     SettingsInit();
+    CalendarInit();
+    CalcInit();
+    TaskMgrInit();
+    NotesInit();
+    BrowserInit();
+    ImgViewInit();
+    PlayerInit();
 }
 
 int32_t WmCreateWindow(int32_t x, int32_t y, int32_t w, int32_t h, const char* title, uint32_t accentRgb) {
@@ -455,11 +478,11 @@ int32_t WmOpenApp(uint8_t appKind) {
                 slot = WmCreateWindow(140, 88, 360, 184, "About Safira", WM_ACCENT_PURPLE);
                 if ((slot >= 0)) {
                     WmWindows[slot].appKind = WM_APP_ABOUT;
-                    WmSetWindowLine(slot, 0, "Kernel Safira v3.0 (x86_64)");
+                    WmSetWindowLine(slot, 0, "Kernel Safira v5.0 (x86_64)");
                     WmSetWindowLine(slot, 1, "DelSafe v0.7.0 -> FPC / C99");
-                    WmSetWindowLine(slot, 2, "Control Panel + Themes + 800x600");
-                    WmSetWindowLine(slot, 3, "DelSafe IDE + Files + Trash");
-                    WmSetWindowLine(slot, 4, "GUI Terminal + SMP + VirtIO");
+                    WmSetWindowLine(slot, 2, "AC97 PCM Audio + ImgView");
+                    WmSetWindowLine(slot, 3, "Web Browser + Boot-GUI + Audio");
+                    WmSetWindowLine(slot, 4, "delscc v3 + sasm + slink");
                     WmSetWindowLine(slot, 6, "Press Esc or click X to close.");
                 }
             } else {
@@ -487,6 +510,59 @@ int32_t WmOpenApp(uint8_t appKind) {
                                 slot = WmCreateWindow(88, 36, 464, 344, "Control Panel", SettingsGetAccentRgb());
                                 if ((slot >= 0)) {
                                     WmWindows[slot].appKind = WM_APP_SETTINGS;
+                                }
+                            } else {
+                                if ((appKind == WM_APP_CALENDAR)) {
+                                    slot = WmCreateWindow(324, 152, 296, 278, "Calendar", SettingsGetAccentRgb());
+                                    if ((slot >= 0)) {
+                                        WmWindows[slot].appKind = WM_APP_CALENDAR;
+                                        CalendarJumpToday();
+                                    }
+                                } else {
+                                    if ((appKind == WM_APP_CALC)) {
+                                        slot = WmCreateWindow(150, 56, 236, 308, "Calculator", WM_ACCENT_CYAN);
+                                        if ((slot >= 0)) {
+                                            WmWindows[slot].appKind = WM_APP_CALC;
+                                        }
+                                    } else {
+                                        if ((appKind == WM_APP_TASKMGR)) {
+                                            slot = WmCreateWindow(96, 44, 448, 326, "Task Manager", WM_ACCENT_GREEN);
+                                            if ((slot >= 0)) {
+                                                WmWindows[slot].appKind = WM_APP_TASKMGR;
+                                            }
+                                        } else {
+                                            if ((appKind == WM_APP_NOTES)) {
+                                                slot = WmCreateWindow(112, 48, 416, 304, "Notes", 0x00FACC15);
+                                                if ((slot >= 0)) {
+                                                    WmWindows[slot].appKind = WM_APP_NOTES;
+                                                    if ((!NotesIsDirty())) {
+                                                        NotesLoad();
+                                                    }
+                                                }
+                                            } else {
+                                                if ((appKind == WM_APP_BROWSER)) {
+                                                    slot = WmCreateWindow(72, 24, 496, 368, "Safira Web", WM_ACCENT_CYAN);
+                                                    if ((slot >= 0)) {
+                                                        WmWindows[slot].appKind = WM_APP_BROWSER;
+                                                    }
+                                                } else {
+                                                    if ((appKind == WM_APP_IMGVIEW)) {
+                                                        slot = WmCreateWindow(104, 40, 432, 344, "Image Viewer", WM_ACCENT_PURPLE);
+                                                        if ((slot >= 0)) {
+                                                            WmWindows[slot].appKind = WM_APP_IMGVIEW;
+                                                        }
+                                                    } else {
+                                                        if ((appKind == WM_APP_PLAYER)) {
+                                                            slot = WmCreateWindow(120, 76, 492, 256, "Music Player", WM_ACCENT_GREEN);
+                                                            if ((slot >= 0)) {
+                                                                WmWindows[slot].appKind = WM_APP_PLAYER;
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -606,6 +682,18 @@ bool WmIsStartMenuOpen(void) {
     return result;
 }
 
+bool WmIsContextMenuOpen(void) {
+    bool result = {0};
+    return (WmCtxKind != WM_CTX_NONE);
+    return result;
+}
+
+int32_t WmGetContextMenuKind(void) {
+    int32_t result = {0};
+    return WmCtxKind;
+    return result;
+}
+
 int32_t WmGetPendingAction(void) {
     int32_t result = {0};
     return WmPendingAction;
@@ -625,11 +713,14 @@ uint64_t WmGetFrameCount(void) {
 void WmHandleMouseEvent(int32_t mx, int32_t my, uint8_t buttons) {
     bool leftNow;
     bool leftPrev;
+    bool rightNow;
+    bool rightPrev;
     int32_t hit;
     int32_t i;
     int32_t tabIdx;
     int32_t tabX;
     int32_t menuIdx;
+    int32_t ctxKind;
     int32_t iconY;
     int32_t wx;
     int32_t wy;
@@ -644,164 +735,234 @@ void WmHandleMouseEvent(int32_t mx, int32_t my, uint8_t buttons) {
     int32_t ny;
     leftNow = ((buttons & MOUSE_BTN_LEFT) != 0);
     leftPrev = ((WmPrevButtons & MOUSE_BTN_LEFT) != 0);
-    if ((leftNow && (!leftPrev))) {
-        if (WmStartMenuOpen) {
-            if ((((my >= WmCurDesktopH()) && (mx >= WM_START_X)) && (mx < (WM_START_X + WM_START_W)))) {
-                WmStartMenuOpen = false;
+    rightNow = ((buttons & MOUSE_BTN_RIGHT) != 0);
+    rightPrev = ((WmPrevButtons & MOUSE_BTN_RIGHT) != 0);
+    if ((rightNow && (!rightPrev))) {
+        WmStartMenuOpen = false;
+        WmCtxKind = WM_CTX_NONE;
+        if ((my < WmCurDesktopH())) {
+            hit = WmHitTest(mx, my);
+            if ((hit >= 0)) {
+                WmFocusWindow(hit);
+                if ((WmWindows[hit].appKind == WM_APP_FILES)) {
+                    WmCtxKind = WM_CTX_FILES;
+                } else {
+                    if ((WmWindows[hit].appKind == WM_APP_IDE)) {
+                        WmCtxKind = WM_CTX_IDE;
+                    } else {
+                        WmCtxKind = WM_CTX_DESKTOP;
+                    }
+                }
             } else {
-                if (((((mx >= WM_MENU_X) && (mx < (WM_MENU_X + WM_MENU_W))) && (my >= WmCurMenuY())) && (my < WmCurDesktopH()))) {
-                    WmStartMenuOpen = false;
-                    if ((my >= (WmCurMenuY() + 4))) {
-                        menuIdx = ((my - (WmCurMenuY() + 4)) / WM_MENU_ITEM_H);
-                        if (((menuIdx >= 0) && (menuIdx < WM_MENU_ITEMS))) {
-                            WmDispatchStartMenuItem(menuIdx);
+                WmCtxKind = WM_CTX_DESKTOP;
+            }
+            nx = mx;
+            ny = my;
+            if ((nx > (WmCurW() - WM_CTX_W))) {
+                nx = (WmCurW() - WM_CTX_W);
+            }
+            if ((ny > (WmCurDesktopH() - WM_CTX_H))) {
+                ny = (WmCurDesktopH() - WM_CTX_H);
+            }
+            if ((nx < 0)) {
+                nx = 0;
+            }
+            if ((ny < 0)) {
+                ny = 0;
+            }
+            WmCtxX = nx;
+            WmCtxY = ny;
+        }
+    } else {
+        if ((leftNow && (!leftPrev))) {
+            if ((WmCtxKind != WM_CTX_NONE)) {
+                ctxKind = WmCtxKind;
+                WmCtxKind = WM_CTX_NONE;
+                if (((((mx >= WmCtxX) && (mx < (WmCtxX + WM_CTX_W))) && (my >= WmCtxY)) && (my < (WmCtxY + WM_CTX_H)))) {
+                    if ((my >= (WmCtxY + 4))) {
+                        menuIdx = ((my - (WmCtxY + 4)) / WM_CTX_ITEM_H);
+                        if (((menuIdx >= 0) && (menuIdx < WM_CTX_ITEMS))) {
+                            WmDispatchContextItem(ctxKind, menuIdx);
                         }
                     }
-                } else {
-                    WmStartMenuOpen = false;
+                    WmPrevButtons = buttons;
+                    return;
                 }
             }
-        } else {
-            if ((my >= WmCurDesktopH())) {
-                if (((mx >= WM_START_X) && (mx < (WM_START_X + WM_START_W)))) {
-                    WmStartMenuOpen = true;
+            if (WmStartMenuOpen) {
+                if ((((my >= WmCurDesktopH()) && (mx >= WM_START_X)) && (mx < (WM_START_X + WM_START_W)))) {
+                    WmStartMenuOpen = false;
                 } else {
-                    tabIdx = 0;
-                    i = 0;
-                    while (((i < WM_MAX_WINDOWS) && (tabIdx < WM_MAX_TABS))) {
-                        if (WmWindows[i].used) {
-                            tabX = (WM_TABS_X + (tabIdx * WM_TAB_STRIDE));
-                            if (((mx >= tabX) && (mx < (tabX + WM_TAB_W)))) {
-                                if (WmWindows[i].minimized) {
-                                    WmRestoreWindow(i);
-                                } else {
-                                    if ((i == WmFocusedId)) {
-                                        WmMinimizeWindow(i);
-                                    } else {
-                                        WmFocusWindow(i);
-                                    }
-                                }
-                                break;
-                            }
-                            tabIdx = (tabIdx + 1);
-                        }
-                        i = (i + 1);
-                    }
-                }
-            } else {
-                hit = WmHitTest(mx, my);
-                if ((hit >= 0)) {
-                    WmFocusWindow(hit);
-                    wx = WmWindows[hit].x;
-                    wy = WmWindows[hit].y;
-                    ww = WmWindows[hit].w;
-                    if ((my < (wy + WM_TITLEBAR_H))) {
-                        bxClose = ((wx + ww) - 18);
-                        bxMax = ((wx + ww) - 36);
-                        bxMin = ((wx + ww) - 54);
-                        byTop = (wy + 4);
-                        byBot = (wy + 18);
-                        if (((my >= byTop) && (my < byBot))) {
-                            if (((mx >= bxClose) && (mx < (bxClose + 14)))) {
-                                WmCloseWindow(hit);
-                            } else {
-                                if (((mx >= bxMax) && (mx < (bxMax + 14)))) {
-                                    WmToggleMaximize(hit);
-                                } else {
-                                    if (((mx >= bxMin) && (mx < (bxMin + 14)))) {
-                                        WmMinimizeWindow(hit);
-                                    } else {
-                                        if ((!WmWindows[hit].maximized)) {
-                                            WmDragWinId = hit;
-                                            WmDragOffX = (mx - wx);
-                                            WmDragOffY = (my - wy);
-                                        }
-                                    }
-                                }
-                            }
-                        } else {
-                            if ((!WmWindows[hit].maximized)) {
-                                WmDragWinId = hit;
-                                WmDragOffX = (mx - wx);
-                                WmDragOffY = (my - wy);
+                    if (((((mx >= WM_MENU_X) && (mx < (WM_MENU_X + WM_MENU_W))) && (my >= WmCurMenuY())) && (my < WmCurDesktopH()))) {
+                        WmStartMenuOpen = false;
+                        if ((my >= (WmCurMenuY() + 4))) {
+                            menuIdx = ((my - (WmCurMenuY() + 4)) / WM_MENU_ITEM_H);
+                            if (((menuIdx >= 0) && (menuIdx < WM_MENU_ITEMS))) {
+                                WmDispatchStartMenuItem(menuIdx);
                             }
                         }
                     } else {
-                        if ((WmWindows[hit].appKind == WM_APP_TERMINAL)) {
-                            wh = WmWindows[hit].h;
-                            if (((mx >= ((wx + ww) - 16)) && (mx < ((wx + ww) - 2)))) {
-                                if (((my >= ((wy + WM_TITLEBAR_H) + 2)) && (my < ((wy + WM_TITLEBAR_H) + 18)))) {
-                                    WmTermScrollView(3);
-                                } else {
-                                    if (((my >= ((wy + wh) - 18)) && (my < ((wy + wh) - 2)))) {
-                                        WmTermScrollView((-3));
-                                    }
-                                }
-                            }
+                        WmStartMenuOpen = false;
+                    }
+                }
+            } else {
+                if ((my >= WmCurDesktopH())) {
+                    if (((mx >= WM_START_X) && (mx < (WM_START_X + WM_START_W)))) {
+                        WmStartMenuOpen = true;
+                    } else {
+                        if ((mx >= (WmCurW() - 56))) {
+                            WmToggleCalendar();
                         } else {
-                            if ((WmWindows[hit].appKind == WM_APP_FILES)) {
-                                wh = WmWindows[hit].h;
-                                menuIdx = FilesHandleClick(wx, wy, ww, wh, mx, my);
-                                if ((menuIdx == FILES_ACT_OPEN_TRASH)) {
-                                    WmOpenApp(WM_APP_TRASH);
-                                } else {
-                                    if ((menuIdx == FILES_ACT_RUN_CMD)) {
-                                        WmRunFilesPendingCmd();
-                                    } else {
-                                        if ((menuIdx == FILES_ACT_OPEN_IDE)) {
-                                            WmOpenFilesPendingInIde();
+                            tabIdx = 0;
+                            i = 0;
+                            while (((i < WM_MAX_WINDOWS) && (tabIdx < WM_MAX_TABS))) {
+                                if (WmWindows[i].used) {
+                                    tabX = (WM_TABS_X + (tabIdx * WM_TAB_STRIDE));
+                                    if (((mx >= tabX) && (mx < (tabX + WM_TAB_W)))) {
+                                        if (WmWindows[i].minimized) {
+                                            WmRestoreWindow(i);
+                                        } else {
+                                            if ((i == WmFocusedId)) {
+                                                WmMinimizeWindow(i);
+                                            } else {
+                                                WmFocusWindow(i);
+                                            }
                                         }
+                                        break;
                                     }
+                                    tabIdx = (tabIdx + 1);
                                 }
-                            } else {
-                                if ((WmWindows[hit].appKind == WM_APP_TRASH)) {
-                                    wh = WmWindows[hit].h;
-                                    TrashHandleClick(wx, wy, ww, wh, mx, my);
+                                i = (i + 1);
+                            }
+                        }
+                    }
+                } else {
+                    hit = WmHitTest(mx, my);
+                    if ((hit >= 0)) {
+                        WmFocusWindow(hit);
+                        wx = WmWindows[hit].x;
+                        wy = WmWindows[hit].y;
+                        ww = WmWindows[hit].w;
+                        if ((my < (wy + WM_TITLEBAR_H))) {
+                            bxClose = ((wx + ww) - 18);
+                            bxMax = ((wx + ww) - 36);
+                            bxMin = ((wx + ww) - 54);
+                            byTop = (wy + 4);
+                            byBot = (wy + 18);
+                            if (((my >= byTop) && (my < byBot))) {
+                                if (((mx >= bxClose) && (mx < (bxClose + 14)))) {
+                                    WmCloseWindow(hit);
                                 } else {
-                                    if ((WmWindows[hit].appKind == WM_APP_IDE)) {
-                                        wh = WmWindows[hit].h;
-                                        menuIdx = IdeHandleClick(wx, wy, ww, wh, mx, my);
-                                        if ((menuIdx != IDE_ACT_NONE)) {
-                                            WmHandleIdeAction(menuIdx);
-                                        }
+                                    if (((mx >= bxMax) && (mx < (bxMax + 14)))) {
+                                        WmToggleMaximize(hit);
                                     } else {
-                                        if ((WmWindows[hit].appKind == WM_APP_SETTINGS)) {
-                                            wh = WmWindows[hit].h;
-                                            menuIdx = SettingsHandleClick(wx, wy, ww, wh, mx, my);
-                                            if ((menuIdx != SETTINGS_ACT_NONE)) {
-                                                WmHandleSettingsAction(menuIdx);
+                                        if (((mx >= bxMin) && (mx < (bxMin + 14)))) {
+                                            WmMinimizeWindow(hit);
+                                        } else {
+                                            if ((!WmWindows[hit].maximized)) {
+                                                WmDragWinId = hit;
+                                                WmDragOffX = (mx - wx);
+                                                WmDragOffY = (my - wy);
                                             }
                                         }
                                     }
                                 }
-                            }
-                        }
-                    }
-                } else {
-                    i = 0;
-                    while ((i < WM_ICON_COUNT)) {
-                        iconY = (WM_ICON_Y0 + (i * WM_ICON_STRIDE));
-                        if (((((mx >= WM_ICON_X) && (mx < (WM_ICON_X + WM_ICON_W))) && (my >= iconY)) && (my < (iconY + WM_ICON_H)))) {
-                            if ((i == 0)) {
-                                WmOpenApp(WM_APP_TERMINAL);
                             } else {
-                                if ((i == 1)) {
-                                    WmOpenApp(WM_APP_MONITOR);
-                                } else {
-                                    if ((i == 2)) {
-                                        WmOpenApp(WM_APP_ABOUT);
+                                if ((!WmWindows[hit].maximized)) {
+                                    WmDragWinId = hit;
+                                    WmDragOffX = (mx - wx);
+                                    WmDragOffY = (my - wy);
+                                }
+                            }
+                        } else {
+                            if ((WmWindows[hit].appKind == WM_APP_TERMINAL)) {
+                                wh = WmWindows[hit].h;
+                                if (((mx >= ((wx + ww) - 16)) && (mx < ((wx + ww) - 2)))) {
+                                    if (((my >= ((wy + WM_TITLEBAR_H) + 2)) && (my < ((wy + WM_TITLEBAR_H) + 18)))) {
+                                        WmTermScrollView(3);
                                     } else {
-                                        if ((i == 3)) {
-                                            WmOpenApp(WM_APP_FILES);
+                                        if (((my >= ((wy + wh) - 18)) && (my < ((wy + wh) - 2)))) {
+                                            WmTermScrollView((-3));
+                                        }
+                                    }
+                                }
+                            } else {
+                                if ((WmWindows[hit].appKind == WM_APP_FILES)) {
+                                    wh = WmWindows[hit].h;
+                                    menuIdx = FilesHandleClick(wx, wy, ww, wh, mx, my);
+                                    if ((menuIdx == FILES_ACT_OPEN_TRASH)) {
+                                        WmOpenApp(WM_APP_TRASH);
+                                    } else {
+                                        if ((menuIdx == FILES_ACT_RUN_CMD)) {
+                                            WmRunFilesPendingCmd();
                                         } else {
-                                            if ((i == 4)) {
-                                                WmOpenApp(WM_APP_TRASH);
+                                            if ((menuIdx == FILES_ACT_OPEN_IDE)) {
+                                                WmOpenFilesPendingInIde();
                                             } else {
-                                                if ((i == 5)) {
-                                                    WmOpenApp(WM_APP_IDE);
+                                                if ((menuIdx == FILES_ACT_OPEN_IMG)) {
+                                                    WmOpenFilesPendingInImgView();
                                                 } else {
-                                                    if ((i == 6)) {
-                                                        WmOpenApp(WM_APP_SETTINGS);
+                                                    if ((menuIdx == FILES_ACT_OPEN_MEL)) {
+                                                        WmOpenFilesPendingInPlayer();
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    if ((WmWindows[hit].appKind == WM_APP_TRASH)) {
+                                        wh = WmWindows[hit].h;
+                                        TrashHandleClick(wx, wy, ww, wh, mx, my);
+                                    } else {
+                                        if ((WmWindows[hit].appKind == WM_APP_IDE)) {
+                                            wh = WmWindows[hit].h;
+                                            menuIdx = IdeHandleClick(wx, wy, ww, wh, mx, my);
+                                            if ((menuIdx != IDE_ACT_NONE)) {
+                                                WmHandleIdeAction(menuIdx);
+                                            }
+                                        } else {
+                                            if ((WmWindows[hit].appKind == WM_APP_SETTINGS)) {
+                                                wh = WmWindows[hit].h;
+                                                menuIdx = SettingsHandleClick(wx, wy, ww, wh, mx, my);
+                                                if ((menuIdx != SETTINGS_ACT_NONE)) {
+                                                    WmHandleSettingsAction(menuIdx);
+                                                }
+                                            } else {
+                                                if ((WmWindows[hit].appKind == WM_APP_CALENDAR)) {
+                                                    wh = WmWindows[hit].h;
+                                                    CalendarHandleClick(wx, wy, ww, wh, mx, my);
+                                                } else {
+                                                    if ((WmWindows[hit].appKind == WM_APP_CALC)) {
+                                                        wh = WmWindows[hit].h;
+                                                        CalcHandleClick(wx, wy, ww, wh, mx, my);
+                                                    } else {
+                                                        if ((WmWindows[hit].appKind == WM_APP_TASKMGR)) {
+                                                            wh = WmWindows[hit].h;
+                                                            menuIdx = TaskMgrHandleClick(wx, wy, ww, wh, mx, my);
+                                                            if ((menuIdx != TASKMGR_ACT_NONE)) {
+                                                                WmHandleTaskMgrAction(menuIdx);
+                                                            }
+                                                        } else {
+                                                            if ((WmWindows[hit].appKind == WM_APP_NOTES)) {
+                                                                wh = WmWindows[hit].h;
+                                                                NotesHandleClick(wx, wy, ww, wh, mx, my);
+                                                            } else {
+                                                                if ((WmWindows[hit].appKind == WM_APP_BROWSER)) {
+                                                                    wh = WmWindows[hit].h;
+                                                                    BrowserHandleClick(wx, wy, ww, wh, mx, my);
+                                                                } else {
+                                                                    if ((WmWindows[hit].appKind == WM_APP_IMGVIEW)) {
+                                                                        wh = WmWindows[hit].h;
+                                                                        ImgViewHandleClick(wx, wy, ww, wh, mx, my);
+                                                                    } else {
+                                                                        if ((WmWindows[hit].appKind == WM_APP_PLAYER)) {
+                                                                            wh = WmWindows[hit].h;
+                                                                            PlayerHandleClick(wx, wy, ww, wh, mx, my);
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
                                                     }
                                                 }
                                             }
@@ -809,38 +970,72 @@ void WmHandleMouseEvent(int32_t mx, int32_t my, uint8_t buttons) {
                                     }
                                 }
                             }
-                            break;
                         }
-                        i = (i + 1);
+                    } else {
+                        i = 0;
+                        while ((i < WM_ICON_COUNT)) {
+                            iconY = (WM_ICON_Y0 + (i * WM_ICON_STRIDE));
+                            if (((((mx >= WM_ICON_X) && (mx < (WM_ICON_X + WM_ICON_W))) && (my >= iconY)) && (my < (iconY + WM_ICON_H)))) {
+                                if ((i == 0)) {
+                                    WmOpenApp(WM_APP_TERMINAL);
+                                } else {
+                                    if ((i == 1)) {
+                                        WmOpenApp(WM_APP_MONITOR);
+                                    } else {
+                                        if ((i == 2)) {
+                                            WmOpenApp(WM_APP_ABOUT);
+                                        } else {
+                                            if ((i == 3)) {
+                                                WmOpenApp(WM_APP_FILES);
+                                            } else {
+                                                if ((i == 4)) {
+                                                    WmOpenApp(WM_APP_TRASH);
+                                                } else {
+                                                    if ((i == 5)) {
+                                                        WmOpenApp(WM_APP_IDE);
+                                                    } else {
+                                                        if ((i == 6)) {
+                                                            WmOpenApp(WM_APP_SETTINGS);
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                break;
+                            }
+                            i = (i + 1);
+                        }
                     }
                 }
             }
-        }
-    } else {
-        if ((leftNow && (WmDragWinId >= 0))) {
-            if ((!WmWindows[WmDragWinId].maximized)) {
-                ww = WmWindows[WmDragWinId].w;
-                wh = WmWindows[WmDragWinId].h;
-                nx = (mx - WmDragOffX);
-                ny = (my - WmDragOffY);
-                if ((nx < 0)) {
-                    nx = 0;
-                }
-                if ((nx > (WmCurW() - ww))) {
-                    nx = (WmCurW() - ww);
-                }
-                if ((ny < 0)) {
-                    ny = 0;
-                }
-                if ((ny > (WmCurDesktopH() - wh))) {
-                    ny = (WmCurDesktopH() - wh);
-                }
-                WmWindows[WmDragWinId].x = nx;
-                WmWindows[WmDragWinId].y = ny;
-            }
         } else {
-            if ((!leftNow)) {
-                WmDragWinId = (-1);
+            if ((leftNow && (WmDragWinId >= 0))) {
+                if ((!WmWindows[WmDragWinId].maximized)) {
+                    ww = WmWindows[WmDragWinId].w;
+                    wh = WmWindows[WmDragWinId].h;
+                    nx = (mx - WmDragOffX);
+                    ny = (my - WmDragOffY);
+                    if ((nx < 0)) {
+                        nx = 0;
+                    }
+                    if ((nx > (WmCurW() - ww))) {
+                        nx = (WmCurW() - ww);
+                    }
+                    if ((ny < 0)) {
+                        ny = 0;
+                    }
+                    if ((ny > (WmCurDesktopH() - wh))) {
+                        ny = (WmCurDesktopH() - wh);
+                    }
+                    WmWindows[WmDragWinId].x = nx;
+                    WmWindows[WmDragWinId].y = ny;
+                }
+            } else {
+                if ((!leftNow)) {
+                    WmDragWinId = (-1);
+                }
             }
         }
     }
@@ -888,6 +1083,14 @@ void WmHandleKey(char ch) {
             } else {
                 if ((cand == FILES_ACT_OPEN_IDE)) {
                     WmOpenFilesPendingInIde();
+                } else {
+                    if ((cand == FILES_ACT_OPEN_IMG)) {
+                        WmOpenFilesPendingInImgView();
+                    } else {
+                        if ((cand == FILES_ACT_OPEN_MEL)) {
+                            WmOpenFilesPendingInPlayer();
+                        }
+                    }
                 }
             }
         }
@@ -904,50 +1107,73 @@ void WmHandleKey(char ch) {
                 }
                 return;
             } else {
-                if ((WmWindows[fid].appKind == WM_APP_TERMINAL)) {
-                    if ((code == KEY_PGUP)) {
-                        WmTermScrollView(5);
+                if ((WmWindows[fid].appKind == WM_APP_CALC)) {
+                    CalcHandleKey(ch);
+                    return;
+                } else {
+                    if ((WmWindows[fid].appKind == WM_APP_NOTES)) {
+                        NotesHandleKey(ch);
+                        return;
                     } else {
-                        if ((code == KEY_PGDN)) {
-                            WmTermScrollView((-5));
+                        if ((WmWindows[fid].appKind == WM_APP_BROWSER)) {
+                            BrowserHandleKey(ch);
+                            return;
                         } else {
-                            if ((code == KEY_SHIFT_UP)) {
-                                WmTermScrollView(1);
-                            } else {
-                                if ((code == KEY_SHIFT_DN)) {
-                                    WmTermScrollView((-1));
+                            if ((WmWindows[fid].appKind == WM_APP_TERMINAL)) {
+                                if ((code == KEY_PGUP)) {
+                                    WmTermScrollView(5);
                                 } else {
-                                    if ((code == KEY_UP)) {
-                                        if ((WmTermScroll > 0)) {
-                                            WmTermScroll = 0;
-                                        }
-                                        if (((WmTermHistNav + 1) < WmTermHistCount)) {
-                                            WmTermHistNav = (WmTermHistNav + 1);
-                                            WmTermHistRecall(WmTermHistNav);
-                                        }
+                                    if ((code == KEY_PGDN)) {
+                                        WmTermScrollView((-5));
                                     } else {
-                                        if ((code == KEY_DOWN)) {
-                                            if ((WmTermHistNav >= 0)) {
-                                                WmTermHistNav = (WmTermHistNav - 1);
-                                                WmTermHistRecall(WmTermHistNav);
-                                            }
+                                        if ((code == KEY_SHIFT_UP)) {
+                                            WmTermScrollView(1);
                                         } else {
-                                            if (((ch == '\n') || (ch == '\r'))) {
-                                                WmTermExecuteCurrent(fid);
+                                            if ((code == KEY_SHIFT_DN)) {
+                                                WmTermScrollView((-1));
                                             } else {
-                                                if (((ch == '\x08') || (code == 127))) {
-                                                    WmTermHistNav = (-1);
-                                                    WmTermScroll = 0;
-                                                    if ((WmTermInputLen > 0)) {
-                                                        WmTermInputLen = (WmTermInputLen - 1);
+                                                if ((code == KEY_UP)) {
+                                                    if ((WmTermScroll > 0)) {
+                                                        WmTermScroll = 0;
+                                                    }
+                                                    if (((WmTermHistNav + 1) < WmTermHistCount)) {
+                                                        WmTermHistNav = (WmTermHistNav + 1);
+                                                        WmTermHistRecall(WmTermHistNav);
                                                     }
                                                 } else {
-                                                    if (((code >= 32) && (code <= 126))) {
-                                                        WmTermHistNav = (-1);
-                                                        WmTermScroll = 0;
-                                                        if ((WmTermInputLen < (WM_TERM_INPUT_MAX - 1))) {
-                                                            WmTermInput[WmTermInputLen] = code;
-                                                            WmTermInputLen = (WmTermInputLen + 1);
+                                                    if ((code == KEY_DOWN)) {
+                                                        if ((WmTermHistNav >= 0)) {
+                                                            WmTermHistNav = (WmTermHistNav - 1);
+                                                            WmTermHistRecall(WmTermHistNav);
+                                                        }
+                                                    } else {
+                                                        if ((code == 3)) {
+                                                            WmTermCopyToClipboard();
+                                                        } else {
+                                                            if ((code == 22)) {
+                                                                WmTermPasteFromClipboard();
+                                                            } else {
+                                                                if (((ch == '\n') || (ch == '\r'))) {
+                                                                    WmTermExecuteCurrent(fid);
+                                                                } else {
+                                                                    if (((ch == '\x08') || (code == 127))) {
+                                                                        WmTermHistNav = (-1);
+                                                                        WmTermScroll = 0;
+                                                                        if ((WmTermInputLen > 0)) {
+                                                                            WmTermInputLen = (WmTermInputLen - 1);
+                                                                        }
+                                                                    } else {
+                                                                        if (((code >= 32) && (code <= 126))) {
+                                                                            WmTermHistNav = (-1);
+                                                                            WmTermScroll = 0;
+                                                                            if ((WmTermInputLen < (WM_TERM_INPUT_MAX - 1))) {
+                                                                                WmTermInput[WmTermInputLen] = code;
+                                                                                WmTermInputLen = (WmTermInputLen + 1);
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                }
+                                                            }
                                                         }
                                                     }
                                                 }
@@ -955,10 +1181,10 @@ void WmHandleKey(char ch) {
                                         }
                                     }
                                 }
+                                return;
                             }
                         }
                     }
-                    return;
                 }
             }
         }
@@ -1120,7 +1346,7 @@ void WmRenderFrame(void) {
     int32_t curW;
     int32_t deskH;
     uint32_t dotCol;
-    bool drawn[8] = {0};
+    bool drawn[15] = {0};
     int32_t step;
     int32_t i;
     int32_t minId;
@@ -1169,9 +1395,73 @@ void WmRenderFrame(void) {
     if (WmStartMenuOpen) {
         WmRenderStartMenu();
     }
+    if ((WmCtxKind != WM_CTX_NONE)) {
+        WmRenderContextMenu();
+    }
     FbDrawCursorSprite(MouseGetX(), MouseGetY());
     FbPresent();
     WmFrameCount = (WmFrameCount + 1);
+}
+
+int32_t WmLaunchElf(DelSafeSpan_UInt8 elfSpan, DelSafeSpan_UInt8 argsSpan) {
+    int32_t result = {0};
+    bool wasPreempt;
+    int32_t tid;
+    int32_t guard;
+    int32_t exitCode;
+    wasPreempt = SchedIsPreemptEnabled();
+    SchedSetPreempt(true);
+    if ((((int32_t)(argsSpan.len)) > 0)) {
+        tid = Elf64SpawnFromVfsWithArgs(elfSpan, argsSpan);
+    } else {
+        tid = Elf64SpawnFromVfs(elfSpan);
+    }
+    if ((tid <= 0)) {
+        SchedSetPreempt(wasPreempt);
+        return (-1);
+    }
+    guard = 0;
+    while (((SchedGetTaskState(tid) != TASK_FINISHED) && (guard < 4000))) {
+        HaltCpu();
+        guard = (guard + 1);
+    }
+    exitCode = (-1);
+    if ((SchedGetTaskState(tid) == TASK_FINISHED)) {
+        exitCode = SchedGetTaskExitCode(tid);
+        SchedReapTask(tid);
+    }
+    SchedSetPreempt(wasPreempt);
+    WmLaunchedElfCount = (WmLaunchedElfCount + 1);
+    FbSetDoubleBuffer(true);
+    WmRenderFrame();
+    return exitCode;
+    return result;
+}
+
+int32_t WmLaunchElfCStr(const char* elfName, const char* argsStr) {
+    int32_t result = {0};
+    uint8_t eBuf[32] = {0};
+    uint8_t aBuf[64] = {0};
+    int32_t eLen;
+    int32_t aLen;
+    eLen = 0;
+    while (((elfName[eLen] != '\0') && (eLen < 31))) {
+        eBuf[eLen] = ((uint8_t)(elfName[eLen]));
+        eLen = (eLen + 1);
+    }
+    aLen = 0;
+    while (((argsStr[aLen] != '\0') && (aLen < 63))) {
+        aBuf[aLen] = ((uint8_t)(argsStr[aLen]));
+        aLen = (aLen + 1);
+    }
+    return WmLaunchElf(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((eBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(eLen), "wm", 2698), DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((aBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(aLen), "wm", 2698));
+    return result;
+}
+
+uint32_t WmGetLaunchedElfCount(void) {
+    uint32_t result = {0};
+    return WmLaunchedElfCount;
+    return result;
 }
 
 void WmRunInteractive(void) {
@@ -1189,6 +1479,9 @@ void WmRunInteractive(void) {
     prevDb = FbIsDoubleBuffered();
     FbSetDoubleBuffer(true);
     WmInit();
+    if (SettingsLoadConfig()) {
+        WmReclampAllWindows();
+    }
     wTerm = WmOpenApp(WM_APP_TERMINAL);
     WmOpenApp(WM_APP_MONITOR);
     WmFocusWindow(wTerm);
@@ -1226,19 +1519,24 @@ void WmRunInteractive(void) {
                 break;
             } else {
                 if ((((uint8_t)(ch)) == 27)) {
-                    if (WmStartMenuOpen) {
-                        WmStartMenuOpen = false;
+                    if ((WmCtxKind != WM_CTX_NONE)) {
+                        WmCtxKind = WM_CTX_NONE;
                         dirty = true;
                     } else {
-                        if ((((WmFocusedId >= 0) && (WmWindows[WmFocusedId].appKind == WM_APP_FILES)) && (FilesGetMode() != FILES_MODE_BROWSE))) {
-                            WmHandleKey(ch);
+                        if (WmStartMenuOpen) {
+                            WmStartMenuOpen = false;
                             dirty = true;
                         } else {
-                            if ((((WmFocusedId >= 0) && (WmWindows[WmFocusedId].appKind == WM_APP_IDE)) && (IdeGetMode() != IDE_MODE_EDIT))) {
+                            if ((((WmFocusedId >= 0) && (WmWindows[WmFocusedId].appKind == WM_APP_FILES)) && (FilesGetMode() != FILES_MODE_BROWSE))) {
                                 WmHandleKey(ch);
                                 dirty = true;
                             } else {
-                                break;
+                                if ((((WmFocusedId >= 0) && (WmWindows[WmFocusedId].appKind == WM_APP_IDE)) && (IdeGetMode() != IDE_MODE_EDIT))) {
+                                    WmHandleKey(ch);
+                                    dirty = true;
+                                } else {
+                                    break;
+                                }
                             }
                         }
                     }
@@ -1248,6 +1546,7 @@ void WmRunInteractive(void) {
                 }
             }
         }
+        PlayerTick();
         nowTick = PitGetTicks();
         if (((nowTick - lastRefresh) >= 15)) {
             WmRefreshMonitors();
@@ -1261,6 +1560,7 @@ void WmRunInteractive(void) {
             HaltCpu();
         }
     }
+    PlayerStop();
     if ((FbGetWidth() != 640)) {
         FbSetMode(640, 480);
         MouseSetBounds(640, 480);
@@ -1684,9 +1984,9 @@ static void WmBufAppendChar(DelSafeSpan_UInt8 buf, int32_t* pos, char c) {
         p = (*(pos));
     }
     if ((p < (((int32_t)(buf.len)) - 1))) {
-        (*DelSafeSpanAt_UInt8(buf, (size_t)(p), "wm", 1069)) = ((uint8_t)(c));
+        (*DelSafeSpanAt_UInt8(buf, (size_t)(p), "wm", 1128)) = ((uint8_t)(c));
         p = (p + 1);
-        (*DelSafeSpanAt_UInt8(buf, (size_t)(p), "wm", 1071)) = 0;
+        (*DelSafeSpanAt_UInt8(buf, (size_t)(p), "wm", 1130)) = 0;
         // unsafe block
         {
             (*(pos)) = p;
@@ -1800,7 +2100,31 @@ static void WmOpenFilesPendingInIde(void) {
         return;
     }
     WmOpenApp(WM_APP_IDE);
-    IdeLoadFile(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pathBuf)[0]), (size_t)80 }), (int64_t)(0), (int64_t)(pathLen), "wm", 1261));
+    IdeLoadFile(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pathBuf)[0]), (size_t)80 }), (int64_t)(0), (int64_t)(pathLen), "wm", 1359));
+}
+
+static void WmOpenFilesPendingInImgView(void) {
+    uint8_t pathBuf[80] = {0};
+    int32_t pathLen;
+    pathLen = FilesGetPendingCmd(((DelSafeSpan_UInt8){ &((pathBuf)[0]), (size_t)80 }));
+    if ((pathLen <= 0)) {
+        return;
+    }
+    WmOpenApp(WM_APP_IMGVIEW);
+    ImgViewLoadFile(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pathBuf)[0]), (size_t)80 }), (int64_t)(0), (int64_t)(pathLen), "wm", 1372));
+}
+
+static void WmOpenFilesPendingInPlayer(void) {
+    uint8_t pathBuf[80] = {0};
+    int32_t pathLen;
+    pathLen = FilesGetPendingCmd(((DelSafeSpan_UInt8){ &((pathBuf)[0]), (size_t)80 }));
+    if ((pathLen <= 0)) {
+        return;
+    }
+    WmOpenApp(WM_APP_PLAYER);
+    if (PlayerLoadFile(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pathBuf)[0]), (size_t)80 }), (int64_t)(0), (int64_t)(pathLen), "wm", 1385))) {
+        PlayerPlay();
+    }
 }
 
 static void WmHandleIdeAction(int32_t act) {
@@ -1826,7 +2150,7 @@ static void WmHandleIdeAction(int32_t act) {
             }
         }
         if ((act == IDE_ACT_BUILD_RUN)) {
-            if (IdeOutputContains("[DELSCC] Compiled")) {
+            if ((IdeOutputContains("[DELSCC] Compiled") || IdeOutputContains("[SASM] Assembled"))) {
                 cmdLen = IdeBuildRunCmd(((DelSafeSpan_UInt8){ &((cmdBuf)[0]), (size_t)96 }));
                 if ((cmdLen > 0)) {
                     // unsafe block
@@ -1905,6 +2229,37 @@ static void WmHandleSettingsAction(int32_t act) {
     }
 }
 
+static void WmHandleTaskMgrAction(int32_t act) {
+    uint8_t cmdBuf[24] = {0};
+    int32_t cLen;
+    const char* s;
+    if (((act == TASKMGR_ACT_SPAWN_DEMO) && WmHasShellCb)) {
+        s = "exec fib.elf";
+        cLen = 0;
+        while ((s[cLen] != '\0')) {
+            cmdBuf[cLen] = ((uint8_t)(s[cLen]));
+            cLen = (cLen + 1);
+        }
+        // unsafe block
+        {
+            (WmShellCb.execFn)(((uintptr_t)((&(cmdBuf[0])))), cLen, ((uintptr_t)((&(WmTermOutBuf[0])))), 4096);
+        }
+    }
+}
+
+static void WmToggleCalendar(void) {
+    int32_t i;
+    i = 0;
+    while ((i < WM_MAX_WINDOWS)) {
+        if ((WmWindows[i].used && (WmWindows[i].appKind == WM_APP_CALENDAR))) {
+            WmCloseWindow(i);
+            return;
+        }
+        i = (i + 1);
+    }
+    WmOpenApp(WM_APP_CALENDAR);
+}
+
 static void WmDispatchStartMenuItem(int32_t idx) {
     if ((idx == 0)) {
         WmOpenApp(WM_APP_TERMINAL);
@@ -1919,22 +2274,50 @@ static void WmDispatchStartMenuItem(int32_t idx) {
                     WmOpenApp(WM_APP_TRASH);
                 } else {
                     if ((idx == 4)) {
-                        WmOpenApp(WM_APP_SETTINGS);
+                        WmOpenApp(WM_APP_CALC);
                     } else {
                         if ((idx == 5)) {
-                            WmOpenApp(WM_APP_MONITOR);
+                            WmOpenApp(WM_APP_TASKMGR);
                         } else {
                             if ((idx == 6)) {
-                                WmOpenApp(WM_APP_ABOUT);
+                                WmOpenApp(WM_APP_NOTES);
                             } else {
                                 if ((idx == 7)) {
-                                    WmPendingAction = WM_ACT_EXIT;
+                                    WmOpenApp(WM_APP_BROWSER);
                                 } else {
                                     if ((idx == 8)) {
-                                        WmPendingAction = WM_ACT_REBOOT;
+                                        WmOpenApp(WM_APP_IMGVIEW);
                                     } else {
                                         if ((idx == 9)) {
-                                            WmPendingAction = WM_ACT_SHUTDOWN;
+                                            WmOpenApp(WM_APP_PLAYER);
+                                        } else {
+                                            if ((idx == 10)) {
+                                                WmOpenApp(WM_APP_CALENDAR);
+                                            } else {
+                                                if ((idx == 11)) {
+                                                    WmOpenApp(WM_APP_SETTINGS);
+                                                } else {
+                                                    if ((idx == 12)) {
+                                                        WmOpenApp(WM_APP_MONITOR);
+                                                    } else {
+                                                        if ((idx == 13)) {
+                                                            WmOpenApp(WM_APP_ABOUT);
+                                                        } else {
+                                                            if ((idx == 14)) {
+                                                                WmPendingAction = WM_ACT_EXIT;
+                                                            } else {
+                                                                if ((idx == 15)) {
+                                                                    WmPendingAction = WM_ACT_REBOOT;
+                                                                } else {
+                                                                    if ((idx == 16)) {
+                                                                        WmPendingAction = WM_ACT_SHUTDOWN;
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -1944,6 +2327,120 @@ static void WmDispatchStartMenuItem(int32_t idx) {
                 }
             }
         }
+    }
+}
+
+static void WmDispatchContextItem(int32_t kind, int32_t idx) {
+    int32_t act;
+    if ((kind == WM_CTX_DESKTOP)) {
+        if ((idx == 0)) {
+            WmOpenApp(WM_APP_TERMINAL);
+        } else {
+            if ((idx == 1)) {
+                WmOpenApp(WM_APP_IDE);
+            } else {
+                if ((idx == 2)) {
+                    WmOpenApp(WM_APP_FILES);
+                } else {
+                    if ((idx == 3)) {
+                        WmOpenApp(WM_APP_SETTINGS);
+                    }
+                }
+            }
+        }
+    } else {
+        if ((kind == WM_CTX_FILES)) {
+            if ((idx == 0)) {
+                act = FilesEnterOrOpenSelected();
+                if ((act == FILES_ACT_OPEN_TRASH)) {
+                    WmOpenApp(WM_APP_TRASH);
+                } else {
+                    if ((act == FILES_ACT_RUN_CMD)) {
+                        WmRunFilesPendingCmd();
+                    } else {
+                        if ((act == FILES_ACT_OPEN_IDE)) {
+                            WmOpenFilesPendingInIde();
+                        } else {
+                            if ((act == FILES_ACT_OPEN_IMG)) {
+                                WmOpenFilesPendingInImgView();
+                            } else {
+                                if ((act == FILES_ACT_OPEN_MEL)) {
+                                    WmOpenFilesPendingInPlayer();
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                if ((idx == 1)) {
+                    FilesCopySelectedPath();
+                } else {
+                    if ((idx == 2)) {
+                        FilesDeleteSelected();
+                    } else {
+                        if ((idx == 3)) {
+                            FilesRefresh();
+                            TrashRefresh();
+                        }
+                    }
+                }
+            }
+        } else {
+            if ((kind == WM_CTX_IDE)) {
+                if ((idx == 0)) {
+                    IdeCopyLine();
+                } else {
+                    if ((idx == 1)) {
+                        IdeCutLine();
+                    } else {
+                        if ((idx == 2)) {
+                            IdePaste();
+                        } else {
+                            if ((idx == 3)) {
+                                IdeSaveFile();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+static void WmTermCopyToClipboard(void) {
+    int32_t slot;
+    int32_t base;
+    if ((WmTermInputLen > 0)) {
+        // unsafe block
+        {
+            ClipboardSet(((uintptr_t)((&(WmTermInput[0])))), WmTermInputLen);
+        }
+    } else {
+        if ((WmTermCount > 0)) {
+            slot = (((WmTermHead - 1) + WM_TERM_MAX_LINES) % WM_TERM_MAX_LINES);
+            base = (slot * WM_TERM_COLS);
+            // unsafe block
+            {
+                ClipboardSet(((uintptr_t)((&(WmTermBuf[base])))), WmTermLineLen[slot]);
+            }
+        }
+    }
+}
+
+static void WmTermPasteFromClipboard(void) {
+    uint8_t pasteBuf[96] = {0};
+    int32_t pLen;
+    int32_t i;
+    uint8_t b;
+    pLen = ClipboardGet(((DelSafeSpan_UInt8){ &((pasteBuf)[0]), (size_t)96 }));
+    i = 0;
+    while (((i < pLen) && (WmTermInputLen < (WM_TERM_INPUT_MAX - 1)))) {
+        b = pasteBuf[i];
+        if (((b >= 32) && (b <= 126))) {
+            WmTermInput[WmTermInputLen] = b;
+            WmTermInputLen = (WmTermInputLen + 1);
+        }
+        i = (i + 1);
     }
 }
 
@@ -2197,6 +2694,41 @@ static void WmRenderWindow(int32_t winId) {
                     if ((WmWindows[winId].appKind == WM_APP_SETTINGS)) {
                         SettingsRender(wx, wy, ww, wh, focused);
                         return;
+                    } else {
+                        if ((WmWindows[winId].appKind == WM_APP_CALENDAR)) {
+                            CalendarRender(wx, wy, ww, wh, focused);
+                            return;
+                        } else {
+                            if ((WmWindows[winId].appKind == WM_APP_CALC)) {
+                                CalcRender(wx, wy, ww, wh, focused);
+                                return;
+                            } else {
+                                if ((WmWindows[winId].appKind == WM_APP_TASKMGR)) {
+                                    TaskMgrRender(wx, wy, ww, wh, focused);
+                                    return;
+                                } else {
+                                    if ((WmWindows[winId].appKind == WM_APP_NOTES)) {
+                                        NotesRender(wx, wy, ww, wh, focused);
+                                        return;
+                                    } else {
+                                        if ((WmWindows[winId].appKind == WM_APP_BROWSER)) {
+                                            BrowserRender(wx, wy, ww, wh, focused);
+                                            return;
+                                        } else {
+                                            if ((WmWindows[winId].appKind == WM_APP_IMGVIEW)) {
+                                                ImgViewRender(wx, wy, ww, wh, focused);
+                                                return;
+                                            } else {
+                                                if ((WmWindows[winId].appKind == WM_APP_PLAYER)) {
+                                                    PlayerRender(wx, wy, ww, wh, focused);
+                                                    return;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -2243,6 +2775,8 @@ static void WmRenderTaskbar(void) {
     uint64_t cpus;
     uint64_t freeKb;
     int32_t statX;
+    int32_t clockX;
+    TRtcDateTime dt;
     int32_t deskH;
     int32_t curW;
     uint32_t tbBg;
@@ -2301,6 +2835,18 @@ static void WmRenderTaskbar(void) {
         }
         i = (i + 1);
     }
+    clockX = (curW - 56);
+    // unsafe block
+    {
+        RtcGetDateTime((&(dt)));
+    }
+    FbFillRect(clockX, (deskH + 3), 52, 20, SettingsGetWinBodyBg());
+    FbDrawRectBorder(clockX, (deskH + 3), 52, 20, accCol);
+    FbDrawChar((clockX + 6), (deskH + 5), ((char)((48 + (((int32_t)(dt.hour)) / 10)))), WM_TEXT_FG, SettingsGetWinBodyBg());
+    FbDrawChar((clockX + 14), (deskH + 5), ((char)((48 + (((int32_t)(dt.hour)) % 10)))), WM_TEXT_FG, SettingsGetWinBodyBg());
+    FbDrawChar((clockX + 22), (deskH + 5), ':', accCol, SettingsGetWinBodyBg());
+    FbDrawChar((clockX + 30), (deskH + 5), ((char)((48 + (((int32_t)(dt.minute)) / 10)))), WM_TEXT_FG, SettingsGetWinBodyBg());
+    FbDrawChar((clockX + 38), (deskH + 5), ((char)((48 + (((int32_t)(dt.minute)) % 10)))), WM_TEXT_FG, SettingsGetWinBodyBg());
     statPos = 0;
     secs = (PitGetTicks() / 100);
     cpus = ((uint64_t)(ApicGetOnlineCpuCount()));
@@ -2309,13 +2855,10 @@ static void WmRenderTaskbar(void) {
     {
         WmBufAppendStr(((DelSafeSpan_UInt8){ &((statBuf)[0]), (size_t)48 }), (&(statPos)), "UP:");
         WmBufAppendDec(((DelSafeSpan_UInt8){ &((statBuf)[0]), (size_t)48 }), (&(statPos)), secs);
-        WmBufAppendStr(((DelSafeSpan_UInt8){ &((statBuf)[0]), (size_t)48 }), (&(statPos)), "s CPU:");
+        WmBufAppendStr(((DelSafeSpan_UInt8){ &((statBuf)[0]), (size_t)48 }), (&(statPos)), "s C:");
         WmBufAppendDec(((DelSafeSpan_UInt8){ &((statBuf)[0]), (size_t)48 }), (&(statPos)), cpus);
-        WmBufAppendStr(((DelSafeSpan_UInt8){ &((statBuf)[0]), (size_t)48 }), (&(statPos)), " ");
-        WmBufAppendDec(((DelSafeSpan_UInt8){ &((statBuf)[0]), (size_t)48 }), (&(statPos)), freeKb);
-        WmBufAppendStr(((DelSafeSpan_UInt8){ &((statBuf)[0]), (size_t)48 }), (&(statPos)), "K");
     }
-    statX = ((curW - (statPos * 8)) - 8);
+    statX = ((clockX - (statPos * 8)) - 8);
     i = 0;
     while ((i < statPos)) {
         FbDrawChar((statX + (i * 8)), (deskH + 5), ((char)(statBuf[i])), WM_TEXT_DIM, tbBg);
@@ -2341,13 +2884,48 @@ static void WmRenderStartMenu(void) {
     WmDrawStartMenuRow(1, "DelSafe IDE", accCol);
     WmDrawStartMenuRow(2, "File Manager", 0x00F59E0B);
     WmDrawStartMenuRow(3, "Recycle Bin", WM_CLOSE_RED);
-    WmDrawStartMenuRow(4, "Control Panel", accCol);
-    WmDrawStartMenuRow(5, "System Monitor", WM_ACCENT_GREEN);
-    WmDrawStartMenuRow(6, "About Safira", WM_ACCENT_PURPLE);
-    FbFillRect((WM_MENU_X + 6), (((my + 4) + (7 * WM_MENU_ITEM_H)) - 1), (WM_MENU_W - 12), 1, WM_WIN_BORDER);
-    WmDrawStartMenuRow(7, "Exit to Shell", WM_TEXT_DIM);
-    WmDrawStartMenuRow(8, "Reboot System", WM_BTN_MIN);
-    WmDrawStartMenuRow(9, "Shutdown (ACPI)", WM_CLOSE_RED);
+    WmDrawStartMenuRow(4, "Calculator", WM_ACCENT_CYAN);
+    WmDrawStartMenuRow(5, "Task Manager", WM_ACCENT_GREEN);
+    WmDrawStartMenuRow(6, "Notes", 0x00FACC15);
+    WmDrawStartMenuRow(7, "Web Browser", WM_ACCENT_CYAN);
+    WmDrawStartMenuRow(8, "Image Viewer", WM_ACCENT_PURPLE);
+    WmDrawStartMenuRow(9, "Music Player", WM_ACCENT_GREEN);
+    WmDrawStartMenuRow(10, "Calendar", accCol);
+    WmDrawStartMenuRow(11, "Control Panel", accCol);
+    WmDrawStartMenuRow(12, "System Monitor", WM_ACCENT_GREEN);
+    WmDrawStartMenuRow(13, "About Safira", WM_ACCENT_PURPLE);
+    FbFillRect((WM_MENU_X + 6), (((my + 4) + (14 * WM_MENU_ITEM_H)) - 1), (WM_MENU_W - 12), 1, WM_WIN_BORDER);
+    WmDrawStartMenuRow(14, "Exit to Shell", WM_TEXT_DIM);
+    WmDrawStartMenuRow(15, "Reboot System", WM_BTN_MIN);
+    WmDrawStartMenuRow(16, "Shutdown (ACPI)", WM_CLOSE_RED);
+}
+
+static void WmRenderContextMenu(void) {
+    uint32_t accCol;
+    accCol = SettingsGetAccentRgb();
+    FbFillRect((WmCtxX + 4), (WmCtxY + 4), WM_CTX_W, WM_CTX_H, WM_SHADOW_BG);
+    FbFillRect(WmCtxX, WmCtxY, WM_CTX_W, WM_CTX_H, WM_MENU_BG);
+    FbDrawRectBorder(WmCtxX, WmCtxY, WM_CTX_W, WM_CTX_H, accCol);
+    if ((WmCtxKind == WM_CTX_DESKTOP)) {
+        FbDrawText((WmCtxX + 10), (WmCtxY + 6), "New Terminal", WM_TEXT_FG, WM_MENU_BG);
+        FbDrawText((WmCtxX + 10), (WmCtxY + 26), "DelSafe IDE", accCol, WM_MENU_BG);
+        FbDrawText((WmCtxX + 10), (WmCtxY + 46), "File Manager", 0x00F59E0B, WM_MENU_BG);
+        FbDrawText((WmCtxX + 10), (WmCtxY + 66), "Control Panel", WM_ACCENT_GREEN, WM_MENU_BG);
+    } else {
+        if ((WmCtxKind == WM_CTX_FILES)) {
+            FbDrawText((WmCtxX + 10), (WmCtxY + 6), "Open Selected", WM_TEXT_FG, WM_MENU_BG);
+            FbDrawText((WmCtxX + 10), (WmCtxY + 26), "Copy Path", accCol, WM_MENU_BG);
+            FbDrawText((WmCtxX + 10), (WmCtxY + 46), "Move to Trash", WM_CLOSE_RED, WM_MENU_BG);
+            FbDrawText((WmCtxX + 10), (WmCtxY + 66), "Refresh", WM_TEXT_DIM, WM_MENU_BG);
+        } else {
+            if ((WmCtxKind == WM_CTX_IDE)) {
+                FbDrawText((WmCtxX + 10), (WmCtxY + 6), "Copy Line", accCol, WM_MENU_BG);
+                FbDrawText((WmCtxX + 10), (WmCtxY + 26), "Cut Line", WM_BTN_MIN, WM_MENU_BG);
+                FbDrawText((WmCtxX + 10), (WmCtxY + 46), "Paste", WM_ACCENT_GREEN, WM_MENU_BG);
+                FbDrawText((WmCtxX + 10), (WmCtxY + 66), "Save File", WM_TEXT_FG, WM_MENU_BG);
+            }
+        }
+    }
 }
 
 static void WmRefreshMonitors(void) {

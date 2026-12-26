@@ -82,6 +82,7 @@ static inline DelSafeSpan_USize DelSafeSubSpan_USize(DelSafeSpan_USize s, int64_
 
 static int32_t SetThemeId;
 static bool SetGridEnabled;
+static bool SetBootGui;
 static int32_t SetActiveTab;
 static uint32_t SetDesktopBg;
 static uint32_t SetGridDot;
@@ -92,6 +93,12 @@ static uint32_t SetWinBodyBg;
 static uint8_t SetStatus[56];
 static int32_t SetStatusLen;
 
+static void SetCfgAppendChar(DelSafeSpan_UInt8 buf, int32_t* pos, char c);
+static void SetCfgAppendStr(DelSafeSpan_UInt8 buf, int32_t* pos, const char* s);
+static void SetCfgAppendInt(DelSafeSpan_UInt8 buf, int32_t* pos, int32_t val);
+static int32_t SetCfgFillCStr(DelSafeSpan_UInt8 dst, const char* s);
+static bool SetCfgKeyEq(DelSafeSpan_UInt8 buf, int32_t startIdx, int32_t len, const char* lit);
+static bool SetCfgParseInt(DelSafeSpan_UInt8 buf, int32_t startIdx, int32_t len, int32_t* outVal);
 static void SetDrawBtn(int32_t bx, int32_t by, int32_t bw, int32_t bh, const char* label, uint32_t borderCol, uint32_t bgCol, uint32_t fgCol);
 static void SetDrawDec(int32_t px, int32_t py, uint64_t val, uint32_t fg, uint32_t bg);
 static void SetDrawHex16(int32_t px, int32_t py, uint16_t val, uint32_t fg, uint32_t bg);
@@ -106,6 +113,7 @@ static void SetRenderPowerTab(int32_t wx, int32_t wy);
 void SettingsInit(void) {
     SetActiveTab = SETTINGS_TAB_APPEAR;
     SetGridEnabled = true;
+    SetBootGui = false;
     SettingsSetTheme(THEME_SAPPHIRE);
     SettingsSetStatus("Control Panel ready.");
 }
@@ -157,6 +165,169 @@ bool SettingsIsGridEnabled(void) {
 
 void SettingsSetGridEnabled(bool enabled) {
     SetGridEnabled = enabled;
+}
+
+bool SettingsIsBootGuiEnabled(void) {
+    bool result = {0};
+    return SetBootGui;
+    return result;
+}
+
+void SettingsSetBootGui(bool enabled) {
+    SetBootGui = enabled;
+}
+
+bool SettingsSaveConfig(void) {
+    bool result = {0};
+    uint8_t dirBuf[8] = {0};
+    uint8_t pathBuf[24] = {0};
+    uint8_t cfgBuf[192] = {0};
+    int32_t dirLen;
+    int32_t pathLen;
+    int32_t pos;
+    int32_t gridV;
+    int32_t bootV;
+    int32_t nodeIdx;
+    dirLen = SetCfgFillCStr(((DelSafeSpan_UInt8){ &((dirBuf)[0]), (size_t)8 }), "sys");
+    if ((VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((dirBuf)[0]), (size_t)8 }), (int64_t)(0), (int64_t)(dirLen), "settings", 289)) < 0)) {
+        if ((VfsCreateDir(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((dirBuf)[0]), (size_t)8 }), (int64_t)(0), (int64_t)(dirLen), "settings", 290)) < 0)) {
+            SettingsSetStatus("Failed to create /sys.");
+            return false;
+        }
+    }
+    gridV = 0;
+    if (SetGridEnabled) {
+        gridV = 1;
+    }
+    bootV = 0;
+    if (SetBootGui) {
+        bootV = 1;
+    }
+    pos = 0;
+    // unsafe block
+    {
+        SetCfgAppendStr(((DelSafeSpan_UInt8){ &((cfgBuf)[0]), (size_t)192 }), (&(pos)), "theme=");
+        SetCfgAppendInt(((DelSafeSpan_UInt8){ &((cfgBuf)[0]), (size_t)192 }), (&(pos)), SetThemeId);
+        SetCfgAppendChar(((DelSafeSpan_UInt8){ &((cfgBuf)[0]), (size_t)192 }), (&(pos)), '\n');
+        SetCfgAppendStr(((DelSafeSpan_UInt8){ &((cfgBuf)[0]), (size_t)192 }), (&(pos)), "grid=");
+        SetCfgAppendInt(((DelSafeSpan_UInt8){ &((cfgBuf)[0]), (size_t)192 }), (&(pos)), gridV);
+        SetCfgAppendChar(((DelSafeSpan_UInt8){ &((cfgBuf)[0]), (size_t)192 }), (&(pos)), '\n');
+        SetCfgAppendStr(((DelSafeSpan_UInt8){ &((cfgBuf)[0]), (size_t)192 }), (&(pos)), "width=");
+        SetCfgAppendInt(((DelSafeSpan_UInt8){ &((cfgBuf)[0]), (size_t)192 }), (&(pos)), ((int32_t)(FbGetWidth())));
+        SetCfgAppendChar(((DelSafeSpan_UInt8){ &((cfgBuf)[0]), (size_t)192 }), (&(pos)), '\n');
+        SetCfgAppendStr(((DelSafeSpan_UInt8){ &((cfgBuf)[0]), (size_t)192 }), (&(pos)), "height=");
+        SetCfgAppendInt(((DelSafeSpan_UInt8){ &((cfgBuf)[0]), (size_t)192 }), (&(pos)), ((int32_t)(FbGetHeight())));
+        SetCfgAppendChar(((DelSafeSpan_UInt8){ &((cfgBuf)[0]), (size_t)192 }), (&(pos)), '\n');
+        SetCfgAppendStr(((DelSafeSpan_UInt8){ &((cfgBuf)[0]), (size_t)192 }), (&(pos)), "tz=");
+        SetCfgAppendInt(((DelSafeSpan_UInt8){ &((cfgBuf)[0]), (size_t)192 }), (&(pos)), RtcGetTzOffset());
+        SetCfgAppendChar(((DelSafeSpan_UInt8){ &((cfgBuf)[0]), (size_t)192 }), (&(pos)), '\n');
+        SetCfgAppendStr(((DelSafeSpan_UInt8){ &((cfgBuf)[0]), (size_t)192 }), (&(pos)), "boot_gui=");
+        SetCfgAppendInt(((DelSafeSpan_UInt8){ &((cfgBuf)[0]), (size_t)192 }), (&(pos)), bootV);
+        SetCfgAppendChar(((DelSafeSpan_UInt8){ &((cfgBuf)[0]), (size_t)192 }), (&(pos)), '\n');
+    }
+    pathLen = SetCfgFillCStr(((DelSafeSpan_UInt8){ &((pathBuf)[0]), (size_t)24 }), "sys/config.ini");
+    // unsafe block
+    {
+        nodeIdx = VfsCreateAndWrite(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pathBuf)[0]), (size_t)24 }), (int64_t)(0), (int64_t)(pathLen), "settings", 331), ((uint8_t*)(uintptr_t)(((uintptr_t)((&(cfgBuf[0])))))), ((uintptr_t)(pos)));
+    }
+    if ((nodeIdx < 0)) {
+        SettingsSetStatus("Save sys/config.ini failed.");
+        return false;
+    }
+    SettingsSetStatus("Saved sys/config.ini.");
+    return true;
+    return result;
+}
+
+bool SettingsLoadConfig(void) {
+    bool result = {0};
+    uint8_t pathBuf[24] = {0};
+    uint8_t cfgBuf[256] = {0};
+    int32_t pathLen;
+    int32_t nodeIdx;
+    uintptr_t got;
+    int32_t i;
+    int32_t lineStart;
+    int32_t lineEnd;
+    int32_t eqPos;
+    int32_t val;
+    int32_t wantW;
+    int32_t wantH;
+    pathLen = SetCfgFillCStr(((DelSafeSpan_UInt8){ &((pathBuf)[0]), (size_t)24 }), "sys/config.ini");
+    nodeIdx = VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pathBuf)[0]), (size_t)24 }), (int64_t)(0), (int64_t)(pathLen), "settings", 360));
+    if ((nodeIdx < 0)) {
+        return false;
+    }
+    // unsafe block
+    {
+        got = VfsRead(nodeIdx, 0, ((uint8_t*)(uintptr_t)(((uintptr_t)((&(cfgBuf[0])))))), 255);
+    }
+    if ((got == 0)) {
+        return false;
+    }
+    wantW = ((int32_t)(FbGetWidth()));
+    wantH = ((int32_t)(FbGetHeight()));
+    val = 0;
+    lineStart = 0;
+    while ((lineStart < ((int32_t)(got)))) {
+        lineEnd = lineStart;
+        while ((((lineEnd < ((int32_t)(got))) && (cfgBuf[lineEnd] != 10)) && (cfgBuf[lineEnd] != 13))) {
+            lineEnd = (lineEnd + 1);
+        }
+        eqPos = (-1);
+        i = lineStart;
+        while ((i < lineEnd)) {
+            if ((cfgBuf[i] == 61)) {
+                eqPos = i;
+                break;
+            }
+            i = (i + 1);
+        }
+        if ((eqPos > lineStart)) {
+            // unsafe block
+            {
+                if (SetCfgParseInt(((DelSafeSpan_UInt8){ &((cfgBuf)[0]), (size_t)256 }), (eqPos + 1), ((lineEnd - eqPos) - 1), (&(val)))) {
+                    if (SetCfgKeyEq(((DelSafeSpan_UInt8){ &((cfgBuf)[0]), (size_t)256 }), lineStart, (eqPos - lineStart), "theme")) {
+                        SettingsSetTheme(val);
+                    } else {
+                        if (SetCfgKeyEq(((DelSafeSpan_UInt8){ &((cfgBuf)[0]), (size_t)256 }), lineStart, (eqPos - lineStart), "grid")) {
+                            SetGridEnabled = (val != 0);
+                        } else {
+                            if (SetCfgKeyEq(((DelSafeSpan_UInt8){ &((cfgBuf)[0]), (size_t)256 }), lineStart, (eqPos - lineStart), "width")) {
+                                wantW = val;
+                            } else {
+                                if (SetCfgKeyEq(((DelSafeSpan_UInt8){ &((cfgBuf)[0]), (size_t)256 }), lineStart, (eqPos - lineStart), "height")) {
+                                    wantH = val;
+                                } else {
+                                    if (SetCfgKeyEq(((DelSafeSpan_UInt8){ &((cfgBuf)[0]), (size_t)256 }), lineStart, (eqPos - lineStart), "tz")) {
+                                        RtcSetTzOffset(val);
+                                    } else {
+                                        if (SetCfgKeyEq(((DelSafeSpan_UInt8){ &((cfgBuf)[0]), (size_t)256 }), lineStart, (eqPos - lineStart), "boot_gui")) {
+                                            SetBootGui = (val != 0);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        lineStart = (lineEnd + 1);
+        while (((lineStart < ((int32_t)(got))) && ((cfgBuf[lineStart] == 10) || (cfgBuf[lineStart] == 13)))) {
+            lineStart = (lineStart + 1);
+        }
+    }
+    if ((((wantW == 640) && (wantH == 480)) || ((wantW == 800) && (wantH == 600)))) {
+        if (((wantW != ((int32_t)(FbGetWidth()))) || (wantH != ((int32_t)(FbGetHeight()))))) {
+            if (FbSetMode(wantW, wantH)) {
+                MouseSetBounds(wantW, wantH);
+            }
+        }
+    }
+    SettingsSetStatus("Loaded sys/config.ini.");
+    return true;
+    return result;
 }
 
 int32_t SettingsGetActiveTab(void) {
@@ -274,7 +445,7 @@ void SettingsRender(int32_t wx, int32_t wy, int32_t ww, int32_t wh, bool focused
         SetDrawRawBytes((wx + 8), ((wy + wh) - 18), ((uintptr_t)((&(SetStatus[0])))), SetStatusLen, SET_TEXT_DIM, SetTaskbarBg);
     }
     if (focused) {
-        FbDrawText(((wx + ww) - 58), ((wy + wh) - 18), "v3.0", SetAccentRgb, SetTaskbarBg);
+        FbDrawText(((wx + ww) - 58), ((wy + wh) - 18), "v4.0", SetAccentRgb, SetTaskbarBg);
     }
 }
 
@@ -332,20 +503,43 @@ int32_t SettingsHandleClick(int32_t wx, int32_t wy, int32_t ww, int32_t wh, int3
                 }
                 return SETTINGS_ACT_NONE;
             } else {
-                if (((my >= (wy + 148)) && (my < (wy + 168)))) {
-                    if (((mx >= (wx + 14)) && (mx < (wx + 126)))) {
-                        if (FbSetMode(640, 480)) {
-                            MouseSetBounds(640, 480);
-                            SettingsSetStatus("Display mode: 640x480x32.");
-                            return SETTINGS_ACT_RES_CHANGED;
-                        }
+                if (((((my >= (wy + 106)) && (my < (wy + 126))) && (mx >= (wx + 158))) && (mx < (wx + 306)))) {
+                    SetBootGui = (!SetBootGui);
+                    if (SetBootGui) {
+                        SettingsSetStatus("Boot to GUI ON (Save Config).");
                     } else {
-                        if (((mx >= (wx + 134)) && (mx < (wx + 246)))) {
-                            if (FbSetMode(800, 600)) {
-                                MouseSetBounds(800, 600);
-                                SettingsSetStatus("Display mode: 800x600x32.");
+                        SettingsSetStatus("Boot to GUI OFF (Save Config).");
+                    }
+                    return SETTINGS_ACT_NONE;
+                } else {
+                    if (((my >= (wy + 148)) && (my < (wy + 168)))) {
+                        if (((mx >= (wx + 14)) && (mx < (wx + 126)))) {
+                            if (FbSetMode(640, 480)) {
+                                MouseSetBounds(640, 480);
+                                SettingsSetStatus("Display mode: 640x480x32.");
                                 return SETTINGS_ACT_RES_CHANGED;
                             }
+                        } else {
+                            if (((mx >= (wx + 134)) && (mx < (wx + 246)))) {
+                                if (FbSetMode(800, 600)) {
+                                    MouseSetBounds(800, 600);
+                                    SettingsSetStatus("Display mode: 800x600x32.");
+                                    return SETTINGS_ACT_RES_CHANGED;
+                                }
+                            }
+                        }
+                    } else {
+                        if (((my >= (wy + 216)) && (my < (wy + 236)))) {
+                            if (((mx >= (wx + 14)) && (mx < (wx + 130)))) {
+                                SettingsSaveConfig();
+                            } else {
+                                if (((mx >= (wx + 138)) && (mx < (wx + 254)))) {
+                                    if (SettingsLoadConfig()) {
+                                        return SETTINGS_ACT_RES_CHANGED;
+                                    }
+                                }
+                            }
+                            return SETTINGS_ACT_NONE;
                         }
                     }
                 }
@@ -383,6 +577,132 @@ int32_t SettingsHandleClick(int32_t wx, int32_t wy, int32_t ww, int32_t wh, int3
         }
     }
     return SETTINGS_ACT_NONE;
+    return result;
+}
+
+static void SetCfgAppendChar(DelSafeSpan_UInt8 buf, int32_t* pos, char c) {
+    int32_t p;
+    // unsafe block
+    {
+        p = (*(pos));
+    }
+    if ((p < (((int32_t)(buf.len)) - 1))) {
+        (*DelSafeSpanAt_UInt8(buf, (size_t)(p), "settings", 157)) = ((uint8_t)(c));
+        p = (p + 1);
+        // unsafe block
+        {
+            (*(pos)) = p;
+        }
+    }
+}
+
+static void SetCfgAppendStr(DelSafeSpan_UInt8 buf, int32_t* pos, const char* s) {
+    int32_t i;
+    i = 0;
+    while ((s[i] != '\0')) {
+        SetCfgAppendChar(buf, pos, s[i]);
+        i = (i + 1);
+    }
+}
+
+static void SetCfgAppendInt(DelSafeSpan_UInt8 buf, int32_t* pos, int32_t val) {
+    uint8_t tmp[12] = {0};
+    int32_t n;
+    int32_t len;
+    n = val;
+    if ((n < 0)) {
+        SetCfgAppendChar(buf, pos, '-');
+        n = (-n);
+    }
+    if ((n == 0)) {
+        SetCfgAppendChar(buf, pos, '0');
+        return;
+    }
+    len = 0;
+    while (((n > 0) && (len < 12))) {
+        tmp[len] = ((uint8_t)((48 + (n % 10))));
+        n = (n / 10);
+        len = (len + 1);
+    }
+    while ((len > 0)) {
+        len = (len - 1);
+        SetCfgAppendChar(buf, pos, ((char)(tmp[len])));
+    }
+}
+
+static int32_t SetCfgFillCStr(DelSafeSpan_UInt8 dst, const char* s) {
+    int32_t result = {0};
+    int32_t i;
+    i = 0;
+    while (((s[i] != '\0') && (i < ((int32_t)(dst.len))))) {
+        (*DelSafeSpanAt_UInt8(dst, (size_t)(i), "settings", 209)) = ((uint8_t)(s[i]));
+        i = (i + 1);
+    }
+    return i;
+    return result;
+}
+
+static bool SetCfgKeyEq(DelSafeSpan_UInt8 buf, int32_t startIdx, int32_t len, const char* lit) {
+    bool result = {0};
+    int32_t litLen;
+    int32_t i;
+    litLen = 0;
+    while ((lit[litLen] != '\0')) {
+        litLen = (litLen + 1);
+    }
+    if ((len != litLen)) {
+        return false;
+    }
+    for (i = 0; i <= (litLen - 1); i++) {
+        if (((*DelSafeSpanAt_UInt8(buf, (size_t)((startIdx + i)), "settings", 228)) != ((uint8_t)(lit[i])))) {
+            return false;
+        }
+    }
+    return true;
+    return result;
+}
+
+static bool SetCfgParseInt(DelSafeSpan_UInt8 buf, int32_t startIdx, int32_t len, int32_t* outVal) {
+    bool result = {0};
+    int32_t i;
+    int32_t endIdx;
+    bool neg;
+    int32_t acc;
+    uint8_t b;
+    if ((len <= 0)) {
+        return false;
+    }
+    i = startIdx;
+    endIdx = (startIdx + len);
+    neg = false;
+    if (((*DelSafeSpanAt_UInt8(buf, (size_t)(i), "settings", 249)) == 45)) {
+        neg = true;
+        i = (i + 1);
+    } else {
+        if (((*DelSafeSpanAt_UInt8(buf, (size_t)(i), "settings", 252)) == 43)) {
+            i = (i + 1);
+        }
+    }
+    if ((i >= endIdx)) {
+        return false;
+    }
+    acc = 0;
+    while ((i < endIdx)) {
+        b = (*DelSafeSpanAt_UInt8(buf, (size_t)(i), "settings", 260));
+        if (((b < 48) || (b > 57))) {
+            return false;
+        }
+        acc = ((acc * 10) + ((int32_t)((b - 48))));
+        i = (i + 1);
+    }
+    if (neg) {
+        acc = (-acc);
+    }
+    // unsafe block
+    {
+        (*(outVal)) = acc;
+    }
+    return true;
     return result;
 }
 
@@ -488,6 +808,11 @@ static void SetRenderAppearTab(int32_t wx, int32_t wy) {
     } else {
         SetDrawBtn((wx + 14), (wy + 106), 136, 20, "Grid: OFF", SET_BORDER, SET_BTN_BG, SET_TEXT_DIM);
     }
+    if (SetBootGui) {
+        SetDrawBtn((wx + 158), (wy + 106), 148, 20, "Boot GUI: ON", SET_GREEN, SET_BTN_BG, SET_GREEN);
+    } else {
+        SetDrawBtn((wx + 158), (wy + 106), 148, 20, "Boot GUI: OFF", SET_BORDER, SET_BTN_BG, SET_TEXT_DIM);
+    }
     FbDrawText((wx + 14), (wy + 132), "Display Mode (Bochs VBE / BGA):", SetAccentRgb, bg);
     b640 = SET_BORDER;
     b800 = SET_BORDER;
@@ -504,12 +829,14 @@ static void SetRenderAppearTab(int32_t wx, int32_t wy) {
     FbDrawChar((wx + 190), (wy + 184), 'x', SET_TEXT_DIM, bg);
     SetDrawDec((wx + 198), (wy + 184), ((uint64_t)(FbGetHeight())), SET_TEXT_FG, bg);
     FbDrawText((wx + 224), (wy + 184), "x32 bpp", SET_TEXT_DIM, bg);
+    SetDrawBtn((wx + 14), (wy + 216), 116, 20, "Save Config", SetAccentRgb, SET_BTN_BG, SET_GREEN);
+    SetDrawBtn((wx + 138), (wy + 216), 116, 20, "Load Config", SET_BORDER, SET_BTN_BG, SET_TEXT_FG);
 }
 
 static void SetRenderSysTab(int32_t wx, int32_t wy) {
     uint32_t bg;
     bg = SetWinBodyBg;
-    FbDrawText((wx + 14), (wy + 52), "Kernel Safira v3.0 (x86_64 SMP)", SetAccentRgb, bg);
+    FbDrawText((wx + 14), (wy + 52), "Kernel Safira v4.0 (x86_64 SMP)", SetAccentRgb, bg);
     FbDrawText((wx + 14), (wy + 74), "Online CPUs    :", SET_TEXT_DIM, bg);
     SetDrawDec((wx + 150), (wy + 74), ((uint64_t)(ApicGetOnlineCpuCount())), SET_GREEN, bg);
     FbDrawText((wx + 14), (wy + 92), "CPU0 LAPIC Tks :", SET_TEXT_DIM, bg);

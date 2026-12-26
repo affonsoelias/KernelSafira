@@ -79,7 +79,7 @@ bool Elf64VerifyLayout(void) {
 int32_t Elf64SpawnFromVfs(DelSafeSpan_UInt8 nameSpan) {
     int32_t result = {0};
     uint8_t emptyBuf[1] = {0};
-    return Elf64SpawnFromVfsWithArgs(nameSpan, DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((emptyBuf)[0]), (size_t)1 }), (int64_t)(0), (int64_t)(0), "elf64", 340));
+    return Elf64SpawnFromVfsWithArgs(nameSpan, DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((emptyBuf)[0]), (size_t)1 }), (int64_t)(0), (int64_t)(0), "elf64", 345));
     return result;
 }
 
@@ -104,9 +104,10 @@ int32_t Elf64SpawnFromVfsWithArgs(DelSafeSpan_UInt8 nameSpan, DelSafeSpan_UInt8 
     uintptr_t ePhoff;
     uint16_t ePhentsize;
     uint16_t ePhnum;
-    uintptr_t virtPages[24] = {0};
-    uintptr_t physPages[24] = {0};
+    uintptr_t virtPages[64] = {0};
+    uintptr_t physPages[64] = {0};
     uint32_t pageCount;
+    uintptr_t stackIdx;
     uint16_t phIdx;
     uintptr_t phdrAddr;
     TElf64Phdr* phdr = NULL;
@@ -214,30 +215,30 @@ int32_t Elf64SpawnFromVfsWithArgs(DelSafeSpan_UInt8 nameSpan, DelSafeSpan_UInt8 
         if (((pType == ELF_PT_LOAD) && (pMemsz > 0))) {
             segEnd = (pVaddr + pMemsz);
             if ((((segEnd < pVaddr) || (pFilesz > pMemsz)) || ((pOffset + pFilesz) > totalRead))) {
-                Elf64Cleanup(procCr3, ((DelSafeSpan_USize){ &((virtPages)[0]), (size_t)24 }), ((DelSafeSpan_USize){ &((physPages)[0]), (size_t)24 }), pageCount, filePtr);
+                Elf64Cleanup(procCr3, ((DelSafeSpan_USize){ &((virtPages)[0]), (size_t)64 }), ((DelSafeSpan_USize){ &((physPages)[0]), (size_t)64 }), pageCount, filePtr);
                 return (-1);
             }
             if (((pVaddr < ELF_USER_MIN_VADDR) || (segEnd > ELF_USER_MAX_VADDR))) {
-                Elf64Cleanup(procCr3, ((DelSafeSpan_USize){ &((virtPages)[0]), (size_t)24 }), ((DelSafeSpan_USize){ &((physPages)[0]), (size_t)24 }), pageCount, filePtr);
+                Elf64Cleanup(procCr3, ((DelSafeSpan_USize){ &((virtPages)[0]), (size_t)64 }), ((DelSafeSpan_USize){ &((physPages)[0]), (size_t)64 }), pageCount, filePtr);
                 return (-1);
             }
             firstPage = (pVaddr & ((uintptr_t)(0xFFFFFFFFFFFFF000)));
             lastPage = ((segEnd - 1) & ((uintptr_t)(0xFFFFFFFFFFFFF000)));
             curPage = firstPage;
             while (true) {
-                if ((Elf64FindMappedPage(((DelSafeSpan_USize){ &((virtPages)[0]), (size_t)24 }), pageCount, curPage) < 0)) {
-                    if ((pageCount >= (USER_MAX_MAPPED_PAGES - 1))) {
-                        Elf64Cleanup(procCr3, ((DelSafeSpan_USize){ &((virtPages)[0]), (size_t)24 }), ((DelSafeSpan_USize){ &((physPages)[0]), (size_t)24 }), pageCount, filePtr);
+                if ((Elf64FindMappedPage(((DelSafeSpan_USize){ &((virtPages)[0]), (size_t)64 }), pageCount, curPage) < 0)) {
+                    if ((pageCount >= (USER_MAX_MAPPED_PAGES - 4))) {
+                        Elf64Cleanup(procCr3, ((DelSafeSpan_USize){ &((virtPages)[0]), (size_t)64 }), ((DelSafeSpan_USize){ &((physPages)[0]), (size_t)64 }), pageCount, filePtr);
                         return (-1);
                     }
                     physFrame = PmmAllocFrame();
                     if ((physFrame == 0)) {
-                        Elf64Cleanup(procCr3, ((DelSafeSpan_USize){ &((virtPages)[0]), (size_t)24 }), ((DelSafeSpan_USize){ &((physPages)[0]), (size_t)24 }), pageCount, filePtr);
+                        Elf64Cleanup(procCr3, ((DelSafeSpan_USize){ &((virtPages)[0]), (size_t)64 }), ((DelSafeSpan_USize){ &((physPages)[0]), (size_t)64 }), pageCount, filePtr);
                         return (-1);
                     }
                     if ((!VmmMapPageIn(procCr3, curPage, physFrame, ((VMM_PRESENT | VMM_WRITABLE) | VMM_USER)))) {
                         PmmFreeFrame(physFrame);
-                        Elf64Cleanup(procCr3, ((DelSafeSpan_USize){ &((virtPages)[0]), (size_t)24 }), ((DelSafeSpan_USize){ &((physPages)[0]), (size_t)24 }), pageCount, filePtr);
+                        Elf64Cleanup(procCr3, ((DelSafeSpan_USize){ &((virtPages)[0]), (size_t)64 }), ((DelSafeSpan_USize){ &((physPages)[0]), (size_t)64 }), pageCount, filePtr);
                         return (-1);
                     }
                     virtPages[pageCount] = curPage;
@@ -256,9 +257,9 @@ int32_t Elf64SpawnFromVfsWithArgs(DelSafeSpan_UInt8 nameSpan, DelSafeSpan_UInt8 
                     curVirt = (pVaddr + k);
                     pageBase = (curVirt & ((uintptr_t)(0xFFFFFFFFFFFFF000)));
                     pageOff = (curVirt & 4095);
-                    targetPageIdx = Elf64FindMappedPage(((DelSafeSpan_USize){ &((virtPages)[0]), (size_t)24 }), pageCount, pageBase);
+                    targetPageIdx = Elf64FindMappedPage(((DelSafeSpan_USize){ &((virtPages)[0]), (size_t)64 }), pageCount, pageBase);
                     if ((targetPageIdx < 0)) {
-                        Elf64Cleanup(procCr3, ((DelSafeSpan_USize){ &((virtPages)[0]), (size_t)24 }), ((DelSafeSpan_USize){ &((physPages)[0]), (size_t)24 }), pageCount, filePtr);
+                        Elf64Cleanup(procCr3, ((DelSafeSpan_USize){ &((virtPages)[0]), (size_t)64 }), ((DelSafeSpan_USize){ &((physPages)[0]), (size_t)64 }), pageCount, filePtr);
                         return (-1);
                     }
                     srcByte = ((uint8_t*)(uintptr_t)(((fileBase + pOffset) + k)));
@@ -270,28 +271,32 @@ int32_t Elf64SpawnFromVfsWithArgs(DelSafeSpan_UInt8 nameSpan, DelSafeSpan_UInt8 
         }
         phIdx = (phIdx + 1);
     }
-    if (((pageCount == 0) || (pageCount >= USER_MAX_MAPPED_PAGES))) {
-        Elf64Cleanup(procCr3, ((DelSafeSpan_USize){ &((virtPages)[0]), (size_t)24 }), ((DelSafeSpan_USize){ &((physPages)[0]), (size_t)24 }), pageCount, filePtr);
+    if (((pageCount == 0) || (pageCount > (USER_MAX_MAPPED_PAGES - 4)))) {
+        Elf64Cleanup(procCr3, ((DelSafeSpan_USize){ &((virtPages)[0]), (size_t)64 }), ((DelSafeSpan_USize){ &((physPages)[0]), (size_t)64 }), pageCount, filePtr);
         return (-1);
     }
-    uStackPhys = PmmAllocFrame();
-    if ((uStackPhys == 0)) {
-        Elf64Cleanup(procCr3, ((DelSafeSpan_USize){ &((virtPages)[0]), (size_t)24 }), ((DelSafeSpan_USize){ &((physPages)[0]), (size_t)24 }), pageCount, filePtr);
-        return (-1);
+    stackIdx = 0;
+    while ((stackIdx < 4)) {
+        uStackPhys = PmmAllocFrame();
+        if ((uStackPhys == 0)) {
+            Elf64Cleanup(procCr3, ((DelSafeSpan_USize){ &((virtPages)[0]), (size_t)64 }), ((DelSafeSpan_USize){ &((physPages)[0]), (size_t)64 }), pageCount, filePtr);
+            return (-1);
+        }
+        if ((!VmmMapPageIn(procCr3, (USER_STACK_VADDR + (stackIdx * PAGE_SIZE)), uStackPhys, ((VMM_PRESENT | VMM_WRITABLE) | VMM_USER)))) {
+            PmmFreeFrame(uStackPhys);
+            Elf64Cleanup(procCr3, ((DelSafeSpan_USize){ &((virtPages)[0]), (size_t)64 }), ((DelSafeSpan_USize){ &((physPages)[0]), (size_t)64 }), pageCount, filePtr);
+            return (-1);
+        }
+        virtPages[pageCount] = (USER_STACK_VADDR + (stackIdx * PAGE_SIZE));
+        physPages[pageCount] = uStackPhys;
+        pageCount = (pageCount + 1);
+        stackIdx = (stackIdx + 1);
     }
-    if ((!VmmMapPageIn(procCr3, USER_STACK_VADDR, uStackPhys, ((VMM_PRESENT | VMM_WRITABLE) | VMM_USER)))) {
-        PmmFreeFrame(uStackPhys);
-        Elf64Cleanup(procCr3, ((DelSafeSpan_USize){ &((virtPages)[0]), (size_t)24 }), ((DelSafeSpan_USize){ &((physPages)[0]), (size_t)24 }), pageCount, filePtr);
-        return (-1);
-    }
-    virtPages[pageCount] = USER_STACK_VADDR;
-    physPages[pageCount] = uStackPhys;
-    pageCount = (pageCount + 1);
     FreeMem(filePtr);
     filePtr = NULL;
-    slot = TaskSpawnUserMappedWithArgs(procCr3, eEntry, ((USER_STACK_VADDR + PAGE_SIZE) - 16), ((DelSafeSpan_USize){ &((virtPages)[0]), (size_t)24 }), ((DelSafeSpan_USize){ &((physPages)[0]), (size_t)24 }), pageCount, argsSpan);
+    slot = TaskSpawnUserMappedWithArgs(procCr3, eEntry, ((USER_STACK_VADDR + (4 * PAGE_SIZE)) - 16), ((DelSafeSpan_USize){ &((virtPages)[0]), (size_t)64 }), ((DelSafeSpan_USize){ &((physPages)[0]), (size_t)64 }), pageCount, argsSpan);
     if ((slot < 0)) {
-        Elf64Cleanup(procCr3, ((DelSafeSpan_USize){ &((virtPages)[0]), (size_t)24 }), ((DelSafeSpan_USize){ &((physPages)[0]), (size_t)24 }), pageCount, NULL);
+        Elf64Cleanup(procCr3, ((DelSafeSpan_USize){ &((virtPages)[0]), (size_t)64 }), ((DelSafeSpan_USize){ &((physPages)[0]), (size_t)64 }), pageCount, NULL);
         return (-1);
     }
     return slot;

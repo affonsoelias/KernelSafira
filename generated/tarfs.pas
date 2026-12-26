@@ -10,7 +10,7 @@ uses
   multiboot, vfs;
 
 const
-  TARFS_MAX_FILES = 32;
+  TARFS_MAX_FILES = 64;
 
 type
   PTarHeader = ^TTarHeader;
@@ -65,7 +65,7 @@ function TarFsMountFromMultiboot(const mbMagic: UInt32; const mbInfoAddr: PtrUIn
 implementation
 
 var
-  TarEntries: array[0..31] of TTarEntry;
+  TarEntries: array[0..63] of TTarEntry;
   TarEntryCount: Int32;
 
 procedure DelSafePanic(const msg: PChar; const file_name: PChar; const line: Int32); cdecl; external name 'DelSafePanic';

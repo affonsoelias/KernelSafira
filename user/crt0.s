@@ -207,6 +207,118 @@ user_sys_sysinfo:
     int 0x80
     ret
 
+/* uint64_t user_sys_time(uintptr_t dtAddr) */
+.global user_sys_time
+user_sys_time:
+    mov eax, 24
+    int 0x80
+    ret
+
+/* uint64_t user_sys_beep(uint64_t freqHz, uint64_t durationMs) */
+.global user_sys_beep
+user_sys_beep:
+    mov eax, 25
+    int 0x80
+    ret
+
+/* uint64_t user_sys_readdir(uint64_t idx, uintptr_t outAddr) */
+.global user_sys_readdir
+user_sys_readdir:
+    mov eax, 26
+    int 0x80
+    ret
+
+/* uint64_t user_sys_unlink(uintptr_t pathAddr, uintptr_t pathLen) */
+.global user_sys_unlink
+user_sys_unlink:
+    mov eax, 27
+    int 0x80
+    ret
+
+/* uint64_t user_sys_rename(uintptr_t oldAddr, uintptr_t oldLen, uintptr_t newAddr, uintptr_t newLen) */
+.global user_sys_rename
+user_sys_rename:
+    mov eax, 28
+    int 0x80
+    ret
+
+/* uint64_t user_sys_mkdir(uintptr_t pathAddr, uintptr_t pathLen) */
+.global user_sys_mkdir
+user_sys_mkdir:
+    mov eax, 29
+    int 0x80
+    ret
+
+/* uint64_t user_sys_fw_ctl(uint64_t op, uint64_t a1, uint64_t a2) */
+.global user_sys_fw_ctl
+user_sys_fw_ctl:
+    mov eax, 30
+    int 0x80
+    ret
+
+/* uint64_t user_sys_net_dns(uintptr_t hostAddr, uintptr_t hostLen, uintptr_t outIpAddr) */
+.global user_sys_net_dns
+user_sys_net_dns:
+    mov eax, 31
+    int 0x80
+    ret
+
+/* uint64_t user_sys_net_ping(uint64_t ipPacked, uint64_t seq) */
+.global user_sys_net_ping
+user_sys_net_ping:
+    mov eax, 32
+    int 0x80
+    ret
+
+/* uint64_t user_sys_net_tcp(uintptr_t hostAddr, uintptr_t pathAddr, uintptr_t dstAddr, uint64_t portAndMax) */
+.global user_sys_net_tcp
+user_sys_net_tcp:
+    mov eax, 33
+    int 0x80
+    ret
+
+/* uint64_t user_sys_mouse_state(uintptr_t outAddr) */
+.global user_sys_mouse_state
+user_sys_mouse_state:
+    mov eax, 34
+    int 0x80
+    ret
+
+/* uint64_t user_sys_fb_draw(uint64_t op, uint64_t a1, uint64_t a2, uint64_t a3) */
+.global user_sys_fb_draw
+user_sys_fb_draw:
+    mov eax, 35
+    int 0x80
+    ret
+
+/* uint64_t user_sys_key_poll(void) */
+.global user_sys_key_poll
+user_sys_key_poll:
+    mov eax, 36
+    int 0x80
+    ret
+
+/* uint64_t user_sys_audio_play(uintptr_t srcAddr, uintptr_t lenOrZero) */
+.global user_sys_audio_play
+user_sys_audio_play:
+    mov eax, 37
+    int 0x80
+    ret
+
+/* uint64_t user_sys_proc_list(uint64_t slot, uintptr_t outAddr) */
+.global user_sys_proc_list
+user_sys_proc_list:
+    mov eax, 38
+    int 0x80
+    ret
+
+/* uint64_t user_sys_kill(uint64_t taskId) */
+.global user_sys_kill
+user_sys_kill:
+    mov eax, 39
+    int 0x80
+    ret
+
 /* SSE / IEEE 754 Float64 helpers for Ring 3 FXSAVE/FXRSTOR verification */
 .global user_sse_add_f64
 user_sse_add_f64:

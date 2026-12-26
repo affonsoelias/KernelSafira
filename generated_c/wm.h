@@ -8,6 +8,7 @@
 #include <stddef.h>
 #include "ports.h"
 #include "pit.h"
+#include "rtc.h"
 #include "pmm.h"
 #include "acpi.h"
 #include "apic.h"
@@ -16,9 +17,19 @@
 #include "mouse.h"
 #include "fb.h"
 #include "console.h"
+#include "sched.h"
+#include "elf64.h"
+#include "clipboard.h"
 #include "files.h"
 #include "ide.h"
 #include "settings.h"
+#include "calendar.h"
+#include "calc.h"
+#include "taskmgr.h"
+#include "notes.h"
+#include "browser.h"
+#include "imgview.h"
+#include "player.h"
 
 #ifndef DELSAFE_BITPACKED
 #if defined(_WIN32) && defined(__GNUC__) && !defined(__clang__)
@@ -30,7 +41,7 @@
 #endif
 #endif
 
-static const int32_t WM_MAX_WINDOWS = 8;
+static const int32_t WM_MAX_WINDOWS = 15;
 static const int32_t WM_TITLEBAR_H = 22;
 static const int32_t WM_TASKBAR_H = 26;
 static const int32_t WM_DESKTOP_H = 454;
@@ -45,10 +56,22 @@ static const int32_t WM_APP_FILES = 4;
 static const int32_t WM_APP_TRASH = 5;
 static const int32_t WM_APP_IDE = 6;
 static const int32_t WM_APP_SETTINGS = 7;
+static const int32_t WM_APP_CALENDAR = 8;
+static const int32_t WM_APP_CALC = 9;
+static const int32_t WM_APP_TASKMGR = 10;
+static const int32_t WM_APP_NOTES = 11;
+static const int32_t WM_APP_BROWSER = 12;
+static const int32_t WM_APP_IMGVIEW = 13;
+static const int32_t WM_APP_PLAYER = 14;
 static const int32_t WM_ACT_NONE = 0;
 static const int32_t WM_ACT_EXIT = 1;
 static const int32_t WM_ACT_REBOOT = 2;
 static const int32_t WM_ACT_SHUTDOWN = 3;
+static const int32_t WM_ACT_LAUNCH_ELF = 4;
+static const int32_t WM_CTX_NONE = 0;
+static const int32_t WM_CTX_DESKTOP = 1;
+static const int32_t WM_CTX_FILES = 2;
+static const int32_t WM_CTX_IDE = 3;
 static const int32_t WM_TERM_MAX_LINES = 64;
 static const int32_t WM_TERM_COLS = 76;
 static const int32_t WM_TERM_CELLS = 4864;
@@ -126,6 +149,10 @@ struct __attribute__((packed)) TWmShellHooks {
 
 static inline TWmShellHooks WmShellHooks(DelSafeCFn_P4_E9C120DA a_execFn) { return (TWmShellHooks){ .execFn = a_execFn }; }
 
+#ifndef DELSAFE_SPAN_UInt8_DEFINED
+#define DELSAFE_SPAN_UInt8_DEFINED
+typedef struct { uint8_t* ptr; size_t len; } DelSafeSpan_UInt8;
+#endif
 void WmInit(void);
 int32_t WmCreateWindow(int32_t x, int32_t y, int32_t w, int32_t h, const char* title, uint32_t accentRgb);
 void WmSetWindowLine(int32_t winId, int32_t lineIdx, const char* text);
@@ -146,6 +173,8 @@ bool WmIsWindowOpen(int32_t winId);
 bool WmIsMinimized(int32_t winId);
 bool WmIsMaximized(int32_t winId);
 bool WmIsStartMenuOpen(void);
+bool WmIsContextMenuOpen(void);
+int32_t WmGetContextMenuKind(void);
 int32_t WmGetPendingAction(void);
 void WmClearPendingAction(void);
 uint64_t WmGetFrameCount(void);
@@ -161,6 +190,9 @@ int32_t WmTermGetHistCount(void);
 uint64_t WmTermGetCmdCount(void);
 bool WmTermContainsText(const char* needle);
 void WmRenderFrame(void);
+int32_t WmLaunchElf(DelSafeSpan_UInt8 elfSpan, DelSafeSpan_UInt8 argsSpan);
+int32_t WmLaunchElfCStr(const char* elfName, const char* argsStr);
+uint32_t WmGetLaunchedElfCount(void);
 void WmRunInteractive(void);
 
 #endif // DELSAFE_WM_H

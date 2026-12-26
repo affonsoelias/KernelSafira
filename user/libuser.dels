@@ -18,6 +18,65 @@ type
         size: UInt64;
     end record;
 
+    UserDirEntry = packed record
+        nodeType: UInt32;
+        writable: UInt32;
+        size: UInt64;
+        name: array[64] of UInt8;
+    end record;
+
+    UserFwRule = packed record
+        used: UInt8;
+        dir: UInt8;
+        proto: UInt8;
+        action: UInt8;
+        ip0: UInt8;
+        ip1: UInt8;
+        ip2: UInt8;
+        ip3: UInt8;
+        port: UInt16;
+        reserved: UInt16;
+        hits: UInt32;
+    end record;
+
+    UserFwLogEntry = packed record
+        dir: UInt8;
+        proto: UInt8;
+        action: UInt8;
+        ruleIdx: UInt8;
+        ip0: UInt8;
+        ip1: UInt8;
+        ip2: UInt8;
+        ip3: UInt8;
+        port: UInt16;
+        reserved: UInt16;
+        tick: UInt32;
+    end record;
+
+    UserFwStats = packed record
+        enabled: UInt32;
+        defaultDeny: UInt32;
+        ruleCount: UInt32;
+        logCount: UInt32;
+        allowedPkts: UInt64;
+        droppedPkts: UInt64;
+    end record;
+
+    UserMouseState = packed record
+        x: UInt32;
+        y: UInt32;
+        buttons: UInt32;
+        present: UInt32;
+    end record;
+
+    UserProcInfo = packed record
+        id: UInt32;
+        state: UInt32;
+        isUser: UInt32;
+        lastCpu: UInt32;
+        ticksRun: UInt64;
+    end record;
+
     SysInfoRec = packed record
         uptimeTicks: UInt64;
         freeFrames: UInt64;
@@ -34,6 +93,13 @@ const
     O_WRONLY = 1;
     O_RDWR   = 2;
     O_CREAT  = 4;
+    WNOHANG  = $80000000;
+    FB_OP_CLEAR    = 0;
+    FB_OP_RECT     = 1;
+    FB_OP_BORDER   = 2;
+    FB_OP_TEXT     = 3;
+    FB_OP_PRESENT  = 4;
+    FB_OP_EXIT_GFX = 5;
 
 function SysWrite(bufAddr: USize; len: USize) return UInt64;
 procedure SysWriteStr(s: CStr);
@@ -68,6 +134,24 @@ function SysWaitPid(childTid: Int32; exitOutAddr: USize) return Int32;
 function SysSpawn(elfAddr: USize; elfLen: USize; argsAddr: USize; argsLen: USize) return Int32;
 function SysSbrk(inc: USize) return USize;
 function SysGetInfo(bufAddr: USize) return UInt64;
+function SysTime(outBufAddr: USize) return UInt64;
+function SysBeep(freqHz: UInt32; durationMs: UInt32) return UInt64;
+function SysReadDir(idx: UInt64; outAddr: USize) return UInt64;
+function SysUnlink(pathAddr: USize; pathLen: USize) return UInt64;
+function SysRename(oldAddr: USize; oldLen: USize; newAddr: USize; newLen: USize) return UInt64;
+function SysMkDir(pathAddr: USize; pathLen: USize) return UInt64;
+function SysFwCtl(op: UInt64; a1: UInt64; a2: UInt64) return UInt64;
+function SysNetDns(hostAddr: USize; hostLen: USize; outIpAddr: USize) return UInt64;
+function SysNetPing(ipPacked: UInt64; seq: UInt64) return UInt64;
+function SysNetHttpGet(hostAddr: USize; pathAddr: USize; dstAddr: USize; portAndMax: UInt64) return UInt64;
+function SysMouseState(outAddr: USize) return UInt64;
+function SysFbDraw(op: UInt64; a1: UInt64; a2: UInt64; a3: UInt64) return UInt64;
+function SysKeyPoll return UInt64;
+function SysAudioPlayFile(pathAddr: USize) return UInt64;
+function SysAudioPlayBuf(bufAddr: USize; len: USize) return UInt64;
+function SysAudioStop return UInt64;
+function SysProcList(slot: UInt64; outAddr: USize) return UInt64;
+function SysKill(taskId: UInt64) return UInt64;
 procedure SseAddF64(aAddr: USize; bAddr: USize; outAddr: USize);
 procedure SseStoreXmm0(lo: UInt64; hi: UInt64);
 function SseReadXmm0Lo return UInt64;
@@ -101,6 +185,22 @@ extern asm "user_sys_waitpid" function UserSysWaitPid(childTid: Int32; exitOutAd
 extern asm "user_sys_spawn" function UserSysSpawn(elfAddr: USize; elfLen: USize; argsAddr: USize; argsLen: USize) return UInt64;
 extern asm "user_sys_sbrk" function UserSysSbrk(inc: USize) return UInt64;
 extern asm "user_sys_sysinfo" function UserSysSysInfo(bufAddr: USize) return UInt64;
+extern asm "user_sys_time" function UserSysTime(outBufAddr: USize) return UInt64;
+extern asm "user_sys_beep" function UserSysBeep(freqHz: UInt64; durationMs: UInt64) return UInt64;
+extern asm "user_sys_readdir" function UserSysReadDir(idx: UInt64; outAddr: USize) return UInt64;
+extern asm "user_sys_unlink" function UserSysUnlink(pathAddr: USize; pathLen: USize) return UInt64;
+extern asm "user_sys_rename" function UserSysRename(oldAddr: USize; oldLen: USize; newAddr: USize; newLen: USize) return UInt64;
+extern asm "user_sys_mkdir" function UserSysMkDir(pathAddr: USize; pathLen: USize) return UInt64;
+extern asm "user_sys_fw_ctl" function UserSysFwCtl(op: UInt64; a1: UInt64; a2: UInt64) return UInt64;
+extern asm "user_sys_net_dns" function UserSysNetDns(hostAddr: USize; hostLen: USize; outIpAddr: USize) return UInt64;
+extern asm "user_sys_net_ping" function UserSysNetPing(ipPacked: UInt64; seq: UInt64) return UInt64;
+extern asm "user_sys_net_tcp" function UserSysNetTcp(hostAddr: USize; pathAddr: USize; dstAddr: USize; portAndMax: UInt64) return UInt64;
+extern asm "user_sys_mouse_state" function UserSysMouseState(outAddr: USize) return UInt64;
+extern asm "user_sys_fb_draw" function UserSysFbDraw(op: UInt64; a1: UInt64; a2: UInt64; a3: UInt64) return UInt64;
+extern asm "user_sys_key_poll" function UserSysKeyPoll return UInt64;
+extern asm "user_sys_audio_play" function UserSysAudioPlay(srcAddr: USize; lenOrZero: USize) return UInt64;
+extern asm "user_sys_proc_list" function UserSysProcList(slot: UInt64; outAddr: USize) return UInt64;
+extern asm "user_sys_kill" function UserSysKill(taskId: UInt64) return UInt64;
 extern asm "user_sse_add_f64" procedure UserSseAddF64(aAddr: USize; bAddr: USize; outAddr: USize);
 extern asm "user_sse_store_xmm0" procedure UserSseStoreXmm0(lo: UInt64; hi: UInt64);
 extern asm "user_sse_read_xmm0_lo" function UserSseReadXmm0Lo return UInt64;
@@ -389,6 +489,96 @@ function SysGetInfo(bufAddr: USize) return UInt64 is
 begin
     return UserSysSysInfo(bufAddr);
 end SysGetInfo;
+
+function SysTime(outBufAddr: USize) return UInt64 is
+begin
+    return UserSysTime(outBufAddr);
+end SysTime;
+
+function SysBeep(freqHz: UInt32; durationMs: UInt32) return UInt64 is
+begin
+    return UserSysBeep(freqHz as UInt64, durationMs as UInt64);
+end SysBeep;
+
+function SysReadDir(idx: UInt64; outAddr: USize) return UInt64 is
+begin
+    return UserSysReadDir(idx, outAddr);
+end SysReadDir;
+
+function SysUnlink(pathAddr: USize; pathLen: USize) return UInt64 is
+begin
+    return UserSysUnlink(pathAddr, pathLen);
+end SysUnlink;
+
+function SysRename(oldAddr: USize; oldLen: USize; newAddr: USize; newLen: USize) return UInt64 is
+begin
+    return UserSysRename(oldAddr, oldLen, newAddr, newLen);
+end SysRename;
+
+function SysMkDir(pathAddr: USize; pathLen: USize) return UInt64 is
+begin
+    return UserSysMkDir(pathAddr, pathLen);
+end SysMkDir;
+
+function SysFwCtl(op: UInt64; a1: UInt64; a2: UInt64) return UInt64 is
+begin
+    return UserSysFwCtl(op, a1, a2);
+end SysFwCtl;
+
+function SysNetDns(hostAddr: USize; hostLen: USize; outIpAddr: USize) return UInt64 is
+begin
+    return UserSysNetDns(hostAddr, hostLen, outIpAddr);
+end SysNetDns;
+
+function SysNetPing(ipPacked: UInt64; seq: UInt64) return UInt64 is
+begin
+    return UserSysNetPing(ipPacked, seq);
+end SysNetPing;
+
+function SysNetHttpGet(hostAddr: USize; pathAddr: USize; dstAddr: USize; portAndMax: UInt64) return UInt64 is
+begin
+    return UserSysNetTcp(hostAddr, pathAddr, dstAddr, portAndMax);
+end SysNetHttpGet;
+
+function SysMouseState(outAddr: USize) return UInt64 is
+begin
+    return UserSysMouseState(outAddr);
+end SysMouseState;
+
+function SysFbDraw(op: UInt64; a1: UInt64; a2: UInt64; a3: UInt64) return UInt64 is
+begin
+    return UserSysFbDraw(op, a1, a2, a3);
+end SysFbDraw;
+
+function SysKeyPoll return UInt64 is
+begin
+    return UserSysKeyPoll();
+end SysKeyPoll;
+
+function SysAudioPlayFile(pathAddr: USize) return UInt64 is
+begin
+    return UserSysAudioPlay(pathAddr, 0);
+end SysAudioPlayFile;
+
+function SysAudioPlayBuf(bufAddr: USize; len: USize) return UInt64 is
+begin
+    return UserSysAudioPlay(bufAddr, len);
+end SysAudioPlayBuf;
+
+function SysAudioStop return UInt64 is
+begin
+    return UserSysAudioPlay(0, 0);
+end SysAudioStop;
+
+function SysProcList(slot: UInt64; outAddr: USize) return UInt64 is
+begin
+    return UserSysProcList(slot, outAddr);
+end SysProcList;
+
+function SysKill(taskId: UInt64) return UInt64 is
+begin
+    return UserSysKill(taskId);
+end SysKill;
 
 procedure SseAddF64(aAddr: USize; bAddr: USize; outAddr: USize) is
 begin

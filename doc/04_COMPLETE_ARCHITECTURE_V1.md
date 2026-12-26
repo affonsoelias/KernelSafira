@@ -1,6 +1,6 @@
-# Complete Architecture — Kernel Safira v3.0 (Phases 1 to 27)
+# Complete Architecture — Kernel Safira v5.0 (Phases 1 to 43)
 
-This document is the full technical reference for **Kernel Safira v2.0**, covering boot, memory layout, CPU tables, memory management, multi-core SMP scheduling, FPU/SSE context switching, per-process FDs, IPC pipes, `SafiraFS v2`, User Mode (Ring 3), `edit.elf` & `delscc.elf`, networking (`E1000e` + UDP/DNS/TCP/HTTP), IOAPIC/ACPI S5, PS/2 mouse & double-buffered window compositor, `VirtIO-Blk` DMA / AHCI probing, and the dual-backend build pipeline.
+This document is the full technical reference for **Kernel Safira v5.0** (49 kernel modules, 39 syscalls, 43 shell commands, dual-backend Free Pascal / Clang C99), covering boot, memory layout, CPU tables, memory management, multi-core SMP scheduling, FPU/SSE context switching, per-process FDs, IPC pipes, `SafiraFS v2`, User Mode (Ring 3), `edit.elf` & `delscc.elf` v3 (`sasm`/`slink`), networking (`E1000e` + Firewall + UDP/DNS/TCP/HTTP), IOAPIC/ACPI S5, AC97 DMA audio, PS/2 mouse & double-buffered window compositor, `VirtIO-Blk` DMA / AHCI probing, `spkg.elf`, and `safirad.elf`/`svcctl.elf`.
 
 ---
 
@@ -21,7 +21,7 @@ When booted via `qemu -smp 2 -kernel build/kernel.elf -initrd build/initrd.tar -
    8. `RunSchedulerSelfTests` (SpinLock atomics, cooperative `int 0x30`, preemptive `IRQ 0`).
    9. Embedded Ring 3 demo (`SyscallSpawnUserDemo`, `int 0x80`).
    10. `RunElf64SelfTests` (2 runs of `hello.elf` exiting `77`).
-   11. `ShellRunSelfTests` (keyboard ring buffer + zero-copy `Span<UInt8>` matching for all 33 commands).
+   11. `ShellRunSelfTests` (keyboard ring buffer + zero-copy `Span<UInt8>` matching for all 43 commands).
    12. `RunPhase11SelfTests` (per-process `CR3`, `fib.elf`, `shell_user.elf`).
    13. `RunPhase12SelfTests` (`TASK_SLEEPING`/`TASK_BLOCKED`, shared IPC pipe, `pipe_prod.elf` + `pipe_cons.elf`).
    14. `E1000Init` + `NetInit` + `RunPhase14SelfTests` (live SLIRP ARP + 2× ICMP ping to `10.0.2.2`).
@@ -39,7 +39,8 @@ When booted via `qemu -smp 2 -kernel build/kernel.elf -initrd build/initrd.tar -
    26. `RunPhase25SelfTests` (GUI File Manager & Recycle Bin `/trash`: `+Dir`, `+File`, soft-delete, restore, empty trash).
    27. `RunPhase26SelfTests` (DelSafe Graphical IDE: syntax highlight, cursor click, `New`/`Save`, `Build&Run` via `delscc.elf`).
    28. `RunPhase27SelfTests` (Control Panel: live themes, grid toggle, dynamic `640x480x32`/`800x600x32` BGA, 5 tabs, Power actions).
-   29. Draws the `v3.0` banner on the graphical framebuffer and calls `TaskSpawn(ShellTaskMain, 0)`.
+   29. Runs Phases 28–43 self-tests (`rtc`, `config.ini`/clipboard, GUI utilities, `delscc` v2/v3, `sasm`/`slink`, PC Speaker/`snake`, Browser, Image Viewer/Player, Intel AC97 `.wav`, Kernel Firewall, Ring 3 SDK + `safira_web`, Security Lab `safira_av`/`sim_sample`, migrated Ring 3 desktop apps + `WmLaunchElf`, `spkg.elf`, and `safirad.elf`/`svcctl.elf` with `WNOHANG`).
+   30. Draws the `v5.0` banner on the graphical framebuffer and calls `TaskSpawn(ShellTaskMain, 0)`.
 
 Any failed contract (`require`) or `Assert` invokes `DelSafePanic(msg, fileName, line)`, printing diagnostics to COM1 and screen (white on red) and entering `HaltForever()`.
 
@@ -89,7 +90,7 @@ Any failed contract (`require`) or `Assert` invokes `DelSafePanic(msg, fileName,
 | `48` (`0x30`) | Software (`sched_yield_int`) | Ring 0 | `SchedOnYield` (BSP or AP) |
 | `64` (`0x40`) | Local APIC timer (per-CPU) | Ring 0 | `ApicOnTimerTick`, `ApicSendEoi`, `SchedOnApicTimerTick` |
 | `65` (`0x41`) | Cross-core IPI | Ring 0 | `ApicOnIpi` (TLB shootdown `invlpg`), `ApicSendEoi`, `SchedOnIpi` |
-| `128` (`0x80`) | Software (`int 0x80`) | **`0xEE` (`DPL=3`)** | `SyscallDispatch` (syscalls `1..23`) |
+| `128` (`0x80`) | Software (`int 0x80`) | **`0xEE` (`DPL=3`)** | `SyscallDispatch` (syscalls `1..39`, `WNOHANG` on `20`) |
 | `255` (`0xFF`) | APIC spurious vector | Ring 0 | Ignored (no EOI sent) |
 
 ### Per-CPU `IA32_GS_BASE` & FPU/SSE Context

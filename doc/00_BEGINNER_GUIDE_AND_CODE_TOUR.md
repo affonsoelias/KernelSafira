@@ -2,7 +2,7 @@
 
 Never built an operating system before? Don't know what `GDT`, `CR3`, `APIC`, `VirtIO`, or `ELF64` mean? **You are in the right place.**
 
-This guide explains **Kernel Safira v3.0** in plain English, from the moment QEMU powers on the virtual PC to the moment you edit/compile code inside the **DelSafe Graphical IDE**, manage files with `/trash`, customize themes and `800x600x32` resolution in the **Control Panel**, or run commands in the **GUI Terminal** — and gives you a complete **file-by-file map** of every source file, assembly helper, user program, asset, and script in the repository.
+This guide explains **Kernel Safira v5.0 (43/43 Phases)** in plain English, from the moment QEMU powers on the virtual PC to the moment you edit/compile code inside the **DelSafe Graphical IDE**, play `.wav` audio over **Intel AC97**, configure the **kernel packet firewall**, install packages with **`spkg`**, supervise background daemons with **`safirad` / `svcctl`**, or run commands in the **GUI Terminal** — and gives you a complete **file-by-file map** of every source file, assembly helper, user program, asset, and script in the repository.
 
 ---
 
@@ -230,16 +230,24 @@ Every single file in the repository is listed below with its plain-English role,
   - Key types: `TaskContextFrame` (176 B), `TaskControlBlock`.
   - Key functions: `SchedInit`, `SchedSetPreempt`, `TaskSpawn`, `TaskSpawnSmp`, `TaskSpawnUser`, `TaskSpawnUserMappedWithArgs`, `SchedSelectForAp`, `SchedOnApicTimerTick`, `SchedOnIpi`, `SchedSbrkCurrent`, `SchedFd*`, `SchedReapFinished`, `SchedReapTask`, `SchedGetFpuSwitches`/`IsFpuReady`.
 - **[`src/sched/syscall.dels`](../src/sched/syscall.dels)** — *Ring 3 -> Ring 0 gateway (`int 0x80`).*
-  - Handles all **23 syscalls** (`1..23`: console I/O, sleep, pipes, CLI args, VFS R/W, console control, framebuffer info/blit, POSIX `open`/`stat`/`waitpid`/`spawn`/`sbrk`, and `SYS_SYSINFO`), validating every user pointer with `VmmIsUserRange`.
+  - Handles all **39 syscalls** (`1..39`: console I/O, sleep, pipes, CLI args, VFS R/W up to `32 KB`, console control, framebuffer info/blit, POSIX `open`/`stat`/`waitpid` with `WNOHANG`/`spawn`/`sbrk`, `SYS_SYSINFO`, `SYS_TIME`, `SYS_BEEP`, VFS `26..29`, Firewall/Net `30..33`, GUI/Mouse/Key/AC97 Audio SDK `34..37`, and Process list/kill `38..39`), validating every user pointer with `VmmIsUserRange`.
   - Key functions: `SyscallInit`, `SyscallDispatch`, `SyscallSpawnUserDemo`, plus syscall counters.
 
 ### H. Shell & Kernel Entry (`src/shell/`, `src/kernel.dels`)
 
 - **[`src/shell/shell.dels`](../src/shell/shell.dels)** — *Interactive command prompt (`safira>`).*
-  - Runs as a dedicated kernel task reading from PS/2 keyboard and serial RX, supports path normalization (`pwd`/`cd`/`mkdir`/`mv`), **pipelines (`|`)**, **redirection (`>`)**, and all **33 commands**.
+  - Runs as a dedicated kernel task reading from PS/2 keyboard and serial RX, supports path normalization (`pwd`/`cd`/`mkdir`/`mv`), **pipelines (`|`)**, **redirection (`>`)**, and all **43 commands**.
   - Key functions: `ShellTrimSpan`, `ShellSpanEqualsCStr`, `ShellMatchCommandId`, `ShellResolvePath`, `ShellExecuteLine`, `ShellGetLastWcBytes`, `ShellRunSelfTests`, `ShellTaskMain`.
 - **[`src/kernel.dels`](../src/kernel.dels)** — *Orchestrator & self-test suite.*
-  - Contains `DelSafePanic` and `kmain` (initializes every subsystem, runs deterministic self-tests for **Phases 4–21**, draws the v2.0 banner on the graphical framebuffer, and spawns `ShellTaskMain`).
+  - Contains `DelSafePanic` and `kmain` (initializes every subsystem, runs deterministic self-tests for **Phases 4–43**, draws the v5.0 banner on the graphical framebuffer, and spawns `ShellTaskMain`).
+
+### I. v3.1–v5.0 Additions (`rtc`, `speaker`, `ac97`, `firewall`, GUI Apps, Toolchain & Services)
+
+- **Kernel Drivers & Firewall:** `src/drivers/rtc.dels` (CMOS RTC + calendar), `src/drivers/speaker.dels` (PC Speaker PIT Ch2), `src/drivers/ac97.dels` (Intel AC97 PCI Bus-Master DMA `.wav` audio), `src/net/firewall.dels` (49th module, 16-rule packet firewall + drop log).
+- **Desktop GUI Suite (`src/gui/`):** `clipboard.dels`, `files.dels` (`/trash`), `ide.dels` (DelSafe syntax-highlighted IDE), `settings.dels` (`sys/config.ini`, themes, `800x600x32`), `calendar.dels`, `calc.dels`, `taskmgr.dels`, `notes.dels`, `browser.dels` (`boot_gui=1`), `imgview.dels` (BMP/PPM), `player.dels` (`.mel`/`.wav`), and `wm.dels` (with `WmLaunchElf`).
+- **Native Toolchain (`user/`):** `delscc.dels` v3 (strict DelSafe `v0.7.0`, `24 KB` capacity, inline ASM, `.sobj`), `sasm.dels` (2-pass Intel x86_64 assembler), `slink.dels` (`.sobj` linker), and `snake.dels` (graphical Ring 3 game).
+- **Native `delscc.elf`-Compiled `initrd/` Suite:** `safira_web.dels` (graphical browser), `safira_fw.dels` (firewall CLI/GUI), `safira_av.dels` (FNV-1a antivirus + vaccine/quarantine) + contained `sim_sample.dels`, `calc_app.dels`, `notes_app.dels`, `media_app.dels`, `taskmgr_app.dels`, `vfs_demo.dels`, `spkg.dels` + `repo.db` (`9` packages), and **`safirad.dels` + `svcctl.dels` + `heartbeat.dels` + `heartbeat.svc`/`crash_svc.svc`**.
+- **Cross-Platform Scripts:** `scripts/build.sh` and `scripts/run.sh` (Bash equivalents for Linux and macOS, pure LF line endings).
 
 ### I. Ring 3 User Programs (`user/`)
 

@@ -1,0 +1,124 @@
+module media_app;
+
+// Native Ring 3 Image Viewer (PPM P6) + AC97 Audio Player compiled by delscc.elf v3.
+
+const
+    COL_BG     = $000B1B34;
+    COL_BAR    = $001E293B;
+    COL_PANEL  = $000F172A;
+    COL_BORDER = $00334155;
+    COL_BTN    = $001E3A5F;
+    COL_PURPLE = $00C084FC;
+    COL_GREEN  = $004ADE80;
+    COL_AMBER  = $00F59E0B;
+    COL_RED    = $00EF4444;
+    COL_TEXT   = $00E2E8F0;
+
+var
+    argsBuf: array[64] of UInt8;
+    ppmBuf: array[800] of UInt8;
+    pixBuf: array[1024] of UInt8;
+    argLen: Int64;
+    ppmOk: Int64;
+    audOk: Int64;
+    pLen: Int64;
+    off: Int64;
+    p: Int64;
+    mx: Int64;
+    my: Int64;
+    mb: Int64;
+    prevBtn: Int64;
+    ch: Int64;
+    running: Int64;
+
+procedure LoadPatternPpm is
+var
+    nlCount: Int64;
+begin
+    ppmOk := 0;
+    pLen := FileRead(StrPtr("pattern.ppm"), 11, AddrOf(ppmBuf), 800);
+    if (pLen < 780) or (ppmBuf[0] <> 'P') or (ppmBuf[1] <> '6') then
+        return;
+    end if;
+    off := 0;
+    nlCount := 0;
+    while (off < pLen) and (nlCount < 3) do
+        if ppmBuf[off] = 10 then
+            nlCount := nlCount + 1;
+        end if;
+        off := off + 1;
+    end while;
+    if (off + 768) > pLen then
+        return;
+    end if;
+    for p := 0 to 255 do
+        pixBuf[(p * 4) + 0] := ppmBuf[off + (p * 3) + 2];
+        pixBuf[(p * 4) + 1] := ppmBuf[off + (p * 3) + 1];
+        pixBuf[(p * 4) + 2] := ppmBuf[off + (p * 3) + 0];
+        pixBuf[(p * 4) + 3] := 0;
+    end for;
+    ppmOk := 1;
+end LoadPatternPpm;
+
+procedure RenderUi is
+begin
+    FbClear(COL_BG);
+    FbRect(64, 48, 512, 384, COL_PANEL);
+    FbBorder(64, 48, 512, 384, COL_PURPLE);
+    FbRect(65, 49, 510, 26, COL_BTN);
+    FbText(76, 54, StrPtr("Media App: PPM + AC97 (Ring 3 ELF)"), COL_TEXT, COL_BTN);
+
+    FbRect(76, 86, 108, 24, COL_BTN); FbBorder(76, 86, 108, 24, COL_AMBER); FbText(90, 90, StrPtr("chime.wav"), COL_AMBER, COL_BTN);
+    FbRect(192, 86, 68, 24, COL_BTN); FbBorder(192, 86, 68, 24, COL_RED); FbText(210, 90, StrPtr("Stop"), COL_TEXT, COL_BTN);
+    FbRect(494, 86, 70, 24, COL_BTN); FbBorder(494, 86, 70, 24, COL_RED); FbText(512, 90, StrPtr("Exit"), COL_TEXT, COL_BTN);
+
+    FbRect(120, 140, 400, 240, COL_BAR);
+    FbBorder(120, 140, 400, 240, COL_BORDER);
+    FbText(140, 158, StrPtr("Decoded PPM P6 (16x16) blitted via SYS_FB_BLIT:"), COL_GREEN, COL_BAR);
+    if ppmOk = 1 then
+        FbBlit(312, 240, 16, 16, AddrOf(pixBuf), 0);
+    end if;
+    FbPresent(1);
+end RenderUi;
+
+program Main;
+begin
+    LoadPatternPpm();
+    argLen := GetArgs(AddrOf(argsBuf), 64);
+
+    if (argLen >= 6) and (argsBuf[0] = '-') and (argsBuf[2] = 'd') then
+        RenderUi();
+        audOk := 0;
+        if AudioPlay(StrPtr("chime.wav")) = 0 then
+            audOk := 1;
+        end if;
+        AudioStop();
+        FbEndGfx();
+        Print("[MEDIA-APP] gui=1 ppm=16x16 audio=");
+        PrintDec(audOk);
+        PrintLn("");
+        if (ppmOk = 1) and (audOk = 1) then Exit(41); end if;
+        Exit(1);
+    end if;
+
+    RenderUi();
+    running := 1; prevBtn := 0;
+    while running = 1 do
+        mx := MouseX(); my := MouseY(); mb := MouseBtns();
+        if (BitAnd(mb, 1) <> 0) and (BitAnd(prevBtn, 1) = 0) then
+            if (my >= 86) and (my < 110) then
+                if (mx >= 76) and (mx < 184) then AudioPlay(StrPtr("chime.wav"));
+                else if (mx >= 192) and (mx < 260) then AudioStop();
+                else if (mx >= 494) and (mx < 564) then running := 0;
+                end if;
+            end if;
+        end if;
+        prevBtn := mb;
+        ch := KeyPoll();
+        if ch = 27 then running := 0; end if;
+        Sleep(20);
+    end while;
+    AudioStop();
+    FbEndGfx();
+    Exit(0);
+end media_app.

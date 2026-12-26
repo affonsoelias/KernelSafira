@@ -6,7 +6,7 @@ import pmm;
 
 const
     HEAP_MAGIC         = $53414648;
-    HEAP_INITIAL_PAGES = 16;
+    HEAP_INITIAL_PAGES = 48; // 192 KB (fits delscc.elf v3 without mid-test expansion)
 
 type
     HeapBlock = packed record

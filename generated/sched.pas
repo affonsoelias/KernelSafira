@@ -15,10 +15,10 @@ const
   TASK_STACK_SIZE = 16384;
   SCHED_QUANTUM = 2;
   USER_CODE_VADDR = $40000000;
-  USER_HEAP_BASE = $40020000;
-  USER_HEAP_MAX = $40038000;
-  USER_STACK_VADDR = $40040000;
-  USER_MAX_MAPPED_PAGES = 32;
+  USER_HEAP_BASE = $40040000;
+  USER_HEAP_MAX = $40060000;
+  USER_STACK_VADDR = $40070000;
+  USER_MAX_MAPPED_PAGES = 64;
   TASK_ARGS_MAX = 128;
   PROC_MAX_FDS = 16;
   FD_TYPE_NONE = 0;
@@ -80,8 +80,8 @@ type
     cr3: PtrUInt;
     isUser: Boolean;
     userPageCount: UInt32;
-    userVirtPages: array[0..31] of PtrUInt;
-    userPhysPages: array[0..31] of PtrUInt;
+    userVirtPages: array[0..63] of PtrUInt;
+    userPhysPages: array[0..63] of PtrUInt;
     exitCode: Int32;
     wakeTick: UInt64;
     blockChannel: UInt32;
@@ -116,6 +116,7 @@ function TaskContextFrame(const A_r15: UInt64; const A_r14: UInt64; const A_r13:
 
 procedure SchedInit();
 procedure SchedSetPreempt(const enabled: Boolean);
+function SchedIsPreemptEnabled(): Boolean;
 function TaskSpawn(const entry: TDelSafeCFn_P1_2776E65A; const arg: PtrUInt): Int32;
 function TaskSpawnSmp(const entry: TDelSafeCFn_P1_2776E65A; const arg: PtrUInt): Int32;
 function TaskSpawnUser(const codeSrcAddr: PtrUInt; const codeLen: PtrUInt): Int32;
@@ -145,6 +146,8 @@ function SchedSbrkCurrent(const inc: PtrUInt): PtrUInt;
 function SchedGetCurrentId(): Int32;
 function SchedGetTaskState(const taskId: Int32): UInt32;
 function SchedGetTaskExitCode(const taskId: Int32): Int32;
+function SchedIsTaskUser(const taskId: Int32): Boolean;
+function SchedKillTask(const taskId: Int32): Boolean;
 function SchedGetTaskCr3(const taskId: Int32): PtrUInt;
 function SchedGetTaskTicks(const taskId: Int32): UInt64;
 function SchedGetTaskLastCpu(const taskId: Int32): UInt32;
@@ -341,6 +344,11 @@ begin
   SchedPreemptEnabled := enabled;
   CurrentSliceTicks := 0;
   SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
+end;
+
+function SchedIsPreemptEnabled(): Boolean;
+begin
+  Exit(SchedPreemptEnabled);
 end;
 
 function TaskSpawn(const entry: TDelSafeCFn_P1_2776E65A; const arg: PtrUInt): Int32;
@@ -541,7 +549,7 @@ var
   emptyBuf: array[0..0] of UInt8;
 begin
   FillChar(emptyBuf, SizeOf(emptyBuf), 0);
-  Exit(TaskSpawnUserMappedWithArgs(procCr3, entryRip, userRsp, virtPages, physPages, pageCount, DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((emptyBuf)[0]), PtrUInt(Length(emptyBuf))), Int64(0), Int64(0), PChar('sched'#0), 600)));
+  Exit(TaskSpawnUserMappedWithArgs(procCr3, entryRip, userRsp, virtPages, physPages, pageCount, DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((emptyBuf)[0]), PtrUInt(Length(emptyBuf))), Int64(0), Int64(0), PChar('sched'#0), 608)));
 end;
 
 function TaskSpawnUserMappedWithArgs(const procCr3: PtrUInt; const entryRip: PtrUInt; const userRsp: PtrUInt; const virtPages: TDelSafeSpan_USize; const physPages: TDelSafeSpan_USize; const pageCount: UInt32; const argsSpan: TDelSafeSpan_UInt8): Int32;
@@ -628,8 +636,8 @@ begin
     pIdx := 0;
     while (pIdx < pageCount) do
     begin
-      Tasks[slot].userVirtPages[pIdx] := DelSafeSpanAt_USize(virtPages, PtrUInt(pIdx), PChar('sched'#0), 557)^;
-      Tasks[slot].userPhysPages[pIdx] := DelSafeSpanAt_USize(physPages, PtrUInt(pIdx), PChar('sched'#0), 558)^;
+      Tasks[slot].userVirtPages[pIdx] := DelSafeSpanAt_USize(virtPages, PtrUInt(pIdx), PChar('sched'#0), 565)^;
+      Tasks[slot].userPhysPages[pIdx] := DelSafeSpanAt_USize(physPages, PtrUInt(pIdx), PChar('sched'#0), 566)^;
       pIdx := (pIdx + 1);
     end;
     Tasks[slot].exitCode := 0;
@@ -651,7 +659,7 @@ begin
     aIdx := 0;
     while (aIdx < copyLen) do
     begin
-      Tasks[slot].argsBuf[aIdx] := DelSafeSpanAt_UInt8(argsSpan, PtrUInt(aIdx), PChar('sched'#0), 578)^;
+      Tasks[slot].argsBuf[aIdx] := DelSafeSpanAt_UInt8(argsSpan, PtrUInt(aIdx), PChar('sched'#0), 586)^;
       aIdx := (aIdx + 1);
     end;
   end;
@@ -892,8 +900,8 @@ var
   wasUser: Boolean;
   pageCnt: UInt32;
   pIdx: UInt32;
-  reapVirt: array[0..31] of PtrUInt;
-  reapPhys: array[0..31] of PtrUInt;
+  reapVirt: array[0..63] of PtrUInt;
+  reapPhys: array[0..63] of PtrUInt;
   didFind: Boolean;
   k: PtrUInt;
 begin
@@ -997,8 +1005,8 @@ var
   wasUser: Boolean;
   pageCnt: UInt32;
   pIdx: UInt32;
-  reapVirt: array[0..31] of PtrUInt;
-  reapPhys: array[0..31] of PtrUInt;
+  reapVirt: array[0..63] of PtrUInt;
+  reapPhys: array[0..63] of PtrUInt;
   didFind: Boolean;
   k: PtrUInt;
 begin
@@ -1354,6 +1362,52 @@ begin
   code := Tasks[taskId].exitCode;
   SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
   Exit(code);
+end;
+
+function SchedIsTaskUser(const taskId: Int32): Boolean;
+var
+  flags: PtrUInt;
+  u: Boolean;
+begin
+  if (((not SchedInitialized) or (taskId < 0)) or (taskId >= MAX_TASKS)) then
+  begin
+    Exit(false);
+  end;
+  flags := SpinLockAcquireIrqSave(SchedLockPtr());
+  u := Tasks[taskId].isUser;
+  SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
+  Exit(u);
+end;
+
+function SchedKillTask(const taskId: Int32): Boolean;
+var
+  flags: PtrUInt;
+  i: UInt32;
+begin
+  if (((not SchedInitialized) or (taskId <= 0)) or (taskId >= MAX_TASKS)) then
+  begin
+    Exit(false);
+  end;
+  flags := SpinLockAcquireIrqSave(SchedLockPtr());
+  i := 0;
+  while (i < APIC_MAX_CPUS) do
+  begin
+    if (CpuCurrentTask[i] = taskId) then
+    begin
+      SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
+      Exit(false);
+    end;
+    i := (i + 1);
+  end;
+  if (((Tasks[taskId].state = TASK_UNUSED) or (Tasks[taskId].state = TASK_FINISHED)) or (Tasks[taskId].state = TASK_EXITING)) then
+  begin
+    SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
+    Exit(false);
+  end;
+  Tasks[taskId].exitCode := (- 9);
+  Tasks[taskId].state := TASK_FINISHED;
+  SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
+  Exit(true);
 end;
 
 function SchedGetTaskCr3(const taskId: Int32): PtrUInt;

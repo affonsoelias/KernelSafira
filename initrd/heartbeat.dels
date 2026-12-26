@@ -1,0 +1,42 @@
+module heartbeat;
+
+// Minimal background service daemon compiled natively by delscc.elf v3.
+// Modes:
+//   "" (default) : silent persistent daemon (sleeps until stopped via ProcKill)
+//   "crash"      : silent simulated crash after 50 ms (exits with code 1)
+//   "once"       : prints one tick message and exits 0
+
+var
+    argsBuf: array[64] of UInt8;
+    argLen: Int64;
+
+function EqStr(sAddr: Int64; sLen: Int64) return Int64 is
+var
+    k: Int64;
+begin
+    if argLen <> sLen then return 0; end if;
+    for k := 0 to sLen - 1 do
+        if argsBuf[k] <> Peek8(sAddr + k) then return 0; end if;
+    end for;
+    return 1;
+end EqStr;
+
+program Main;
+begin
+    argLen := GetArgs(AddrOf(argsBuf), 64);
+    if argLen < 0 then argLen := 0; end if;
+
+    if EqStr(StrPtr("crash"), 5) = 1 then
+        Sleep(50);
+        Exit(1);
+    end if;
+
+    if EqStr(StrPtr("once"), 4) = 1 then
+        PrintLn("[HEARTBEAT] Tick OK.");
+        Exit(0);
+    end if;
+
+    while true do
+        Sleep(40);
+    end while;
+end heartbeat.

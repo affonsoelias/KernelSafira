@@ -6,7 +6,7 @@ import multiboot;
 import vfs;
 
 const
-    TARFS_MAX_FILES = 32;
+    TARFS_MAX_FILES = 64;
 
 type
     TarHeader = packed record
@@ -40,7 +40,7 @@ function TarFsMountFromMultiboot(mbMagic: UInt32; mbInfoAddr: USize) return Int3
 implementation
 
 var
-    TarEntries: array[32] of TarEntry;
+    TarEntries: array[64] of TarEntry;
     TarEntryCount: Int32;
 
 function TarFsVerifyLayout return Bool is

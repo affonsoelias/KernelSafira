@@ -3,17 +3,26 @@ module syscall;
 interface
 
 import serial;
+import ports;
 import console;
 import pit;
+import speaker;
+import rtc;
 import pmm;
 import apic;
 import keyboard;
+import mouse;
+import ac97;
 import fb;
 import vmm;
 import vfs;
 import elf64;
 import sched;
 import pipe;
+import firewall;
+import net;
+import dns;
+import tcp;
 
 const
     SYS_WRITE        = 1;
@@ -39,6 +48,22 @@ const
     SYS_SPAWN        = 21;
     SYS_SBRK         = 22;
     SYS_SYSINFO      = 23;
+    SYS_TIME         = 24;
+    SYS_BEEP         = 25;
+    SYS_READDIR      = 26;
+    SYS_UNLINK       = 27;
+    SYS_RENAME       = 28;
+    SYS_MKDIR        = 29;
+    SYS_FW_CTL       = 30;
+    SYS_NET_DNS      = 31;
+    SYS_NET_PING     = 32;
+    SYS_NET_TCP      = 33;
+    SYS_MOUSE_STATE  = 34;
+    SYS_FB_DRAW      = 35;
+    SYS_KEY_POLL     = 36;
+    SYS_AUDIO_PLAY   = 37;
+    SYS_PROC_LIST    = 38;
+    SYS_KILL         = 39;
 
 procedure SyscallInit;
 procedure SyscallSetCaptureTarget(bufAddr: USize; lenPtrAddr: USize; capacity: Int32);
@@ -78,7 +103,7 @@ var
     SyscallFbCount: UInt64;
     SyscallPosixCount: UInt64;
     LastUserExitCode: Int32;
-    SyscallFileBuf: array[4096] of UInt8;
+    SyscallFileBuf: array[32768] of UInt8;
     SyscallCapBufAddr: USize;
     SyscallCapLenAddr: USize;
     SyscallCapCapacity: Int32;
@@ -216,7 +241,7 @@ var
     nodeIdx: Int32;
     got: USize;
 begin
-    if (nameLen = 0) or (nameLen > 63) or (maxLen = 0) or (maxLen > 4096) then
+    if (nameLen = 0) or (nameLen > 63) or (maxLen = 0) or (maxLen > 32768) then
         return $FFFFFFFFFFFFFFFF;
     end if;
     if (not VmmIsUserRange(nameAddr, nameLen)) or (not VmmIsUserRange(dstAddr, maxLen)) then
@@ -256,7 +281,7 @@ var
     p: ^UInt8;
     nodeIdx: Int32;
 begin
-    if (nameLen = 0) or (nameLen > 63) or (len > 4096) then
+    if (nameLen = 0) or (nameLen > 63) or (len > 32768) then
         return $FFFFFFFFFFFFFFFF;
     end if;
     if not VmmIsUserRange(nameAddr, nameLen) then
@@ -327,6 +352,22 @@ begin
     end if;
     return $FFFFFFFFFFFFFFFF;
 end SyscallHandleConsoleCtrl;
+
+function SyscallHandleTime(outAddr: USize) return UInt64 is
+var
+    dt: RtcDateTime;
+    dst: ^RtcDateTime;
+begin
+    if not VmmIsUserRange(outAddr, 8) then
+        return $FFFFFFFFFFFFFFFF;
+    end if;
+    unsafe
+        RtcGetDateTime(@dt);
+        dst := PtrFromAddr<RtcDateTime>(outAddr);
+        dst^ := dt;
+    end unsafe;
+    return 0;
+end SyscallHandleTime;
 
 function SyscallHandleFbInfo(infoAddr: USize) return UInt64 is
 var
@@ -422,6 +463,567 @@ begin
     end unsafe;
     return true;
 end SyscallCopyUserBytes;
+
+function SyscallHandleReadDir(idx: UInt64; outAddr: USize) return UInt64 is
+var
+    nodeIdx: Int32;
+    nameBuf: array[64] of UInt8 := Default(array[64] of UInt8);
+    nameLen: Int32;
+    writableVal: UInt32;
+    i: Int32;
+    p32: ^UInt32;
+    p64: ^UInt64;
+    p8: ^UInt8;
+begin
+    if not VmmIsUserRange(outAddr, 80) then
+        return $FFFFFFFFFFFFFFFF;
+    end if;
+    nodeIdx := idx as Int32;
+    if (nodeIdx < 0) or (nodeIdx >= VfsGetNodeCount()) then
+        return 0;
+    end if;
+    nameLen := VfsGetNodeName(nodeIdx, SpanFromArray(nameBuf));
+    if nameLen < 0 then
+        return 0;
+    end if;
+    if nameLen > 63 then
+        nameLen := 63;
+    end if;
+    writableVal := 0;
+    if VfsIsWritable(nodeIdx) then
+        writableVal := 1;
+    end if;
+    unsafe
+        p32 := PtrFromAddr<UInt32>(outAddr + 0);
+        p32^ := VfsGetNodeType(nodeIdx) as UInt32;
+        p32 := PtrFromAddr<UInt32>(outAddr + 4);
+        p32^ := writableVal;
+        p64 := PtrFromAddr<UInt64>(outAddr + 8);
+        p64^ := VfsGetNodeSize(nodeIdx) as UInt64;
+        i := 0;
+        while i < 64 do
+            p8 := PtrFromAddr<UInt8>(outAddr + 16 + (i as USize));
+            if i < nameLen then
+                p8^ := nameBuf[i];
+            else
+                p8^ := 0;
+            end if;
+            i := i + 1;
+        end while;
+    end unsafe;
+    SyscallPosixCount := SyscallPosixCount + 1;
+    return 1;
+end SyscallHandleReadDir;
+
+function SyscallHandleUnlink(pathAddr: USize; pathLen: USize) return UInt64 is
+var
+    pathBuf: array[64] of UInt8 := Default(array[64] of UInt8);
+begin
+    if (pathLen = 0) or (pathLen > 63) then
+        return $FFFFFFFFFFFFFFFF;
+    end if;
+    unsafe
+        if not SyscallCopyUserBytes(pathAddr, AddrOf(@pathBuf[0]), pathLen) then
+            return $FFFFFFFFFFFFFFFF;
+        end if;
+    end unsafe;
+    if not VfsRemoveBySpan(SubSpan(SpanFromArray(pathBuf), 0, pathLen as Int32)) then
+        return $FFFFFFFFFFFFFFFF;
+    end if;
+    SyscallPosixCount := SyscallPosixCount + 1;
+    return 0;
+end SyscallHandleUnlink;
+
+function SyscallHandleRename(oldAddr: USize; oldLen: USize; newAddr: USize; newLen: USize) return UInt64 is
+var
+    oldBuf: array[64] of UInt8 := Default(array[64] of UInt8);
+    newBuf: array[64] of UInt8 := Default(array[64] of UInt8);
+begin
+    if (oldLen = 0) or (oldLen > 63) or (newLen = 0) or (newLen > 63) then
+        return $FFFFFFFFFFFFFFFF;
+    end if;
+    unsafe
+        if (not SyscallCopyUserBytes(oldAddr, AddrOf(@oldBuf[0]), oldLen)) or
+           (not SyscallCopyUserBytes(newAddr, AddrOf(@newBuf[0]), newLen)) then
+            return $FFFFFFFFFFFFFFFF;
+        end if;
+    end unsafe;
+    if not VfsRename(
+        SubSpan(SpanFromArray(oldBuf), 0, oldLen as Int32),
+        SubSpan(SpanFromArray(newBuf), 0, newLen as Int32)
+    ) then
+        return $FFFFFFFFFFFFFFFF;
+    end if;
+    SyscallPosixCount := SyscallPosixCount + 1;
+    return 0;
+end SyscallHandleRename;
+
+function SyscallHandleFwCtl(op: UInt64; a1: UInt64; a2: UInt64) return UInt64 is
+var
+    st: FwStats;
+    rl: FwRule;
+    lg: FwLogEntry;
+    res: Int32;
+begin
+    if op = FW_OP_GET_STATS then
+        if not VmmIsUserRange(a1 as USize, 32) then
+            return $FFFFFFFFFFFFFFFF;
+        end if;
+        unsafe
+            FwGetStats(@st);
+            PtrFromAddr<FwStats>(a1 as USize)^ := st;
+        end unsafe;
+        return 0;
+    else if op = FW_OP_SET_ENABLED then
+        FwSetEnabled(a1 <> 0);
+        return 0;
+    else if op = FW_OP_SET_DEFAULT then
+        FwSetDefaultDeny(a1 <> 0);
+        return 0;
+    else if op = FW_OP_ADD_RULE then
+        if not VmmIsUserRange(a1 as USize, 16) then
+            return $FFFFFFFFFFFFFFFF;
+        end if;
+        unsafe
+            rl := PtrFromAddr<FwRule>(a1 as USize)^;
+        end unsafe;
+        res := FwAddRule(rl.dir, rl.proto, rl.action, rl.ip0, rl.ip1, rl.ip2, rl.ip3, rl.port);
+        if res < 0 then
+            return $FFFFFFFFFFFFFFFF;
+        end if;
+        return res as UInt64;
+    else if op = FW_OP_DEL_RULE then
+        if FwDelRule(a1 as Int32) then
+            return 0;
+        end if;
+        return $FFFFFFFFFFFFFFFF;
+    else if op = FW_OP_CLEAR_RULES then
+        FwClearRules();
+        return 0;
+    else if op = FW_OP_GET_RULE then
+        if not VmmIsUserRange(a2 as USize, 16) then
+            return $FFFFFFFFFFFFFFFF;
+        end if;
+        unsafe
+            if FwGetRule(a1 as Int32, @rl) then
+                PtrFromAddr<FwRule>(a2 as USize)^ := rl;
+                return 1;
+            end if;
+        end unsafe;
+        return 0;
+    else if op = FW_OP_GET_LOG then
+        if not VmmIsUserRange(a2 as USize, 16) then
+            return $FFFFFFFFFFFFFFFF;
+        end if;
+        unsafe
+            if FwGetLog(a1 as Int32, @lg) then
+                PtrFromAddr<FwLogEntry>(a2 as USize)^ := lg;
+                return 1;
+            end if;
+        end unsafe;
+        return 0;
+    end if;
+    return $FFFFFFFFFFFFFFFF;
+end SyscallHandleFwCtl;
+
+function SyscallHandleNetDns(hostAddr: USize; hostLen: USize; outIpAddr: USize) return UInt64 is
+var
+    hostBuf: array[128] of UInt8 := Default(array[128] of UInt8);
+    outIp: array[4] of UInt8 := Default(array[4] of UInt8);
+    wasPreempt: Bool;
+    ok: Bool;
+    i: Int32;
+begin
+    if (hostLen = 0) or (hostLen > 127) or (not VmmIsUserRange(outIpAddr, 4)) then
+        return $FFFFFFFFFFFFFFFF;
+    end if;
+    unsafe
+        if not SyscallCopyUserBytes(hostAddr, AddrOf(@hostBuf[0]), hostLen) then
+            return $FFFFFFFFFFFFFFFF;
+        end if;
+    end unsafe;
+
+    wasPreempt := SchedIsPreemptEnabled();
+    SchedSetPreempt(false);
+    EnableInterrupts();
+    ok := DnsResolve(SubSpan(SpanFromArray(hostBuf), 0, hostLen as Int32), SpanFromArray(outIp));
+    DisableInterrupts();
+    SchedSetPreempt(wasPreempt);
+
+    if not ok then
+        return $FFFFFFFFFFFFFFFF;
+    end if;
+    unsafe
+        for i := 0 to 3 do
+            PtrFromAddr<UInt8>(outIpAddr + (i as USize))^ := outIp[i];
+        end for;
+    end unsafe;
+    return 0;
+end SyscallHandleNetDns;
+
+function SyscallHandleNetPing(ipPacked: UInt64; seq: UInt64) return UInt64 is
+var
+    ip0: UInt8;
+    ip1: UInt8;
+    ip2: UInt8;
+    ip3: UInt8;
+    rtt: UInt64;
+    wasPreempt: Bool;
+    ok: Bool;
+begin
+    ip0 := ((ipPacked shr 24) and $FF) as UInt8;
+    ip1 := ((ipPacked shr 16) and $FF) as UInt8;
+    ip2 := ((ipPacked shr 8) and $FF) as UInt8;
+    ip3 := (ipPacked and $FF) as UInt8;
+    rtt := 0;
+
+    wasPreempt := SchedIsPreemptEnabled();
+    SchedSetPreempt(false);
+    EnableInterrupts();
+    unsafe
+        ok := NetPing(ip0, ip1, ip2, ip3, seq as UInt16, @rtt);
+    end unsafe;
+    DisableInterrupts();
+    SchedSetPreempt(wasPreempt);
+
+    if not ok then
+        return $FFFFFFFFFFFFFFFF;
+    end if;
+    return rtt;
+end SyscallHandleNetPing;
+
+function SyscallCopyUserCStr(srcAddr: USize; dst: Span<UInt8>; maxLen: Int32) return Int32 is
+var
+    i: Int32;
+    b: UInt8;
+begin
+    i := 0;
+    while i < maxLen do
+        if not VmmIsUserRange(srcAddr + (i as USize), 1) then
+            return -1;
+        end if;
+        unsafe
+            b := PtrFromAddr<UInt8>(srcAddr + (i as USize))^;
+        end unsafe;
+        if b = 0 then
+            return i;
+        end if;
+        dst[i] := b;
+        i := i + 1;
+    end while;
+    return i;
+end SyscallCopyUserCStr;
+
+function SyscallHandleNetTcp(hostAddr: USize; pathAddr: USize; dstAddr: USize; portAndMax: UInt64) return UInt64 is
+var
+    hostBuf: array[128] of UInt8 := Default(array[128] of UInt8);
+    pathBuf: array[128] of UInt8 := Default(array[128] of UInt8);
+    hostLen: Int32;
+    pathLen: Int32;
+    port: UInt16;
+    maxLen: USize;
+    gotLen: Int32;
+    wasPreempt: Bool;
+    ok: Bool;
+    i: Int32;
+begin
+    port := ((portAndMax shr 16) and $FFFF) as UInt16;
+    if port = 0 then
+        port := 80;
+    end if;
+    maxLen := (portAndMax and $FFFF) as USize;
+    if (maxLen = 0) or (maxLen > 16384) or (not VmmIsUserRange(dstAddr, maxLen)) then
+        return $FFFFFFFFFFFFFFFF;
+    end if;
+
+    hostLen := SyscallCopyUserCStr(hostAddr, SpanFromArray(hostBuf), 127);
+    pathLen := SyscallCopyUserCStr(pathAddr, SpanFromArray(pathBuf), 127);
+    if (hostLen <= 0) or (pathLen <= 0) then
+        return $FFFFFFFFFFFFFFFF;
+    end if;
+
+    gotLen := 0;
+    wasPreempt := SchedIsPreemptEnabled();
+    SchedSetPreempt(false);
+    EnableInterrupts();
+    unsafe
+        ok := TcpHttpGet(
+            SubSpan(SpanFromArray(hostBuf), 0, hostLen),
+            SubSpan(SpanFromArray(pathBuf), 0, pathLen),
+            port,
+            SubSpan(SpanFromArray(SyscallFileBuf), 0, maxLen as Int32),
+            @gotLen
+        );
+    end unsafe;
+    DisableInterrupts();
+    SchedSetPreempt(wasPreempt);
+
+    if (not ok) or (gotLen < 0) then
+        return $FFFFFFFFFFFFFFFF;
+    end if;
+    if (gotLen as USize) > maxLen then
+        gotLen := maxLen as Int32;
+    end if;
+    unsafe
+        i := 0;
+        while i < gotLen do
+            PtrFromAddr<UInt8>(dstAddr + (i as USize))^ := SyscallFileBuf[i];
+            i := i + 1;
+        end while;
+    end unsafe;
+    return gotLen as UInt64;
+end SyscallHandleNetTcp;
+
+function SyscallHandleMouseState(outAddr: USize) return UInt64 is
+var
+    mx: Int32;
+    my: Int32;
+    btns: UInt8;
+    pres: UInt32;
+    p32: ^UInt32;
+begin
+    mx := MouseGetX();
+    my := MouseGetY();
+    btns := MouseGetButtons();
+    if outAddr = 0 then
+        return (((mx as UInt64) and $FFFF) shl 32) or
+               (((my as UInt64) and $FFFF) shl 16) or
+               (btns as UInt64);
+    end if;
+    if not VmmIsUserRange(outAddr, 16) then
+        return $FFFFFFFFFFFFFFFF;
+    end if;
+    pres := 0;
+    if MouseIsPresent() then
+        pres := 1;
+    end if;
+    unsafe
+        p32 := PtrFromAddr<UInt32>(outAddr + 0);
+        p32^ := mx as UInt32;
+        p32 := PtrFromAddr<UInt32>(outAddr + 4);
+        p32^ := my as UInt32;
+        p32 := PtrFromAddr<UInt32>(outAddr + 8);
+        p32^ := btns as UInt32;
+        p32 := PtrFromAddr<UInt32>(outAddr + 12);
+        p32^ := pres;
+    end unsafe;
+    return 0;
+end SyscallHandleMouseState;
+
+function SyscallHandleFbDraw(op: UInt64; a1: UInt64; a2: UInt64; a3: UInt64) return UInt64 is
+var
+    x: Int32;
+    y: Int32;
+    w: Int32;
+    h: Int32;
+    rgb: UInt32;
+    fg: UInt32;
+    bg: UInt32;
+    txtBuf: array[128] of UInt8 := Default(array[128] of UInt8);
+    txtLen: Int32;
+    i: Int32;
+    b: UInt8;
+begin
+    if not FbIsActive() then
+        return $FFFFFFFFFFFFFFFF;
+    end if;
+
+    if op = 0 then
+        FbSetDoubleBuffer(true);
+        rgb := (a1 and $FFFFFFFF) as UInt32;
+        FbFillRect(0, 0, FbGetWidth() as Int32, FbGetHeight() as Int32, rgb);
+        SyscallFbCount := SyscallFbCount + 1;
+        return 0;
+    else if op = 1 then
+        x := ((a1 shr 32) and $FFFFFFFF) as Int32;
+        y := (a1 and $FFFFFFFF) as Int32;
+        w := ((a2 shr 32) and $FFFFFFFF) as Int32;
+        h := (a2 and $FFFFFFFF) as Int32;
+        rgb := (a3 and $FFFFFFFF) as UInt32;
+        FbFillRect(x, y, w, h, rgb);
+        SyscallFbCount := SyscallFbCount + 1;
+        return 0;
+    else if op = 2 then
+        x := ((a1 shr 32) and $FFFFFFFF) as Int32;
+        y := (a1 and $FFFFFFFF) as Int32;
+        w := ((a2 shr 32) and $FFFFFFFF) as Int32;
+        h := (a2 and $FFFFFFFF) as Int32;
+        rgb := (a3 and $FFFFFFFF) as UInt32;
+        FbDrawRectBorder(x, y, w, h, rgb);
+        SyscallFbCount := SyscallFbCount + 1;
+        return 0;
+    else if op = 3 then
+        x := ((a1 shr 32) and $FFFFFFFF) as Int32;
+        y := (a1 and $FFFFFFFF) as Int32;
+        txtLen := SyscallCopyUserCStr(a2 as USize, SpanFromArray(txtBuf), 127);
+        if txtLen < 0 then
+            return $FFFFFFFFFFFFFFFF;
+        end if;
+        fg := ((a3 shr 32) and $FFFFFFFF) as UInt32;
+        bg := (a3 and $FFFFFFFF) as UInt32;
+        i := 0;
+        while i < txtLen do
+            b := txtBuf[i];
+            if (b >= 32) and (b <= 126) then
+                FbDrawChar(x + (i * 8), y, b as Char, fg, bg);
+            end if;
+            i := i + 1;
+        end while;
+        SyscallFbCount := SyscallFbCount + 1;
+        return txtLen as UInt64;
+    else if op = 4 then
+        if a1 <> 0 then
+            FbDrawCursorSprite(MouseGetX(), MouseGetY());
+        end if;
+        FbPresent();
+        SyscallFbCount := SyscallFbCount + 1;
+        return 0;
+    else if op = 5 then
+        FbSetDoubleBuffer(false);
+        ConsoleClear();
+        SyscallFbCount := SyscallFbCount + 1;
+        return 0;
+    end if;
+    return $FFFFFFFFFFFFFFFF;
+end SyscallHandleFbDraw;
+
+function SyscallHandleKeyPoll return UInt64 is
+var
+    ch: Char;
+begin
+    ch := '\0';
+    if KeyboardTryReadChar(@ch) then
+        return ch as UInt64;
+    end if;
+    if SerialTryReadChar(@ch) then
+        return ch as UInt64;
+    end if;
+    return 0;
+end SyscallHandleKeyPoll;
+
+function SyscallHandleAudioPlay(srcAddr: USize; lenOrZero: USize) return UInt64 is
+var
+    pathBuf: array[64] of UInt8 := Default(array[64] of UInt8);
+    pathLen: Int32;
+    nodeIdx: Int32;
+    fSize: USize;
+    got: USize;
+begin
+    if srcAddr = 0 then
+        Ac97Stop();
+        return 0;
+    end if;
+    if not Ac97IsPresent() then
+        return $FFFFFFFFFFFFFFFF;
+    end if;
+
+    if lenOrZero = 0 then
+        pathLen := SyscallCopyUserCStr(srcAddr, SpanFromArray(pathBuf), 63);
+        if pathLen <= 0 then
+            return $FFFFFFFFFFFFFFFF;
+        end if;
+        nodeIdx := VfsFindBySpan(SubSpan(SpanFromArray(pathBuf), 0, pathLen));
+        if (nodeIdx < 0) or VfsIsDir(nodeIdx) then
+            return $FFFFFFFFFFFFFFFF;
+        end if;
+        fSize := VfsGetNodeSize(nodeIdx);
+        if (fSize < 44) or (fSize > 32768) then
+            return $FFFFFFFFFFFFFFFF;
+        end if;
+        unsafe
+            got := VfsRead(nodeIdx, 0, PtrFromAddr<UInt8>(AddrOf(@SyscallFileBuf[0])), fSize);
+            if got < 44 then
+                return $FFFFFFFFFFFFFFFF;
+            end if;
+            if Ac97PlayWavBuffer(AddrOf(@SyscallFileBuf[0]), got as Int32) then
+                return 0;
+            end if;
+        end unsafe;
+        return $FFFFFFFFFFFFFFFF;
+    end if;
+
+    if (lenOrZero < 44) or (lenOrZero > 32768) then
+        return $FFFFFFFFFFFFFFFF;
+    end if;
+    unsafe
+        if not SyscallCopyUserBytes(srcAddr, AddrOf(@SyscallFileBuf[0]), lenOrZero) then
+            return $FFFFFFFFFFFFFFFF;
+        end if;
+        if Ac97PlayWavBuffer(AddrOf(@SyscallFileBuf[0]), lenOrZero as Int32) then
+            return 0;
+        end if;
+    end unsafe;
+    return $FFFFFFFFFFFFFFFF;
+end SyscallHandleAudioPlay;
+
+function SyscallHandleProcList(slot: UInt64; outAddr: USize) return UInt64 is
+var
+    tid: Int32;
+    isUsr: UInt32;
+    p32: ^UInt32;
+    p64: ^UInt64;
+begin
+    if not VmmIsUserRange(outAddr, 24) then
+        return $FFFFFFFFFFFFFFFF;
+    end if;
+    tid := slot as Int32;
+    if (tid < 0) or (tid >= MAX_TASKS) then
+        return 0;
+    end if;
+    isUsr := 0;
+    if SchedIsTaskUser(tid) then
+        isUsr := 1;
+    end if;
+    unsafe
+        p32 := PtrFromAddr<UInt32>(outAddr + 0);
+        p32^ := tid as UInt32;
+        p32 := PtrFromAddr<UInt32>(outAddr + 4);
+        p32^ := SchedGetTaskState(tid);
+        p32 := PtrFromAddr<UInt32>(outAddr + 8);
+        p32^ := isUsr;
+        p32 := PtrFromAddr<UInt32>(outAddr + 12);
+        p32^ := SchedGetTaskLastCpu(tid);
+        p64 := PtrFromAddr<UInt64>(outAddr + 16);
+        p64^ := SchedGetTaskTicks(tid);
+    end unsafe;
+    return 1;
+end SyscallHandleProcList;
+
+function SyscallHandleKill(taskId: UInt64) return UInt64 is
+var
+    tid: Int32;
+begin
+    tid := taskId as Int32;
+    if (tid <= 0) or (tid >= MAX_TASKS) or (tid = SchedGetCurrentId()) then
+        return $FFFFFFFFFFFFFFFF;
+    end if;
+    if not SchedIsTaskUser(tid) then
+        return $FFFFFFFFFFFFFFFF;
+    end if;
+    if SchedKillTask(tid) then
+        return 0;
+    end if;
+    return $FFFFFFFFFFFFFFFF;
+end SyscallHandleKill;
+
+function SyscallHandleMkDir(pathAddr: USize; pathLen: USize) return UInt64 is
+var
+    pathBuf: array[64] of UInt8 := Default(array[64] of UInt8);
+begin
+    if (pathLen = 0) or (pathLen > 63) then
+        return $FFFFFFFFFFFFFFFF;
+    end if;
+    unsafe
+        if not SyscallCopyUserBytes(pathAddr, AddrOf(@pathBuf[0]), pathLen) then
+            return $FFFFFFFFFFFFFFFF;
+        end if;
+    end unsafe;
+    if VfsCreateDir(SubSpan(SpanFromArray(pathBuf), 0, pathLen as Int32)) < 0 then
+        return $FFFFFFFFFFFFFFFF;
+    end if;
+    SyscallPosixCount := SyscallPosixCount + 1;
+    return 0;
+end SyscallHandleMkDir;
 
 function SyscallHandleOpen(pathAddr: USize; pathLen: USize; flags: UInt64) return UInt64 is
 var
@@ -564,6 +1166,7 @@ var
     retVal: UInt64;
     ticks: UInt64;
     fd: Int32;
+    wnohang: Bool;
     pStatus: Int32;
     nBytes: USize;
 begin
@@ -811,6 +1414,110 @@ begin
             frame^.rax := retVal;
         end unsafe;
         return frameAddr;
+    else if sysNum = SYS_TIME then
+        retVal := SyscallHandleTime(arg0 as USize);
+        unsafe
+            frame^.rax := retVal;
+        end unsafe;
+        return frameAddr;
+    else if sysNum = SYS_BEEP then
+        if (arg0 = 0) or (arg1 = 0) then
+            SpeakerStop();
+            retVal := 0;
+        else if (arg0 < SPEAKER_MIN_HZ) or (arg0 > SPEAKER_MAX_HZ) or (arg1 > SPEAKER_MAX_MS) then
+            retVal := $FFFFFFFFFFFFFFFF;
+        else
+            SpeakerStartTimed(arg0 as UInt32, arg1 as UInt32);
+            retVal := 0;
+        end if;
+        unsafe
+            frame^.rax := retVal;
+        end unsafe;
+        return frameAddr;
+    else if sysNum = SYS_READDIR then
+        retVal := SyscallHandleReadDir(arg0, arg1 as USize);
+        unsafe
+            frame^.rax := retVal;
+        end unsafe;
+        return frameAddr;
+    else if sysNum = SYS_UNLINK then
+        retVal := SyscallHandleUnlink(arg0 as USize, arg1 as USize);
+        unsafe
+            frame^.rax := retVal;
+        end unsafe;
+        return frameAddr;
+    else if sysNum = SYS_RENAME then
+        retVal := SyscallHandleRename(arg0 as USize, arg1 as USize, arg2 as USize, arg3 as USize);
+        unsafe
+            frame^.rax := retVal;
+        end unsafe;
+        return frameAddr;
+    else if sysNum = SYS_MKDIR then
+        retVal := SyscallHandleMkDir(arg0 as USize, arg1 as USize);
+        unsafe
+            frame^.rax := retVal;
+        end unsafe;
+        return frameAddr;
+    else if sysNum = SYS_FW_CTL then
+        retVal := SyscallHandleFwCtl(arg0, arg1, arg2);
+        unsafe
+            frame^.rax := retVal;
+        end unsafe;
+        return frameAddr;
+    else if sysNum = SYS_NET_DNS then
+        retVal := SyscallHandleNetDns(arg0 as USize, arg1 as USize, arg2 as USize);
+        unsafe
+            frame^.rax := retVal;
+        end unsafe;
+        return frameAddr;
+    else if sysNum = SYS_NET_PING then
+        retVal := SyscallHandleNetPing(arg0, arg1);
+        unsafe
+            frame^.rax := retVal;
+        end unsafe;
+        return frameAddr;
+    else if sysNum = SYS_NET_TCP then
+        retVal := SyscallHandleNetTcp(arg0 as USize, arg1 as USize, arg2 as USize, arg3);
+        unsafe
+            frame^.rax := retVal;
+        end unsafe;
+        return frameAddr;
+    else if sysNum = SYS_MOUSE_STATE then
+        retVal := SyscallHandleMouseState(arg0 as USize);
+        unsafe
+            frame^.rax := retVal;
+        end unsafe;
+        return frameAddr;
+    else if sysNum = SYS_FB_DRAW then
+        retVal := SyscallHandleFbDraw(arg0, arg1, arg2, arg3);
+        unsafe
+            frame^.rax := retVal;
+        end unsafe;
+        return frameAddr;
+    else if sysNum = SYS_KEY_POLL then
+        retVal := SyscallHandleKeyPoll();
+        unsafe
+            frame^.rax := retVal;
+        end unsafe;
+        return frameAddr;
+    else if sysNum = SYS_AUDIO_PLAY then
+        retVal := SyscallHandleAudioPlay(arg0 as USize, arg1 as USize);
+        unsafe
+            frame^.rax := retVal;
+        end unsafe;
+        return frameAddr;
+    else if sysNum = SYS_PROC_LIST then
+        retVal := SyscallHandleProcList(arg0, arg1 as USize);
+        unsafe
+            frame^.rax := retVal;
+        end unsafe;
+        return frameAddr;
+    else if sysNum = SYS_KILL then
+        retVal := SyscallHandleKill(arg0);
+        unsafe
+            frame^.rax := retVal;
+        end unsafe;
+        return frameAddr;
     else if sysNum = SYS_FB_BLIT then
         retVal := SyscallHandleFbBlit(arg0, arg1, arg2 as USize, arg3);
         unsafe
@@ -830,7 +1537,8 @@ begin
         end unsafe;
         return frameAddr;
     else if sysNum = SYS_WAITPID then
-        fd := arg0 as Int32;
+        wnohang := (arg0 and $80000000) <> 0;
+        fd := (arg0 and $7FFFFFFF) as Int32;
         if (fd <= 0) or (fd >= MAX_TASKS) or (SchedGetTaskState(fd) = TASK_UNUSED) then
             unsafe
                 frame^.rax := $FFFFFFFFFFFFFFFF;
@@ -847,6 +1555,13 @@ begin
             SyscallPosixCount := SyscallPosixCount + 1;
             unsafe
                 frame^.rax := fd as UInt64;
+            end unsafe;
+            return frameAddr;
+        end if;
+        if wnohang then
+            SyscallPosixCount := SyscallPosixCount + 1;
+            unsafe
+                frame^.rax := 0;
             end unsafe;
             return frameAddr;
         end if;

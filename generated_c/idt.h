@@ -9,6 +9,7 @@
 #include "ports.h"
 #include "pic.h"
 #include "pit.h"
+#include "speaker.h"
 #include "keyboard.h"
 #include "mouse.h"
 #include "serial.h"

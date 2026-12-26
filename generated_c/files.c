@@ -93,10 +93,10 @@ static int32_t FilesBuildPathInCwd(DelSafeSpan_UInt8 nameBuf, int32_t nameLen, D
 static void FilesSelectFullPath(DelSafeSpan_UInt8 pathSpan);
 static void FilesGoUp(void);
 static bool FilesEndsWithElf(DelSafeSpan_UInt8 nameBuf, int32_t nLen);
+static bool FilesEndsWithImg(DelSafeSpan_UInt8 nameBuf, int32_t nLen);
+static bool FilesEndsWithMel(DelSafeSpan_UInt8 nameBuf, int32_t nLen);
 static void FilesSetPendingCmd(const char* prefix, DelSafeSpan_UInt8 pathBuf, int32_t pathLen);
-static int32_t FilesEnterOrOpenSelected(void);
 static void FilesCommitInput(void);
-static void FilesDeleteSelected(void);
 static void TrashRestoreSelected(void);
 static void TrashEmptyAll(void);
 
@@ -483,11 +483,15 @@ int32_t FilesHandleKey(char ch) {
             if (((ch == '\n') || (ch == '\r'))) {
                 return FilesEnterOrOpenSelected();
             } else {
-                if ((code == 127)) {
-                    FilesDeleteSelected();
+                if ((code == 3)) {
+                    FilesCopySelectedPath();
                 } else {
-                    if ((ch == '\x08')) {
-                        FilesGoUp();
+                    if ((code == 127)) {
+                        FilesDeleteSelected();
+                    } else {
+                        if ((ch == '\x08')) {
+                            FilesGoUp();
+                        }
                     }
                 }
             }
@@ -559,7 +563,7 @@ int32_t FilesGetCwd(DelSafeSpan_UInt8 outBuf) {
         n = ((int32_t)(outBuf.len));
     }
     for (i = 0; i <= (n - 1); i++) {
-        (*DelSafeSpanAt_UInt8(outBuf, (size_t)(i), "files", 308)) = FilesCwd[i];
+        (*DelSafeSpanAt_UInt8(outBuf, (size_t)(i), "files", 314)) = FilesCwd[i];
     }
     return n;
     return result;
@@ -586,7 +590,7 @@ int32_t FilesGetPendingCmd(DelSafeSpan_UInt8 outBuf) {
         n = ((int32_t)(outBuf.len));
     }
     for (i = 0; i <= (n - 1); i++) {
-        (*DelSafeSpanAt_UInt8(outBuf, (size_t)(i), "files", 333)) = FilesPendingCmd[i];
+        (*DelSafeSpanAt_UInt8(outBuf, (size_t)(i), "files", 339)) = FilesPendingCmd[i];
     }
     return n;
     return result;
@@ -596,6 +600,99 @@ int32_t TrashGetEntryCount(void) {
     int32_t result = {0};
     return TrashEntryCount;
     return result;
+}
+
+void FilesCopySelectedPath(void) {
+    int32_t nodeIdx;
+    uint8_t nameBuf[64] = {0};
+    int32_t nLen;
+    if ((((FilesEntryCount <= 0) || (FilesSelected < 0)) || (FilesSelected >= FilesEntryCount))) {
+        return;
+    }
+    nodeIdx = FilesEntryIdx[FilesSelected];
+    nLen = VfsGetNodeName(nodeIdx, ((DelSafeSpan_UInt8){ &((nameBuf)[0]), (size_t)64 }));
+    if ((nLen > 0)) {
+        // unsafe block
+        {
+            ClipboardSet(((uintptr_t)((&(nameBuf[0])))), nLen);
+        }
+        FilesSetStatus("Path copied to clipboard.");
+    }
+}
+
+int32_t FilesEnterOrOpenSelected(void) {
+    int32_t result = {0};
+    int32_t nodeIdx;
+    uint8_t nameBuf[64] = {0};
+    int32_t nLen;
+    int32_t i;
+    if ((((FilesEntryCount <= 0) || (FilesSelected < 0)) || (FilesSelected >= FilesEntryCount))) {
+        return FILES_ACT_NONE;
+    }
+    nodeIdx = FilesEntryIdx[FilesSelected];
+    nLen = VfsGetNodeName(nodeIdx, ((DelSafeSpan_UInt8){ &((nameBuf)[0]), (size_t)64 }));
+    if ((nLen <= 0)) {
+        return FILES_ACT_NONE;
+    }
+    if (VfsIsDir(nodeIdx)) {
+        if ((nLen <= 47)) {
+            FilesCwdLen = nLen;
+            for (i = 0; i <= (nLen - 1); i++) {
+                FilesCwd[i] = nameBuf[i];
+            }
+            FilesSelected = 0;
+            FilesScroll = 0;
+            FilesRefresh();
+            FilesSetStatus("Entered folder.");
+        }
+        return FILES_ACT_NONE;
+    }
+    if (FilesEndsWithElf(((DelSafeSpan_UInt8){ &((nameBuf)[0]), (size_t)64 }), nLen)) {
+        FilesSetPendingCmd("exec ", ((DelSafeSpan_UInt8){ &((nameBuf)[0]), (size_t)64 }), nLen);
+        FilesSetStatus("Running ELF in Terminal.");
+        return FILES_ACT_RUN_CMD;
+    } else {
+        if (FilesEndsWithImg(((DelSafeSpan_UInt8){ &((nameBuf)[0]), (size_t)64 }), nLen)) {
+            FilesSetPendingCmd("", ((DelSafeSpan_UInt8){ &((nameBuf)[0]), (size_t)64 }), nLen);
+            FilesSetStatus("Opened in Image Viewer.");
+            return FILES_ACT_OPEN_IMG;
+        } else {
+            if (FilesEndsWithMel(((DelSafeSpan_UInt8){ &((nameBuf)[0]), (size_t)64 }), nLen)) {
+                FilesSetPendingCmd("", ((DelSafeSpan_UInt8){ &((nameBuf)[0]), (size_t)64 }), nLen);
+                FilesSetStatus("Playing in Music Player.");
+                return FILES_ACT_OPEN_MEL;
+            }
+        }
+    }
+    FilesSetPendingCmd("", ((DelSafeSpan_UInt8){ &((nameBuf)[0]), (size_t)64 }), nLen);
+    FilesSetStatus("Opened in DelSafe IDE.");
+    return FILES_ACT_OPEN_IDE;
+    return result;
+}
+
+void FilesDeleteSelected(void) {
+    int32_t nodeIdx;
+    uint8_t nameBuf[64] = {0};
+    int32_t nLen;
+    if ((((FilesEntryCount <= 0) || (FilesSelected < 0)) || (FilesSelected >= FilesEntryCount))) {
+        return;
+    }
+    nodeIdx = FilesEntryIdx[FilesSelected];
+    nLen = VfsGetNodeName(nodeIdx, ((DelSafeSpan_UInt8){ &((nameBuf)[0]), (size_t)64 }));
+    if ((nLen <= 0)) {
+        return;
+    }
+    if ((!VfsIsWritable(nodeIdx))) {
+        FilesSetStatus("Read-only (TarFS).");
+        return;
+    }
+    if (VfsMoveToTrash(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((nameBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(nLen), "files", 625))) {
+        FilesRefresh();
+        TrashRefresh();
+        FilesSetStatus("Moved to Trash.");
+    } else {
+        FilesSetStatus("Cannot delete (non-empty dir?).");
+    }
 }
 
 static void FilesSetStatus(const char* msg) {
@@ -677,10 +774,10 @@ static void FilesDrawBtn(int32_t bx, int32_t by, int32_t bw, const char* label, 
 
 static bool FilesIsTrashRoot(DelSafeSpan_UInt8 nameBuf, int32_t nLen) {
     bool result = {0};
-    if (((((((nLen == 5) && ((*DelSafeSpanAt_UInt8(nameBuf, (size_t)(0), "files", 163)) == 116)) && ((*DelSafeSpanAt_UInt8(nameBuf, (size_t)(1), "files", 163)) == 114)) && ((*DelSafeSpanAt_UInt8(nameBuf, (size_t)(2), "files", 164)) == 97)) && ((*DelSafeSpanAt_UInt8(nameBuf, (size_t)(3), "files", 164)) == 115)) && ((*DelSafeSpanAt_UInt8(nameBuf, (size_t)(4), "files", 164)) == 104))) {
+    if (((((((nLen == 5) && ((*DelSafeSpanAt_UInt8(nameBuf, (size_t)(0), "files", 169)) == 116)) && ((*DelSafeSpanAt_UInt8(nameBuf, (size_t)(1), "files", 169)) == 114)) && ((*DelSafeSpanAt_UInt8(nameBuf, (size_t)(2), "files", 170)) == 97)) && ((*DelSafeSpanAt_UInt8(nameBuf, (size_t)(3), "files", 170)) == 115)) && ((*DelSafeSpanAt_UInt8(nameBuf, (size_t)(4), "files", 170)) == 104))) {
         return true;
     }
-    if ((((((((nLen >= 6) && ((*DelSafeSpanAt_UInt8(nameBuf, (size_t)(0), "files", 167)) == 116)) && ((*DelSafeSpanAt_UInt8(nameBuf, (size_t)(1), "files", 167)) == 114)) && ((*DelSafeSpanAt_UInt8(nameBuf, (size_t)(2), "files", 168)) == 97)) && ((*DelSafeSpanAt_UInt8(nameBuf, (size_t)(3), "files", 168)) == 115)) && ((*DelSafeSpanAt_UInt8(nameBuf, (size_t)(4), "files", 168)) == 104)) && ((*DelSafeSpanAt_UInt8(nameBuf, (size_t)(5), "files", 168)) == 47))) {
+    if ((((((((nLen >= 6) && ((*DelSafeSpanAt_UInt8(nameBuf, (size_t)(0), "files", 173)) == 116)) && ((*DelSafeSpanAt_UInt8(nameBuf, (size_t)(1), "files", 173)) == 114)) && ((*DelSafeSpanAt_UInt8(nameBuf, (size_t)(2), "files", 174)) == 97)) && ((*DelSafeSpanAt_UInt8(nameBuf, (size_t)(3), "files", 174)) == 115)) && ((*DelSafeSpanAt_UInt8(nameBuf, (size_t)(4), "files", 174)) == 104)) && ((*DelSafeSpanAt_UInt8(nameBuf, (size_t)(5), "files", 174)) == 47))) {
         return true;
     }
     return false;
@@ -699,7 +796,7 @@ static bool FilesIsDirectChild(DelSafeSpan_UInt8 nameBuf, int32_t nLen) {
             return false;
         }
         for (i = 0; i <= (nLen - 1); i++) {
-            if (((*DelSafeSpanAt_UInt8(nameBuf, (size_t)(i), "files", 187)) == 47)) {
+            if (((*DelSafeSpanAt_UInt8(nameBuf, (size_t)(i), "files", 193)) == 47)) {
                 return false;
             }
         }
@@ -709,16 +806,16 @@ static bool FilesIsDirectChild(DelSafeSpan_UInt8 nameBuf, int32_t nLen) {
         return false;
     }
     for (i = 0; i <= (FilesCwdLen - 1); i++) {
-        if (((*DelSafeSpanAt_UInt8(nameBuf, (size_t)(i), "files", 198)) != FilesCwd[i])) {
+        if (((*DelSafeSpanAt_UInt8(nameBuf, (size_t)(i), "files", 204)) != FilesCwd[i])) {
             return false;
         }
     }
-    if (((*DelSafeSpanAt_UInt8(nameBuf, (size_t)(FilesCwdLen), "files", 202)) != 47)) {
+    if (((*DelSafeSpanAt_UInt8(nameBuf, (size_t)(FilesCwdLen), "files", 208)) != 47)) {
         return false;
     }
     startIdx = (FilesCwdLen + 1);
     for (i = startIdx; i <= (nLen - 1); i++) {
-        if (((*DelSafeSpanAt_UInt8(nameBuf, (size_t)(i), "files", 207)) == 47)) {
+        if (((*DelSafeSpanAt_UInt8(nameBuf, (size_t)(i), "files", 213)) == 47)) {
             return false;
         }
     }
@@ -734,18 +831,18 @@ static int32_t FilesBuildPathInCwd(DelSafeSpan_UInt8 nameBuf, int32_t nameLen, D
     if ((FilesCwdLen > 0)) {
         for (i = 0; i <= (FilesCwdLen - 1); i++) {
             if ((pos < ((int32_t)(outBuf.len)))) {
-                (*DelSafeSpanAt_UInt8(outBuf, (size_t)(pos), "files", 352)) = FilesCwd[i];
+                (*DelSafeSpanAt_UInt8(outBuf, (size_t)(pos), "files", 358)) = FilesCwd[i];
                 pos = (pos + 1);
             }
         }
         if ((pos < ((int32_t)(outBuf.len)))) {
-            (*DelSafeSpanAt_UInt8(outBuf, (size_t)(pos), "files", 357)) = 47;
+            (*DelSafeSpanAt_UInt8(outBuf, (size_t)(pos), "files", 363)) = 47;
             pos = (pos + 1);
         }
     }
     for (i = 0; i <= (nameLen - 1); i++) {
         if ((pos < ((int32_t)(outBuf.len)))) {
-            (*DelSafeSpanAt_UInt8(outBuf, (size_t)(pos), "files", 363)) = (*DelSafeSpanAt_UInt8(nameBuf, (size_t)(i), "files", 363));
+            (*DelSafeSpanAt_UInt8(outBuf, (size_t)(pos), "files", 369)) = (*DelSafeSpanAt_UInt8(nameBuf, (size_t)(i), "files", 369));
             pos = (pos + 1);
         }
     }
@@ -764,7 +861,7 @@ static void FilesSelectFullPath(DelSafeSpan_UInt8 pathSpan) {
         if ((nLen == ((int32_t)(pathSpan.len)))) {
             same = true;
             for (j = 0; j <= (nLen - 1); j++) {
-                if ((nameBuf[j] != (*DelSafeSpanAt_UInt8(pathSpan, (size_t)(j), "files", 383)))) {
+                if ((nameBuf[j] != (*DelSafeSpanAt_UInt8(pathSpan, (size_t)(j), "files", 389)))) {
                     same = false;
                     break;
                 }
@@ -802,7 +899,49 @@ static void FilesGoUp(void) {
 
 static bool FilesEndsWithElf(DelSafeSpan_UInt8 nameBuf, int32_t nLen) {
     bool result = {0};
-    return (((((nLen >= 4) && ((*DelSafeSpanAt_UInt8(nameBuf, (size_t)((nLen - 4)), "files", 424)) == 46)) && ((*DelSafeSpanAt_UInt8(nameBuf, (size_t)((nLen - 3)), "files", 425)) == 101)) && ((*DelSafeSpanAt_UInt8(nameBuf, (size_t)((nLen - 2)), "files", 426)) == 108)) && ((*DelSafeSpanAt_UInt8(nameBuf, (size_t)((nLen - 1)), "files", 427)) == 102));
+    return (((((nLen >= 4) && ((*DelSafeSpanAt_UInt8(nameBuf, (size_t)((nLen - 4)), "files", 430)) == 46)) && ((*DelSafeSpanAt_UInt8(nameBuf, (size_t)((nLen - 3)), "files", 431)) == 101)) && ((*DelSafeSpanAt_UInt8(nameBuf, (size_t)((nLen - 2)), "files", 432)) == 108)) && ((*DelSafeSpanAt_UInt8(nameBuf, (size_t)((nLen - 1)), "files", 433)) == 102));
+    return result;
+}
+
+static bool FilesEndsWithImg(DelSafeSpan_UInt8 nameBuf, int32_t nLen) {
+    bool result = {0};
+    if ((nLen < 4)) {
+        return false;
+    }
+    if ((((((*DelSafeSpanAt_UInt8(nameBuf, (size_t)((nLen - 4)), "files", 439)) == 46) && ((*DelSafeSpanAt_UInt8(nameBuf, (size_t)((nLen - 3)), "files", 439)) == 98)) && ((*DelSafeSpanAt_UInt8(nameBuf, (size_t)((nLen - 2)), "files", 439)) == 109)) && ((*DelSafeSpanAt_UInt8(nameBuf, (size_t)((nLen - 1)), "files", 439)) == 112))) {
+        return true;
+    }
+    if ((((((*DelSafeSpanAt_UInt8(nameBuf, (size_t)((nLen - 4)), "files", 442)) == 46) && ((*DelSafeSpanAt_UInt8(nameBuf, (size_t)((nLen - 3)), "files", 442)) == 112)) && ((*DelSafeSpanAt_UInt8(nameBuf, (size_t)((nLen - 2)), "files", 442)) == 112)) && ((*DelSafeSpanAt_UInt8(nameBuf, (size_t)((nLen - 1)), "files", 442)) == 109))) {
+        return true;
+    }
+    return false;
+    return result;
+}
+
+static bool FilesEndsWithMel(DelSafeSpan_UInt8 nameBuf, int32_t nLen) {
+    bool result = {0};
+    uint8_t c1;
+    uint8_t c2;
+    uint8_t c3;
+    if ((nLen < 4)) {
+        return false;
+    }
+    if (((*DelSafeSpanAt_UInt8(nameBuf, (size_t)((nLen - 4)), "files", 455)) != 46)) {
+        return false;
+    }
+    c1 = (*DelSafeSpanAt_UInt8(nameBuf, (size_t)((nLen - 3)), "files", 456));
+    c2 = (*DelSafeSpanAt_UInt8(nameBuf, (size_t)((nLen - 2)), "files", 457));
+    c3 = (*DelSafeSpanAt_UInt8(nameBuf, (size_t)((nLen - 1)), "files", 458));
+    if (((c1 >= 97) && (c1 <= 122))) {
+        c1 = ((uint8_t)((c1 - 32)));
+    }
+    if (((c2 >= 97) && (c2 <= 122))) {
+        c2 = ((uint8_t)((c2 - 32)));
+    }
+    if (((c3 >= 97) && (c3 <= 122))) {
+        c3 = ((uint8_t)((c3 - 32)));
+    }
+    return ((((c1 == 77) && (c2 == 69)) && (c3 == 76)) || (((c1 == 87) && (c2 == 65)) && (c3 == 86)));
     return result;
 }
 
@@ -816,50 +955,12 @@ static void FilesSetPendingCmd(const char* prefix, DelSafeSpan_UInt8 pathBuf, in
     }
     i = 0;
     while (((i < pathLen) && (pos < 79))) {
-        FilesPendingCmd[pos] = (*DelSafeSpanAt_UInt8(pathBuf, (size_t)(i), "files", 442));
+        FilesPendingCmd[pos] = (*DelSafeSpanAt_UInt8(pathBuf, (size_t)(i), "files", 479));
         pos = (pos + 1);
         i = (i + 1);
     }
     FilesPendingCmd[pos] = 0;
     FilesPendingCmdLen = pos;
-}
-
-static int32_t FilesEnterOrOpenSelected(void) {
-    int32_t result = {0};
-    int32_t nodeIdx;
-    uint8_t nameBuf[64] = {0};
-    int32_t nLen;
-    int32_t i;
-    if ((((FilesEntryCount <= 0) || (FilesSelected < 0)) || (FilesSelected >= FilesEntryCount))) {
-        return FILES_ACT_NONE;
-    }
-    nodeIdx = FilesEntryIdx[FilesSelected];
-    nLen = VfsGetNodeName(nodeIdx, ((DelSafeSpan_UInt8){ &((nameBuf)[0]), (size_t)64 }));
-    if ((nLen <= 0)) {
-        return FILES_ACT_NONE;
-    }
-    if (VfsIsDir(nodeIdx)) {
-        if ((nLen <= 47)) {
-            FilesCwdLen = nLen;
-            for (i = 0; i <= (nLen - 1); i++) {
-                FilesCwd[i] = nameBuf[i];
-            }
-            FilesSelected = 0;
-            FilesScroll = 0;
-            FilesRefresh();
-            FilesSetStatus("Entered folder.");
-        }
-        return FILES_ACT_NONE;
-    }
-    if (FilesEndsWithElf(((DelSafeSpan_UInt8){ &((nameBuf)[0]), (size_t)64 }), nLen)) {
-        FilesSetPendingCmd("exec ", ((DelSafeSpan_UInt8){ &((nameBuf)[0]), (size_t)64 }), nLen);
-        FilesSetStatus("Running ELF in Terminal.");
-        return FILES_ACT_RUN_CMD;
-    }
-    FilesSetPendingCmd("", ((DelSafeSpan_UInt8){ &((nameBuf)[0]), (size_t)64 }), nLen);
-    FilesSetStatus("Opened in DelSafe IDE.");
-    return FILES_ACT_OPEN_IDE;
-    return result;
 }
 
 static void FilesCommitInput(void) {
@@ -879,10 +980,10 @@ static void FilesCommitInput(void) {
         return;
     }
     if ((FilesMode == FILES_MODE_NEWDIR)) {
-        res = VfsCreateDir(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pathBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(pathLen), "files", 511));
+        res = VfsCreateDir(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pathBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(pathLen), "files", 556));
         if ((res >= 0)) {
             FilesRefresh();
-            FilesSelectFullPath(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pathBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(pathLen), "files", 514));
+            FilesSelectFullPath(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pathBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(pathLen), "files", 559));
             FilesSetStatus("Folder created.");
         } else {
             FilesSetStatus("Create folder failed.");
@@ -892,11 +993,11 @@ static void FilesCommitInput(void) {
             emptyByte = 0;
             // unsafe block
             {
-                res = VfsCreateAndWrite(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pathBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(pathLen), "files", 523), ((uint8_t*)(uintptr_t)(((uintptr_t)((&(emptyByte)))))), 0);
+                res = VfsCreateAndWrite(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pathBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(pathLen), "files", 568), ((uint8_t*)(uintptr_t)(((uintptr_t)((&(emptyByte)))))), 0);
             }
             if ((res >= 0)) {
                 FilesRefresh();
-                FilesSelectFullPath(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pathBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(pathLen), "files", 530));
+                FilesSelectFullPath(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pathBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(pathLen), "files", 575));
                 FilesSetStatus("File created.");
             } else {
                 FilesSetStatus("Create file failed.");
@@ -905,31 +1006,6 @@ static void FilesCommitInput(void) {
     }
     FilesMode = FILES_MODE_BROWSE;
     FilesInputLen = 0;
-}
-
-static void FilesDeleteSelected(void) {
-    int32_t nodeIdx;
-    uint8_t nameBuf[64] = {0};
-    int32_t nLen;
-    if ((((FilesEntryCount <= 0) || (FilesSelected < 0)) || (FilesSelected >= FilesEntryCount))) {
-        return;
-    }
-    nodeIdx = FilesEntryIdx[FilesSelected];
-    nLen = VfsGetNodeName(nodeIdx, ((DelSafeSpan_UInt8){ &((nameBuf)[0]), (size_t)64 }));
-    if ((nLen <= 0)) {
-        return;
-    }
-    if ((!VfsIsWritable(nodeIdx))) {
-        FilesSetStatus("Read-only (TarFS).");
-        return;
-    }
-    if (VfsMoveToTrash(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((nameBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(nLen), "files", 561))) {
-        FilesRefresh();
-        TrashRefresh();
-        FilesSetStatus("Moved to Trash.");
-    } else {
-        FilesSetStatus("Cannot delete (non-empty dir?).");
-    }
 }
 
 static void TrashRestoreSelected(void) {
@@ -941,7 +1017,7 @@ static void TrashRestoreSelected(void) {
     }
     nodeIdx = TrashEntryIdx[TrashSelected];
     nLen = VfsGetNodeName(nodeIdx, ((DelSafeSpan_UInt8){ &((nameBuf)[0]), (size_t)64 }));
-    if (((nLen > 6) && VfsRestoreFromTrash(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((nameBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(nLen), "files", 581)))) {
+    if (((nLen > 6) && VfsRestoreFromTrash(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((nameBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(nLen), "files", 645)))) {
         TrashRefresh();
         FilesRefresh();
         TrashSetStatus("Item restored.");

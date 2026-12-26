@@ -1,0 +1,95 @@
+module vfs_demo;
+
+const
+    BUF_CAP  = 64;
+    DIR_CAP  = 80;
+    EXIT_OK  = 37;
+
+var
+    dirName: Int64;
+    pathA: Int64;
+    pathB: Int64;
+    payload: Int64;
+    readBuf: array[BUF_CAP] of UInt8;
+    entBuf: array[DIR_CAP] of UInt8;
+    gotLen: Int64;
+    idx: Int64;
+    found: Int64;
+    crc: Int64;
+    k: Int64;
+    r: Int64;
+
+program Main;
+begin
+    dirName := StrPtr("p37lab");
+    pathA := StrPtr("p37lab/a.txt");
+    pathB := StrPtr("p37lab/b.txt");
+    payload := StrPtr("SAFIRA_V3");
+
+    r := MkDir(dirName, StrLen(dirName));
+    if r <> 0 then
+        PrintLn("[VFS-DEMO] mkdir failed");
+        Exit(1);
+    end if;
+
+    r := FileWrite(pathA, StrLen(pathA), payload, StrLen(payload));
+    if r <> 9 then
+        PrintLn("[VFS-DEMO] write failed");
+        Exit(2);
+    end if;
+
+    r := FileRename(pathA, StrLen(pathA), pathB, StrLen(pathB));
+    if r <> 0 then
+        PrintLn("[VFS-DEMO] rename failed");
+        Exit(3);
+    end if;
+
+    gotLen := FileRead(pathB, StrLen(pathB), AddrOf(readBuf), BUF_CAP);
+    if (gotLen <> 9) or (readBuf[0] <> 'S') or (readBuf[8] <> '3') then
+        PrintLn("[VFS-DEMO] read mismatch");
+        Exit(4);
+    end if;
+
+    crc := 0;
+    for k := 0 to gotLen - 1 do
+        if k = 6 then
+            continue;
+        end if;
+        crc := BitAnd(crc + readBuf[k], $FFFF);
+    end for;
+
+    found := 0;
+    idx := 0;
+    while idx < 64 do
+        r := ReadDir(idx, AddrOf(entBuf));
+        idx := idx + 1;
+        if r = 0 then
+            break;
+        end if;
+        if entBuf[16] <> 'p' then
+            continue;
+        end if;
+        if (entBuf[17] = '3') and (entBuf[18] = '7') and (entBuf[23] = 'b') then
+            found := 1;
+            break;
+        end if;
+    end while;
+
+    FileRemove(pathB, StrLen(pathB));
+    FileRemove(dirName, StrLen(dirName));
+
+    Print("[VFS-DEMO] read=");
+    PrintDec(gotLen);
+    Print(" found=");
+    PrintDec(found);
+    Print(" crc=");
+    PrintDec(crc);
+    Print(" data=");
+    PrintBuf(AddrOf(readBuf), gotLen);
+    PrintLn("");
+
+    if found = 1 then
+        Exit(EXIT_OK);
+    end if;
+    Exit(5);
+end vfs_demo.

@@ -7,7 +7,7 @@ unit shell;
 interface
 
 uses
-  ports, serial, console, pit, keyboard, mouse, pci, virtio, pmm, heap, vmm, acpi, apic, fb, wm, e1000, net, dns, tcp, vfs, sched, elf64, syscall;
+  ports, serial, console, pit, speaker, rtc, keyboard, mouse, pci, virtio, ac97, pmm, heap, vmm, acpi, apic, fb, settings, wm, e1000, firewall, net, dns, tcp, vfs, sched, elf64, syscall;
 
 const
   SHELL_LINE_MAX = 128;
@@ -28,8 +28,8 @@ type
 
   TDelSafeCFn_P3_94CB94FC = vfs.TDelSafeCFn_P3_94CB94FC;
 
-  PDelSafeSpanElem_UInt8 = e1000.PDelSafeSpanElem_UInt8;
-  TDelSafeSpan_UInt8 = e1000.TDelSafeSpan_UInt8;
+  PDelSafeSpanElem_UInt8 = wm.PDelSafeSpanElem_UInt8;
+  TDelSafeSpan_UInt8 = wm.TDelSafeSpan_UInt8;
 
   PDelSafeSpanElem_USize = sched.PDelSafeSpanElem_USize;
   TDelSafeSpan_USize = sched.TDelSafeSpan_USize;
@@ -87,11 +87,22 @@ const
   CMD_MV = 31;
   CMD_WC = 32;
   CMD_VIRTIO = 33;
+  CMD_DATE = 34;
+  CMD_CAL = 35;
+  CMD_TZ = 36;
+  CMD_SASM = 37;
+  CMD_SLINK = 38;
+  CMD_BEEP = 39;
+  CMD_PLAY = 40;
+  CMD_FW = 41;
+  CMD_SPKG = 42;
+  CMD_SVCCTL = 43;
   CMD_UNKNOWN = (- 1);
   SHELL_HEX_DIGITS: PChar = '0123456789ABCDEF';
 
 var
   ShellHttpBuf: array[0..2047] of UInt8;
+  ShellWavBuf: array[0..32767] of UInt8;
   StressDoneCount: UInt32;
   ShellCwd: array[0..47] of UInt8;
   ShellCwdLen: Int32;
@@ -141,6 +152,13 @@ procedure ShellCmdExec(const argSpan: TDelSafeSpan_UInt8); forward;
 procedure ShellCmdExecBg(const argSpan: TDelSafeSpan_UInt8); forward;
 procedure ShellCmdEdit(const argSpan: TDelSafeSpan_UInt8); forward;
 procedure ShellCmdCompile(const argSpan: TDelSafeSpan_UInt8); forward;
+procedure ShellCmdSasm(const argSpan: TDelSafeSpan_UInt8); forward;
+procedure ShellCmdSlink(const argSpan: TDelSafeSpan_UInt8); forward;
+procedure ShellCmdBeep(const argSpan: TDelSafeSpan_UInt8); forward;
+procedure ShellCmdPlay(const argSpan: TDelSafeSpan_UInt8); forward;
+procedure ShellCmdFw(const argSpan: TDelSafeSpan_UInt8); forward;
+procedure ShellCmdSpkg(const argSpan: TDelSafeSpan_UInt8); forward;
+procedure ShellCmdSvcctl(const argSpan: TDelSafeSpan_UInt8); forward;
 procedure ShellCmdWrite(const argSpan: TDelSafeSpan_UInt8); forward;
 procedure ShellCmdRm(const argSpan: TDelSafeSpan_UInt8); forward;
 procedure ShellCmdLsPci(); forward;
@@ -155,6 +173,11 @@ procedure ShellStressWorker(const arg: PtrUInt); cdecl; forward;
 procedure ShellCmdStress(); forward;
 procedure ShellCmdVirtio(); forward;
 procedure ShellCmdFbInfo(); forward;
+procedure ShellWriteDec2(const v: Int32); forward;
+function ShellParseSignedInt(const sp: TDelSafeSpan_UInt8; const outVal: PInt32): Boolean; forward;
+procedure ShellCmdDate(); forward;
+procedure ShellCmdCal(const argSpan: TDelSafeSpan_UInt8); forward;
+procedure ShellCmdTz(const argSpan: TDelSafeSpan_UInt8); forward;
 procedure ShellCmdMouse(); forward;
 function ShellExecuteSingle(const trimmed: TDelSafeSpan_UInt8): Boolean; forward;
 function ShellLoadTestSpan(const sp: TDelSafeSpan_UInt8; const s: PChar): Int32; forward;
@@ -270,15 +293,15 @@ var
 begin
   startIdx := 0;
   endIdx := Int32(raw.len);
-  while ((startIdx < endIdx) and ShellIsWhitespaceByte(DelSafeSpanAt_UInt8(raw, PtrUInt(startIdx), PChar('shell'#0), 249)^)) do
+  while ((startIdx < endIdx) and ShellIsWhitespaceByte(DelSafeSpanAt_UInt8(raw, PtrUInt(startIdx), PChar('shell'#0), 265)^)) do
   begin
     startIdx := (startIdx + 1);
   end;
-  while ((endIdx > startIdx) and ShellIsWhitespaceByte(DelSafeSpanAt_UInt8(raw, PtrUInt((endIdx - 1)), PChar('shell'#0), 253)^)) do
+  while ((endIdx > startIdx) and ShellIsWhitespaceByte(DelSafeSpanAt_UInt8(raw, PtrUInt((endIdx - 1)), PChar('shell'#0), 269)^)) do
   begin
     endIdx := (endIdx - 1);
   end;
-  Exit(DelSafeSubSpan_UInt8(raw, Int64(startIdx), Int64((endIdx - startIdx)), PChar('shell'#0), 257));
+  Exit(DelSafeSubSpan_UInt8(raw, Int64(startIdx), Int64((endIdx - startIdx)), PChar('shell'#0), 273));
 end;
 
 function ShellSpanEqualsCStr(const sp: TDelSafeSpan_UInt8; const literal: PChar): Boolean;
@@ -297,7 +320,7 @@ begin
   end;
   for i := 0 to (litLen - 1) do
   begin
-    if (DelSafeSpanAt_UInt8(sp, PtrUInt(i), PChar('shell'#0), 275)^ <> UInt8(Ord(literal[i]))) then
+    if (DelSafeSpanAt_UInt8(sp, PtrUInt(i), PChar('shell'#0), 291)^ <> UInt8(Ord(literal[i]))) then
     begin
       Exit(false);
     end;
@@ -444,75 +467,145 @@ begin
                                           end
                                           else
                                           begin
-                                            if ShellSpanEqualsCStr(cmdTok, PChar('nslookup'#0)) then
+                                            if ShellSpanEqualsCStr(cmdTok, PChar('sasm'#0)) then
                                             begin
-                                              Exit(CMD_NSLOOKUP);
+                                              Exit(CMD_SASM);
                                             end
                                             else
                                             begin
-                                              if ShellSpanEqualsCStr(cmdTok, PChar('httpget'#0)) then
+                                              if ShellSpanEqualsCStr(cmdTok, PChar('slink'#0)) then
                                               begin
-                                                Exit(CMD_HTTPGET);
+                                                Exit(CMD_SLINK);
                                               end
                                               else
                                               begin
-                                                if (ShellSpanEqualsCStr(cmdTok, PChar('shutdown'#0)) or ShellSpanEqualsCStr(cmdTok, PChar('poweroff'#0))) then
+                                                if ShellSpanEqualsCStr(cmdTok, PChar('beep'#0)) then
                                                 begin
-                                                  Exit(CMD_SHUTDOWN);
+                                                  Exit(CMD_BEEP);
                                                 end
                                                 else
                                                 begin
-                                                  if ShellSpanEqualsCStr(cmdTok, PChar('stress'#0)) then
+                                                  if ShellSpanEqualsCStr(cmdTok, PChar('play'#0)) then
                                                   begin
-                                                    Exit(CMD_STRESS);
+                                                    Exit(CMD_PLAY);
                                                   end
                                                   else
                                                   begin
-                                                    if ShellSpanEqualsCStr(cmdTok, PChar('gui'#0)) then
+                                                    if ShellSpanEqualsCStr(cmdTok, PChar('fw'#0)) then
                                                     begin
-                                                      Exit(CMD_GUI);
+                                                      Exit(CMD_FW);
                                                     end
                                                     else
                                                     begin
-                                                      if ShellSpanEqualsCStr(cmdTok, PChar('mouse'#0)) then
+                                                      if ShellSpanEqualsCStr(cmdTok, PChar('spkg'#0)) then
                                                       begin
-                                                        Exit(CMD_MOUSE);
+                                                        Exit(CMD_SPKG);
                                                       end
                                                       else
                                                       begin
-                                                        if ShellSpanEqualsCStr(cmdTok, PChar('pwd'#0)) then
+                                                        if ShellSpanEqualsCStr(cmdTok, PChar('svcctl'#0)) then
                                                         begin
-                                                          Exit(CMD_PWD);
+                                                          Exit(CMD_SVCCTL);
                                                         end
                                                         else
                                                         begin
-                                                          if ShellSpanEqualsCStr(cmdTok, PChar('mkdir'#0)) then
+                                                          if ShellSpanEqualsCStr(cmdTok, PChar('nslookup'#0)) then
                                                           begin
-                                                            Exit(CMD_MKDIR);
+                                                            Exit(CMD_NSLOOKUP);
                                                           end
                                                           else
                                                           begin
-                                                            if ShellSpanEqualsCStr(cmdTok, PChar('cd'#0)) then
+                                                            if ShellSpanEqualsCStr(cmdTok, PChar('httpget'#0)) then
                                                             begin
-                                                              Exit(CMD_CD);
+                                                              Exit(CMD_HTTPGET);
                                                             end
                                                             else
                                                             begin
-                                                              if ShellSpanEqualsCStr(cmdTok, PChar('mv'#0)) then
+                                                              if (ShellSpanEqualsCStr(cmdTok, PChar('shutdown'#0)) or ShellSpanEqualsCStr(cmdTok, PChar('poweroff'#0))) then
                                                               begin
-                                                                Exit(CMD_MV);
+                                                                Exit(CMD_SHUTDOWN);
                                                               end
                                                               else
                                                               begin
-                                                                if ShellSpanEqualsCStr(cmdTok, PChar('wc'#0)) then
+                                                                if ShellSpanEqualsCStr(cmdTok, PChar('stress'#0)) then
                                                                 begin
-                                                                  Exit(CMD_WC);
+                                                                  Exit(CMD_STRESS);
                                                                 end
                                                                 else
                                                                 begin
-                                                                  if ShellSpanEqualsCStr(cmdTok, PChar('virtio'#0)) then
+                                                                  if ShellSpanEqualsCStr(cmdTok, PChar('gui'#0)) then
                                                                   begin
-                                                                    Exit(CMD_VIRTIO);
+                                                                    Exit(CMD_GUI);
+                                                                  end
+                                                                  else
+                                                                  begin
+                                                                    if ShellSpanEqualsCStr(cmdTok, PChar('mouse'#0)) then
+                                                                    begin
+                                                                      Exit(CMD_MOUSE);
+                                                                    end
+                                                                    else
+                                                                    begin
+                                                                      if ShellSpanEqualsCStr(cmdTok, PChar('pwd'#0)) then
+                                                                      begin
+                                                                        Exit(CMD_PWD);
+                                                                      end
+                                                                      else
+                                                                      begin
+                                                                        if ShellSpanEqualsCStr(cmdTok, PChar('mkdir'#0)) then
+                                                                        begin
+                                                                          Exit(CMD_MKDIR);
+                                                                        end
+                                                                        else
+                                                                        begin
+                                                                          if ShellSpanEqualsCStr(cmdTok, PChar('cd'#0)) then
+                                                                          begin
+                                                                            Exit(CMD_CD);
+                                                                          end
+                                                                          else
+                                                                          begin
+                                                                            if ShellSpanEqualsCStr(cmdTok, PChar('mv'#0)) then
+                                                                            begin
+                                                                              Exit(CMD_MV);
+                                                                            end
+                                                                            else
+                                                                            begin
+                                                                              if ShellSpanEqualsCStr(cmdTok, PChar('wc'#0)) then
+                                                                              begin
+                                                                                Exit(CMD_WC);
+                                                                              end
+                                                                              else
+                                                                              begin
+                                                                                if ShellSpanEqualsCStr(cmdTok, PChar('virtio'#0)) then
+                                                                                begin
+                                                                                  Exit(CMD_VIRTIO);
+                                                                                end
+                                                                                else
+                                                                                begin
+                                                                                  if ShellSpanEqualsCStr(cmdTok, PChar('date'#0)) then
+                                                                                  begin
+                                                                                    Exit(CMD_DATE);
+                                                                                  end
+                                                                                  else
+                                                                                  begin
+                                                                                    if ShellSpanEqualsCStr(cmdTok, PChar('cal'#0)) then
+                                                                                    begin
+                                                                                      Exit(CMD_CAL);
+                                                                                    end
+                                                                                    else
+                                                                                    begin
+                                                                                      if ShellSpanEqualsCStr(cmdTok, PChar('tz'#0)) then
+                                                                                      begin
+                                                                                        Exit(CMD_TZ);
+                                                                                      end;
+                                                                                    end;
+                                                                                  end;
+                                                                                end;
+                                                                              end;
+                                                                            end;
+                                                                          end;
+                                                                        end;
+                                                                      end;
+                                                                    end;
                                                                   end;
                                                                 end;
                                                               end;
@@ -576,7 +669,7 @@ begin
   pipePos := (- 1);
   for i := 0 to (len - 1) do
   begin
-    if (DelSafeSpanAt_UInt8(trimmed, PtrUInt(i), PChar('shell'#0), 1782)^ = 124) then
+    if (DelSafeSpanAt_UInt8(trimmed, PtrUInt(i), PChar('shell'#0), 2450)^ = 124) then
     begin
       pipePos := i;
       break;
@@ -584,8 +677,8 @@ begin
   end;
   if (pipePos >= 0) then
   begin
-    leftSpan := ShellTrimSpan(DelSafeSubSpan_UInt8(trimmed, Int64(0), Int64(pipePos), PChar('shell'#0), 1788));
-    rightSpan := ShellTrimSpan(DelSafeSubSpan_UInt8(trimmed, Int64((pipePos + 1)), Int64(((len - pipePos) - 1)), PChar('shell'#0), 1789));
+    leftSpan := ShellTrimSpan(DelSafeSubSpan_UInt8(trimmed, Int64(0), Int64(pipePos), PChar('shell'#0), 2456));
+    rightSpan := ShellTrimSpan(DelSafeSubSpan_UInt8(trimmed, Int64((pipePos + 1)), Int64(((len - pipePos) - 1)), PChar('shell'#0), 2457));
     ShellCapLen := 0;
     ShellCapActive := true;
     ShellExecuteSingle(leftSpan);
@@ -604,7 +697,7 @@ begin
   redirPos := (- 1);
   for i := 0 to (len - 1) do
   begin
-    if (DelSafeSpanAt_UInt8(trimmed, PtrUInt(i), PChar('shell'#0), 1809)^ = 62) then
+    if (DelSafeSpanAt_UInt8(trimmed, PtrUInt(i), PChar('shell'#0), 2477)^ = 62) then
     begin
       redirPos := i;
       break;
@@ -612,8 +705,8 @@ begin
   end;
   if (redirPos >= 0) then
   begin
-    leftSpan := ShellTrimSpan(DelSafeSubSpan_UInt8(trimmed, Int64(0), Int64(redirPos), PChar('shell'#0), 1815));
-    rightSpan := ShellTrimSpan(DelSafeSubSpan_UInt8(trimmed, Int64((redirPos + 1)), Int64(((len - redirPos) - 1)), PChar('shell'#0), 1816));
+    leftSpan := ShellTrimSpan(DelSafeSubSpan_UInt8(trimmed, Int64(0), Int64(redirPos), PChar('shell'#0), 2483));
+    rightSpan := ShellTrimSpan(DelSafeSubSpan_UInt8(trimmed, Int64((redirPos + 1)), Int64(((len - redirPos) - 1)), PChar('shell'#0), 2484));
     ShellCapLen := 0;
     ShellCapActive := true;
     ShellExecuteSingle(leftSpan);
@@ -626,7 +719,7 @@ begin
     end;
     // unsafe block
     begin
-      nodeIdx := VfsCreateAndWrite(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((outBuf)[0]), PtrUInt(Length(outBuf))), Int64(0), Int64(outLen), PChar('shell'#0), 1829)), PUInt8(PtrUInt(PtrUInt((@ShellCapBuf[0])))), PtrUInt(ShellCapLen));
+      nodeIdx := VfsCreateAndWrite(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((outBuf)[0]), PtrUInt(Length(outBuf))), Int64(0), Int64(outLen), PChar('shell'#0), 2497)), PUInt8(PtrUInt(PtrUInt((@ShellCapBuf[0])))), PtrUInt(ShellCapLen));
     end;
     if (nodeIdx < 0) then
     begin
@@ -680,7 +773,7 @@ begin
   begin
     SyscallSetCaptureTarget(PtrUInt((@ShellGuiCapBuf[0])), PtrUInt((@ShellGuiCapLen)), 4096);
   end;
-  ShellExecuteLine(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((cmdBuf)[0]), PtrUInt(Length(cmdBuf))), Int64(0), Int64(nCmd), PChar('shell'#0), 1875));
+  ShellExecuteLine(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((cmdBuf)[0]), PtrUInt(Length(cmdBuf))), Int64(0), Int64(nCmd), PChar('shell'#0), 2543));
   SyscallClearCaptureTarget();
   ShellGuiCapActive := false;
   nOut := ShellGuiCapLen;
@@ -753,7 +846,7 @@ begin
       i := 0;
       while (i < len) do
       begin
-        if (ShellHistBuf[(base + i)] <> DelSafeSpanAt_UInt8(trimmed, PtrUInt(i), PChar('shell'#0), 2098)^) then
+        if (ShellHistBuf[(base + i)] <> DelSafeSpanAt_UInt8(trimmed, PtrUInt(i), PChar('shell'#0), 2796)^) then
         begin
           same := false;
           break;
@@ -770,7 +863,7 @@ begin
   i := 0;
   while (i < len) do
   begin
-    ShellHistBuf[(base + i)] := DelSafeSpanAt_UInt8(trimmed, PtrUInt(i), PChar('shell'#0), 2113)^;
+    ShellHistBuf[(base + i)] := DelSafeSpanAt_UInt8(trimmed, PtrUInt(i), PChar('shell'#0), 2811)^;
     i := (i + 1);
   end;
   ShellHistLen[ShellHistWrite] := len;
@@ -802,7 +895,7 @@ begin
   i := 0;
   while (i < len) do
   begin
-    DelSafeSpanAt_UInt8(outBuf, PtrUInt(i), PChar('shell'#0), 2141)^ := ShellHistBuf[(base + i)];
+    DelSafeSpanAt_UInt8(outBuf, PtrUInt(i), PChar('shell'#0), 2839)^ := ShellHistBuf[(base + i)];
     i := (i + 1);
   end;
   Exit(len);
@@ -828,94 +921,114 @@ begin
   while KeyboardTryReadChar((@ch)) do
   begin
   end;
-  if not ((not KeyboardHasChar())) then DelSafePanic(PChar('Keyboard buffer should start empty'#0), PChar('shell'#0), 1928);
-  if not (KeyboardPushChar('A')) then DelSafePanic(PChar('Failed to push A'#0), PChar('shell'#0), 1931);
-  if not (KeyboardPushChar('B')) then DelSafePanic(PChar('Failed to push B'#0), PChar('shell'#0), 1932);
-  if not (KeyboardPushChar('C')) then DelSafePanic(PChar('Failed to push C'#0), PChar('shell'#0), 1933);
-  if not (KeyboardHasChar()) then DelSafePanic(PChar('Buffer should contain characters'#0), PChar('shell'#0), 1934);
-  if not ((KeyboardTryReadChar((@ch)) and (ch = 'A'))) then DelSafePanic(PChar('Keyboard FIFO expected A'#0), PChar('shell'#0), 1936);
-  if not ((KeyboardTryReadChar((@ch)) and (ch = 'B'))) then DelSafePanic(PChar('Keyboard FIFO expected B'#0), PChar('shell'#0), 1937);
-  if not ((KeyboardTryReadChar((@ch)) and (ch = 'C'))) then DelSafePanic(PChar('Keyboard FIFO expected C'#0), PChar('shell'#0), 1938);
-  if not ((not KeyboardHasChar())) then DelSafePanic(PChar('Buffer should be empty after 3 reads'#0), PChar('shell'#0), 1939);
+  if not ((not KeyboardHasChar())) then DelSafePanic(PChar('Keyboard buffer should start empty'#0), PChar('shell'#0), 2596);
+  if not (KeyboardPushChar('A')) then DelSafePanic(PChar('Failed to push A'#0), PChar('shell'#0), 2599);
+  if not (KeyboardPushChar('B')) then DelSafePanic(PChar('Failed to push B'#0), PChar('shell'#0), 2600);
+  if not (KeyboardPushChar('C')) then DelSafePanic(PChar('Failed to push C'#0), PChar('shell'#0), 2601);
+  if not (KeyboardHasChar()) then DelSafePanic(PChar('Buffer should contain characters'#0), PChar('shell'#0), 2602);
+  if not ((KeyboardTryReadChar((@ch)) and (ch = 'A'))) then DelSafePanic(PChar('Keyboard FIFO expected A'#0), PChar('shell'#0), 2604);
+  if not ((KeyboardTryReadChar((@ch)) and (ch = 'B'))) then DelSafePanic(PChar('Keyboard FIFO expected B'#0), PChar('shell'#0), 2605);
+  if not ((KeyboardTryReadChar((@ch)) and (ch = 'C'))) then DelSafePanic(PChar('Keyboard FIFO expected C'#0), PChar('shell'#0), 2606);
+  if not ((not KeyboardHasChar())) then DelSafePanic(PChar('Buffer should be empty after 3 reads'#0), PChar('shell'#0), 2607);
   for i := 0 to 149 do
   begin
-    if not (KeyboardPushChar('X')) then DelSafePanic(PChar('Failed push during wrap-around'#0), PChar('shell'#0), 1943);
-    if not ((KeyboardTryReadChar((@ch)) and (ch = 'X'))) then DelSafePanic(PChar('Failed pop during wrap-around'#0), PChar('shell'#0), 1944);
+    if not (KeyboardPushChar('X')) then DelSafePanic(PChar('Failed push during wrap-around'#0), PChar('shell'#0), 2611);
+    if not ((KeyboardTryReadChar((@ch)) and (ch = 'X'))) then DelSafePanic(PChar('Failed pop during wrap-around'#0), PChar('shell'#0), 2612);
   end;
-  if not ((not KeyboardHasChar())) then DelSafePanic(PChar('Buffer should be empty after wrap-around'#0), PChar('shell'#0), 1946);
+  if not ((not KeyboardHasChar())) then DelSafePanic(PChar('Buffer should be empty after wrap-around'#0), PChar('shell'#0), 2614);
   testLen := ShellLoadTestSpan(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), PChar('  help  '#0));
-  sp := DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), Int64(0), Int64(testLen), PChar('shell'#0), 1950);
-  if not ((ShellMatchCommandId(sp) = CMD_HELP)) then DelSafePanic(PChar('Span match help failed'#0), PChar('shell'#0), 1951);
+  sp := DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), Int64(0), Int64(testLen), PChar('shell'#0), 2618);
+  if not ((ShellMatchCommandId(sp) = CMD_HELP)) then DelSafePanic(PChar('Span match help failed'#0), PChar('shell'#0), 2619);
   testLen := ShellLoadTestSpan(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), PChar('mem'#0));
-  if not ((ShellMatchCommandId(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), Int64(0), Int64(testLen), PChar('shell'#0), 1954)) = CMD_MEM)) then DelSafePanic(PChar('Span match mem failed'#0), PChar('shell'#0), 1954);
+  if not ((ShellMatchCommandId(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), Int64(0), Int64(testLen), PChar('shell'#0), 2622)) = CMD_MEM)) then DelSafePanic(PChar('Span match mem failed'#0), PChar('shell'#0), 2622);
   testLen := ShellLoadTestSpan(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), PChar(#9'tasks'#13#0));
-  if not ((ShellMatchCommandId(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), Int64(0), Int64(testLen), PChar('shell'#0), 1957)) = CMD_TASKS)) then DelSafePanic(PChar('Span match tasks failed'#0), PChar('shell'#0), 1957);
+  if not ((ShellMatchCommandId(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), Int64(0), Int64(testLen), PChar('shell'#0), 2625)) = CMD_TASKS)) then DelSafePanic(PChar('Span match tasks failed'#0), PChar('shell'#0), 2625);
   testLen := ShellLoadTestSpan(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), PChar('uptime'#0));
-  if not ((ShellMatchCommandId(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), Int64(0), Int64(testLen), PChar('shell'#0), 1960)) = CMD_UPTIME)) then DelSafePanic(PChar('Span match uptime failed'#0), PChar('shell'#0), 1960);
+  if not ((ShellMatchCommandId(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), Int64(0), Int64(testLen), PChar('shell'#0), 2628)) = CMD_UPTIME)) then DelSafePanic(PChar('Span match uptime failed'#0), PChar('shell'#0), 2628);
   testLen := ShellLoadTestSpan(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), PChar('clear'#0));
-  if not ((ShellMatchCommandId(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), Int64(0), Int64(testLen), PChar('shell'#0), 1963)) = CMD_CLEAR)) then DelSafePanic(PChar('Span match clear failed'#0), PChar('shell'#0), 1963);
+  if not ((ShellMatchCommandId(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), Int64(0), Int64(testLen), PChar('shell'#0), 2631)) = CMD_CLEAR)) then DelSafePanic(PChar('Span match clear failed'#0), PChar('shell'#0), 2631);
   testLen := ShellLoadTestSpan(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), PChar('test'#0));
-  if not ((ShellMatchCommandId(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), Int64(0), Int64(testLen), PChar('shell'#0), 1966)) = CMD_TEST)) then DelSafePanic(PChar('Span match test failed'#0), PChar('shell'#0), 1966);
+  if not ((ShellMatchCommandId(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), Int64(0), Int64(testLen), PChar('shell'#0), 2634)) = CMD_TEST)) then DelSafePanic(PChar('Span match test failed'#0), PChar('shell'#0), 2634);
   testLen := ShellLoadTestSpan(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), PChar('reboot'#0));
-  if not ((ShellMatchCommandId(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), Int64(0), Int64(testLen), PChar('shell'#0), 1969)) = CMD_REBOOT)) then DelSafePanic(PChar('Span match reboot failed'#0), PChar('shell'#0), 1969);
+  if not ((ShellMatchCommandId(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), Int64(0), Int64(testLen), PChar('shell'#0), 2637)) = CMD_REBOOT)) then DelSafePanic(PChar('Span match reboot failed'#0), PChar('shell'#0), 2637);
   testLen := ShellLoadTestSpan(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), PChar('ls'#0));
-  if not ((ShellMatchCommandId(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), Int64(0), Int64(testLen), PChar('shell'#0), 1972)) = CMD_LS)) then DelSafePanic(PChar('Span match ls failed'#0), PChar('shell'#0), 1972);
+  if not ((ShellMatchCommandId(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), Int64(0), Int64(testLen), PChar('shell'#0), 2640)) = CMD_LS)) then DelSafePanic(PChar('Span match ls failed'#0), PChar('shell'#0), 2640);
   testLen := ShellLoadTestSpan(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), PChar('cat readme.txt'#0));
-  if not ((ShellMatchCommandId(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), Int64(0), Int64(testLen), PChar('shell'#0), 1975)) = CMD_CAT)) then DelSafePanic(PChar('Span match cat failed'#0), PChar('shell'#0), 1975);
+  if not ((ShellMatchCommandId(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), Int64(0), Int64(testLen), PChar('shell'#0), 2643)) = CMD_CAT)) then DelSafePanic(PChar('Span match cat failed'#0), PChar('shell'#0), 2643);
   testLen := ShellLoadTestSpan(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), PChar('user'#0));
-  if not ((ShellMatchCommandId(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), Int64(0), Int64(testLen), PChar('shell'#0), 1978)) = CMD_USER)) then DelSafePanic(PChar('Span match user failed'#0), PChar('shell'#0), 1978);
+  if not ((ShellMatchCommandId(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), Int64(0), Int64(testLen), PChar('shell'#0), 2646)) = CMD_USER)) then DelSafePanic(PChar('Span match user failed'#0), PChar('shell'#0), 2646);
   testLen := ShellLoadTestSpan(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), PChar('exec hello.elf'#0));
-  if not ((ShellMatchCommandId(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), Int64(0), Int64(testLen), PChar('shell'#0), 1981)) = CMD_EXEC)) then DelSafePanic(PChar('Span match exec failed'#0), PChar('shell'#0), 1981);
+  if not ((ShellMatchCommandId(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), Int64(0), Int64(testLen), PChar('shell'#0), 2649)) = CMD_EXEC)) then DelSafePanic(PChar('Span match exec failed'#0), PChar('shell'#0), 2649);
   testLen := ShellLoadTestSpan(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), PChar('execbg pipe_cons.elf'#0));
-  if not ((ShellMatchCommandId(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), Int64(0), Int64(testLen), PChar('shell'#0), 1984)) = CMD_EXECBG)) then DelSafePanic(PChar('Span match execbg failed'#0), PChar('shell'#0), 1984);
+  if not ((ShellMatchCommandId(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), Int64(0), Int64(testLen), PChar('shell'#0), 2652)) = CMD_EXECBG)) then DelSafePanic(PChar('Span match execbg failed'#0), PChar('shell'#0), 2652);
   testLen := ShellLoadTestSpan(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), PChar('write note.txt hi'#0));
-  if not ((ShellMatchCommandId(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), Int64(0), Int64(testLen), PChar('shell'#0), 1987)) = CMD_WRITE)) then DelSafePanic(PChar('Span match write failed'#0), PChar('shell'#0), 1987);
+  if not ((ShellMatchCommandId(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), Int64(0), Int64(testLen), PChar('shell'#0), 2655)) = CMD_WRITE)) then DelSafePanic(PChar('Span match write failed'#0), PChar('shell'#0), 2655);
   testLen := ShellLoadTestSpan(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), PChar('rm note.txt'#0));
-  if not ((ShellMatchCommandId(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), Int64(0), Int64(testLen), PChar('shell'#0), 1990)) = CMD_RM)) then DelSafePanic(PChar('Span match rm failed'#0), PChar('shell'#0), 1990);
+  if not ((ShellMatchCommandId(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), Int64(0), Int64(testLen), PChar('shell'#0), 2658)) = CMD_RM)) then DelSafePanic(PChar('Span match rm failed'#0), PChar('shell'#0), 2658);
   testLen := ShellLoadTestSpan(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), PChar('lspci'#0));
-  if not ((ShellMatchCommandId(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), Int64(0), Int64(testLen), PChar('shell'#0), 1993)) = CMD_LSPCI)) then DelSafePanic(PChar('Span match lspci failed'#0), PChar('shell'#0), 1993);
+  if not ((ShellMatchCommandId(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), Int64(0), Int64(testLen), PChar('shell'#0), 2661)) = CMD_LSPCI)) then DelSafePanic(PChar('Span match lspci failed'#0), PChar('shell'#0), 2661);
   testLen := ShellLoadTestSpan(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), PChar('netinfo'#0));
-  if not ((ShellMatchCommandId(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), Int64(0), Int64(testLen), PChar('shell'#0), 1996)) = CMD_NETINFO)) then DelSafePanic(PChar('Span match netinfo failed'#0), PChar('shell'#0), 1996);
+  if not ((ShellMatchCommandId(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), Int64(0), Int64(testLen), PChar('shell'#0), 2664)) = CMD_NETINFO)) then DelSafePanic(PChar('Span match netinfo failed'#0), PChar('shell'#0), 2664);
   testLen := ShellLoadTestSpan(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), PChar('ping 10.0.2.2'#0));
-  if not ((ShellMatchCommandId(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), Int64(0), Int64(testLen), PChar('shell'#0), 1999)) = CMD_PING)) then DelSafePanic(PChar('Span match ping failed'#0), PChar('shell'#0), 1999);
+  if not ((ShellMatchCommandId(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), Int64(0), Int64(testLen), PChar('shell'#0), 2667)) = CMD_PING)) then DelSafePanic(PChar('Span match ping failed'#0), PChar('shell'#0), 2667);
   testLen := ShellLoadTestSpan(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), PChar('cpuinfo'#0));
-  if not ((ShellMatchCommandId(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), Int64(0), Int64(testLen), PChar('shell'#0), 2002)) = CMD_CPUINFO)) then DelSafePanic(PChar('Span match cpuinfo failed'#0), PChar('shell'#0), 2002);
+  if not ((ShellMatchCommandId(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), Int64(0), Int64(testLen), PChar('shell'#0), 2670)) = CMD_CPUINFO)) then DelSafePanic(PChar('Span match cpuinfo failed'#0), PChar('shell'#0), 2670);
   testLen := ShellLoadTestSpan(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), PChar('fbinfo'#0));
-  if not ((ShellMatchCommandId(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), Int64(0), Int64(testLen), PChar('shell'#0), 2005)) = CMD_FBINFO)) then DelSafePanic(PChar('Span match fbinfo failed'#0), PChar('shell'#0), 2005);
+  if not ((ShellMatchCommandId(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), Int64(0), Int64(testLen), PChar('shell'#0), 2673)) = CMD_FBINFO)) then DelSafePanic(PChar('Span match fbinfo failed'#0), PChar('shell'#0), 2673);
   testLen := ShellLoadTestSpan(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), PChar('edit note.txt'#0));
-  if not ((ShellMatchCommandId(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), Int64(0), Int64(testLen), PChar('shell'#0), 2008)) = CMD_EDIT)) then DelSafePanic(PChar('Span match edit failed'#0), PChar('shell'#0), 2008);
+  if not ((ShellMatchCommandId(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), Int64(0), Int64(testLen), PChar('shell'#0), 2676)) = CMD_EDIT)) then DelSafePanic(PChar('Span match edit failed'#0), PChar('shell'#0), 2676);
   testLen := ShellLoadTestSpan(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), PChar('compile demo.dels demo.elf'#0));
-  if not ((ShellMatchCommandId(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), Int64(0), Int64(testLen), PChar('shell'#0), 2011)) = CMD_COMPILE)) then DelSafePanic(PChar('Span match compile failed'#0), PChar('shell'#0), 2011);
+  if not ((ShellMatchCommandId(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), Int64(0), Int64(testLen), PChar('shell'#0), 2679)) = CMD_COMPILE)) then DelSafePanic(PChar('Span match compile failed'#0), PChar('shell'#0), 2679);
+  testLen := ShellLoadTestSpan(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), PChar('sasm hello_asm.s hello_asm.elf'#0));
+  if not ((ShellMatchCommandId(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), Int64(0), Int64(testLen), PChar('shell'#0), 2682)) = CMD_SASM)) then DelSafePanic(PChar('Span match sasm failed'#0), PChar('shell'#0), 2682);
+  testLen := ShellLoadTestSpan(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), PChar('slink mix.sobj math.sobj mix.elf'#0));
+  if not ((ShellMatchCommandId(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), Int64(0), Int64(testLen), PChar('shell'#0), 2685)) = CMD_SLINK)) then DelSafePanic(PChar('Span match slink failed'#0), PChar('shell'#0), 2685);
+  testLen := ShellLoadTestSpan(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), PChar('beep 440 100'#0));
+  if not ((ShellMatchCommandId(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), Int64(0), Int64(testLen), PChar('shell'#0), 2688)) = CMD_BEEP)) then DelSafePanic(PChar('Span match beep failed'#0), PChar('shell'#0), 2688);
+  testLen := ShellLoadTestSpan(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), PChar('play chime.wav'#0));
+  if not ((ShellMatchCommandId(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), Int64(0), Int64(testLen), PChar('shell'#0), 2691)) = CMD_PLAY)) then DelSafePanic(PChar('Span match play failed'#0), PChar('shell'#0), 2691);
+  testLen := ShellLoadTestSpan(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), PChar('fw'#0));
+  if not ((ShellMatchCommandId(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), Int64(0), Int64(testLen), PChar('shell'#0), 2694)) = CMD_FW)) then DelSafePanic(PChar('Span match fw failed'#0), PChar('shell'#0), 2694);
+  testLen := ShellLoadTestSpan(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), PChar('spkg -Q'#0));
+  if not ((ShellMatchCommandId(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), Int64(0), Int64(testLen), PChar('shell'#0), 2697)) = CMD_SPKG)) then DelSafePanic(PChar('Span match spkg failed'#0), PChar('shell'#0), 2697);
+  testLen := ShellLoadTestSpan(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), PChar('svcctl list'#0));
+  if not ((ShellMatchCommandId(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), Int64(0), Int64(testLen), PChar('shell'#0), 2700)) = CMD_SVCCTL)) then DelSafePanic(PChar('Span match svcctl failed'#0), PChar('shell'#0), 2700);
   testLen := ShellLoadTestSpan(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), PChar('nslookup example.com'#0));
-  if not ((ShellMatchCommandId(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), Int64(0), Int64(testLen), PChar('shell'#0), 2014)) = CMD_NSLOOKUP)) then DelSafePanic(PChar('Span match nslookup failed'#0), PChar('shell'#0), 2014);
+  if not ((ShellMatchCommandId(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), Int64(0), Int64(testLen), PChar('shell'#0), 2703)) = CMD_NSLOOKUP)) then DelSafePanic(PChar('Span match nslookup failed'#0), PChar('shell'#0), 2703);
   testLen := ShellLoadTestSpan(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), PChar('httpget example.com /'#0));
-  if not ((ShellMatchCommandId(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), Int64(0), Int64(testLen), PChar('shell'#0), 2017)) = CMD_HTTPGET)) then DelSafePanic(PChar('Span match httpget failed'#0), PChar('shell'#0), 2017);
+  if not ((ShellMatchCommandId(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), Int64(0), Int64(testLen), PChar('shell'#0), 2706)) = CMD_HTTPGET)) then DelSafePanic(PChar('Span match httpget failed'#0), PChar('shell'#0), 2706);
   testLen := ShellLoadTestSpan(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), PChar('shutdown'#0));
-  if not ((ShellMatchCommandId(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), Int64(0), Int64(testLen), PChar('shell'#0), 2020)) = CMD_SHUTDOWN)) then DelSafePanic(PChar('Span match shutdown failed'#0), PChar('shell'#0), 2020);
+  if not ((ShellMatchCommandId(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), Int64(0), Int64(testLen), PChar('shell'#0), 2709)) = CMD_SHUTDOWN)) then DelSafePanic(PChar('Span match shutdown failed'#0), PChar('shell'#0), 2709);
   testLen := ShellLoadTestSpan(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), PChar('poweroff'#0));
-  if not ((ShellMatchCommandId(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), Int64(0), Int64(testLen), PChar('shell'#0), 2023)) = CMD_SHUTDOWN)) then DelSafePanic(PChar('Span match poweroff failed'#0), PChar('shell'#0), 2023);
+  if not ((ShellMatchCommandId(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), Int64(0), Int64(testLen), PChar('shell'#0), 2712)) = CMD_SHUTDOWN)) then DelSafePanic(PChar('Span match poweroff failed'#0), PChar('shell'#0), 2712);
   testLen := ShellLoadTestSpan(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), PChar('stress'#0));
-  if not ((ShellMatchCommandId(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), Int64(0), Int64(testLen), PChar('shell'#0), 2026)) = CMD_STRESS)) then DelSafePanic(PChar('Span match stress failed'#0), PChar('shell'#0), 2026);
+  if not ((ShellMatchCommandId(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), Int64(0), Int64(testLen), PChar('shell'#0), 2715)) = CMD_STRESS)) then DelSafePanic(PChar('Span match stress failed'#0), PChar('shell'#0), 2715);
   testLen := ShellLoadTestSpan(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), PChar('gui'#0));
-  if not ((ShellMatchCommandId(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), Int64(0), Int64(testLen), PChar('shell'#0), 2029)) = CMD_GUI)) then DelSafePanic(PChar('Span match gui failed'#0), PChar('shell'#0), 2029);
+  if not ((ShellMatchCommandId(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), Int64(0), Int64(testLen), PChar('shell'#0), 2718)) = CMD_GUI)) then DelSafePanic(PChar('Span match gui failed'#0), PChar('shell'#0), 2718);
   testLen := ShellLoadTestSpan(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), PChar('mouse'#0));
-  if not ((ShellMatchCommandId(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), Int64(0), Int64(testLen), PChar('shell'#0), 2032)) = CMD_MOUSE)) then DelSafePanic(PChar('Span match mouse failed'#0), PChar('shell'#0), 2032);
+  if not ((ShellMatchCommandId(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), Int64(0), Int64(testLen), PChar('shell'#0), 2721)) = CMD_MOUSE)) then DelSafePanic(PChar('Span match mouse failed'#0), PChar('shell'#0), 2721);
   testLen := ShellLoadTestSpan(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), PChar('pwd'#0));
-  if not ((ShellMatchCommandId(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), Int64(0), Int64(testLen), PChar('shell'#0), 2035)) = CMD_PWD)) then DelSafePanic(PChar('Span match pwd failed'#0), PChar('shell'#0), 2035);
+  if not ((ShellMatchCommandId(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), Int64(0), Int64(testLen), PChar('shell'#0), 2724)) = CMD_PWD)) then DelSafePanic(PChar('Span match pwd failed'#0), PChar('shell'#0), 2724);
   testLen := ShellLoadTestSpan(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), PChar('mkdir docs'#0));
-  if not ((ShellMatchCommandId(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), Int64(0), Int64(testLen), PChar('shell'#0), 2038)) = CMD_MKDIR)) then DelSafePanic(PChar('Span match mkdir failed'#0), PChar('shell'#0), 2038);
+  if not ((ShellMatchCommandId(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), Int64(0), Int64(testLen), PChar('shell'#0), 2727)) = CMD_MKDIR)) then DelSafePanic(PChar('Span match mkdir failed'#0), PChar('shell'#0), 2727);
   testLen := ShellLoadTestSpan(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), PChar('cd docs'#0));
-  if not ((ShellMatchCommandId(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), Int64(0), Int64(testLen), PChar('shell'#0), 2041)) = CMD_CD)) then DelSafePanic(PChar('Span match cd failed'#0), PChar('shell'#0), 2041);
+  if not ((ShellMatchCommandId(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), Int64(0), Int64(testLen), PChar('shell'#0), 2730)) = CMD_CD)) then DelSafePanic(PChar('Span match cd failed'#0), PChar('shell'#0), 2730);
   testLen := ShellLoadTestSpan(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), PChar('mv a b'#0));
-  if not ((ShellMatchCommandId(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), Int64(0), Int64(testLen), PChar('shell'#0), 2044)) = CMD_MV)) then DelSafePanic(PChar('Span match mv failed'#0), PChar('shell'#0), 2044);
+  if not ((ShellMatchCommandId(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), Int64(0), Int64(testLen), PChar('shell'#0), 2733)) = CMD_MV)) then DelSafePanic(PChar('Span match mv failed'#0), PChar('shell'#0), 2733);
   testLen := ShellLoadTestSpan(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), PChar('wc readme.txt'#0));
-  if not ((ShellMatchCommandId(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), Int64(0), Int64(testLen), PChar('shell'#0), 2047)) = CMD_WC)) then DelSafePanic(PChar('Span match wc failed'#0), PChar('shell'#0), 2047);
+  if not ((ShellMatchCommandId(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), Int64(0), Int64(testLen), PChar('shell'#0), 2736)) = CMD_WC)) then DelSafePanic(PChar('Span match wc failed'#0), PChar('shell'#0), 2736);
   testLen := ShellLoadTestSpan(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), PChar('virtio'#0));
-  if not ((ShellMatchCommandId(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), Int64(0), Int64(testLen), PChar('shell'#0), 2050)) = CMD_VIRTIO)) then DelSafePanic(PChar('Span match virtio failed'#0), PChar('shell'#0), 2050);
+  if not ((ShellMatchCommandId(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), Int64(0), Int64(testLen), PChar('shell'#0), 2739)) = CMD_VIRTIO)) then DelSafePanic(PChar('Span match virtio failed'#0), PChar('shell'#0), 2739);
+  testLen := ShellLoadTestSpan(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), PChar('date'#0));
+  if not ((ShellMatchCommandId(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), Int64(0), Int64(testLen), PChar('shell'#0), 2742)) = CMD_DATE)) then DelSafePanic(PChar('Span match date failed'#0), PChar('shell'#0), 2742);
+  testLen := ShellLoadTestSpan(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), PChar('cal 2 2024'#0));
+  if not ((ShellMatchCommandId(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), Int64(0), Int64(testLen), PChar('shell'#0), 2745)) = CMD_CAL)) then DelSafePanic(PChar('Span match cal failed'#0), PChar('shell'#0), 2745);
+  testLen := ShellLoadTestSpan(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), PChar('tz -3'#0));
+  if not ((ShellMatchCommandId(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), Int64(0), Int64(testLen), PChar('shell'#0), 2748)) = CMD_TZ)) then DelSafePanic(PChar('Span match tz failed'#0), PChar('shell'#0), 2748);
   testLen := ShellLoadTestSpan(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), PChar('   '#0));
-  if not ((ShellMatchCommandId(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), Int64(0), Int64(testLen), PChar('shell'#0), 2053)) = CMD_EMPTY)) then DelSafePanic(PChar('Span match empty failed'#0), PChar('shell'#0), 2053);
+  if not ((ShellMatchCommandId(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), Int64(0), Int64(testLen), PChar('shell'#0), 2751)) = CMD_EMPTY)) then DelSafePanic(PChar('Span match empty failed'#0), PChar('shell'#0), 2751);
   testLen := ShellLoadTestSpan(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), PChar('invalid'#0));
-  if not ((ShellMatchCommandId(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), Int64(0), Int64(testLen), PChar('shell'#0), 2056)) = CMD_UNKNOWN)) then DelSafePanic(PChar('Span match unknown failed'#0), PChar('shell'#0), 2056);
+  if not ((ShellMatchCommandId(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((testBuf)[0]), PtrUInt(Length(testBuf))), Int64(0), Int64(testLen), PChar('shell'#0), 2754)) = CMD_UNKNOWN)) then DelSafePanic(PChar('Span match unknown failed'#0), PChar('shell'#0), 2754);
 end;
 
 procedure ShellTaskMain(const arg: PtrUInt); cdecl;
@@ -934,6 +1047,11 @@ begin
   lineLen := 0;
   histNav := (- 1);
   ch := #0;
+  if ((SettingsLoadConfig() and SettingsIsBootGuiEnabled()) and FbIsActive()) then
+  begin
+    ShellRegisterGuiHooks();
+    WmRunInteractive();
+  end;
   ShellWriteBothStr(PChar('safira> '#0));
   while true do
   begin
@@ -1017,7 +1135,7 @@ begin
                   if ((ch = #10) or (ch = #13)) then
                   begin
                     ShellWriteBothNewLine();
-                    lineSpan := DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((lineBuf)[0]), PtrUInt(Length(lineBuf))), Int64(0), Int64(lineLen), PChar('shell'#0), 2227);
+                    lineSpan := DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((lineBuf)[0]), PtrUInt(Length(lineBuf))), Int64(0), Int64(lineLen), PChar('shell'#0), 2930);
                     if (lineLen > 0) then
                     begin
                       ShellHistoryPush(lineSpan);
@@ -1243,11 +1361,11 @@ var
 begin
   len := Int32(trimmed.len);
   i := 0;
-  while ((i < len) and (not ShellIsWhitespaceByte(DelSafeSpanAt_UInt8(trimmed, PtrUInt(i), PChar('shell'#0), 290)^))) do
+  while ((i < len) and (not ShellIsWhitespaceByte(DelSafeSpanAt_UInt8(trimmed, PtrUInt(i), PChar('shell'#0), 306)^))) do
   begin
     i := (i + 1);
   end;
-  Exit(DelSafeSubSpan_UInt8(trimmed, Int64(0), Int64(i), PChar('shell'#0), 293));
+  Exit(DelSafeSubSpan_UInt8(trimmed, Int64(0), Int64(i), PChar('shell'#0), 309));
 end;
 
 function ShellArgsAfterFirstToken(const trimmed: TDelSafeSpan_UInt8): TDelSafeSpan_UInt8;
@@ -1257,11 +1375,11 @@ var
 begin
   len := Int32(trimmed.len);
   i := 0;
-  while ((i < len) and (not ShellIsWhitespaceByte(DelSafeSpanAt_UInt8(trimmed, PtrUInt(i), PChar('shell'#0), 303)^))) do
+  while ((i < len) and (not ShellIsWhitespaceByte(DelSafeSpanAt_UInt8(trimmed, PtrUInt(i), PChar('shell'#0), 319)^))) do
   begin
     i := (i + 1);
   end;
-  Exit(ShellTrimSpan(DelSafeSubSpan_UInt8(trimmed, Int64(i), Int64((len - i)), PChar('shell'#0), 306)));
+  Exit(ShellTrimSpan(DelSafeSubSpan_UInt8(trimmed, Int64(i), Int64((len - i)), PChar('shell'#0), 322)));
 end;
 
 procedure ShellCmdHelp();
@@ -1282,7 +1400,14 @@ begin
   ShellWriteBothLn(PChar('  exec <elf> [args] - Load and execute an ELF64 binary in Ring 3'#0));
   ShellWriteBothLn(PChar('  execbg <elf> [a]  - Spawn an ELF64 binary in the background (Ring 3)'#0));
   ShellWriteBothLn(PChar('  edit <file>       - Open a file in the full-screen Ring 3 editor'#0));
-  ShellWriteBothLn(PChar('  compile <s> [out] - Compile Mini-DelSafe source to native x86_64 ELF64'#0));
+  ShellWriteBothLn(PChar('  compile <s> [out] - Compile DelSafe v0.7.0 source to ELF64 or .sobj'#0));
+  ShellWriteBothLn(PChar('  sasm <s> [out]    - Assemble Intel x86_64 .s to ELF64 or .sobj'#0));
+  ShellWriteBothLn(PChar('  slink <o...> <e>  - Link .sobj object files into a Ring 3 ELF64'#0));
+  ShellWriteBothLn(PChar('  beep [hz] [ms]    - Play a PC Speaker tone (0 silences, default 440 120)'#0));
+  ShellWriteBothLn(PChar('  play <file.wav>   - Play a PCM .wav file via Intel AC97 DMA (or ''play stop'')'#0));
+  ShellWriteBothLn(PChar('  fw [cmd]          - Kernel firewall (status/on/off/clear/deny-icmp/deny-http)'#0));
+  ShellWriteBothLn(PChar('  spkg <flags> [p]  - pacman-style pkg mgr (-Sy/-Ss/-S/-Q/-Qi/-V/-R)'#0));
+  ShellWriteBothLn(PChar('  svcctl <cmd> [n]  - Service manager (list/status/start/stop/restart/logs/boot/tick/stop-all)'#0));
   ShellWriteBothLn(PChar('  write <f> <txt> - Create or overwrite a file on persistent DiskFS'#0));
   ShellWriteBothLn(PChar('  rm <file>  - Remove a file from persistent DiskFS'#0));
   ShellWriteBothLn(PChar('  lspci      - List enumerated PCI devices (Bus 0)'#0));
@@ -1294,7 +1419,10 @@ begin
   ShellWriteBothLn(PChar('  cpuinfo    - Display ACPI, Local APIC/IOAPIC, and SMP status'#0));
   ShellWriteBothLn(PChar('  stress     - Run 2 SMP worker tasks across online CPU cores'#0));
   ShellWriteBothLn(PChar('  fbinfo     - Display BGA linear framebuffer and font status'#0));
-  ShellWriteBothLn(PChar('  gui        - Launch Safira v3.0 Desktop (Terminal, IDE, Files, Trash, Prefs)'#0));
+  ShellWriteBothLn(PChar('  gui        - Launch Safira v5.0 Desktop (Services, spkg, Ring 3 Apps, Web)'#0));
+  ShellWriteBothLn(PChar('  date       - Show current CMOS RTC date and time (UTC offset)'#0));
+  ShellWriteBothLn(PChar('  cal [m] [y]- Print a Gregorian calendar month (default: current month)'#0));
+  ShellWriteBothLn(PChar('  tz [off]   - View or set UTC timezone offset (-12..+14)'#0));
   ShellWriteBothLn(PChar('  mouse      - Display PS/2 mouse position, buttons, and packet count'#0));
   ShellWriteBothLn(PChar('  clear      - Clear the console'#0));
   ShellWriteBothLn(PChar('  test       - Run live PMM + Heap self-check'#0));
@@ -1437,21 +1565,21 @@ begin
   blk := nil;
   q := nil;
   f := PmmAllocFrame();
-  if not ((f <> 0)) then DelSafePanic(PChar('PMM allocation failed in test command'#0), PChar('shell'#0), 538);
+  if not ((f <> 0)) then DelSafePanic(PChar('PMM allocation failed in test command'#0), PChar('shell'#0), 584);
   // unsafe block
   begin
     p := PUInt64(PtrUInt(f));
     DelSafeVolatileWrite_UInt64(p, $0053414649524121);
-    if not ((DelSafeVolatileRead_UInt64(p) = UInt64($0053414649524121))) then DelSafePanic(PChar('PMM R/W check failed in test command'#0), PChar('shell'#0), 542);
+    if not ((DelSafeVolatileRead_UInt64(p) = UInt64($0053414649524121))) then DelSafePanic(PChar('PMM R/W check failed in test command'#0), PChar('shell'#0), 588);
   end;
   PmmFreeFrame(f);
   blk := GetMem(128);
-  if not ((blk <> nil)) then DelSafePanic(PChar('Heap allocation failed in test command'#0), PChar('shell'#0), 547);
+  if not ((blk <> nil)) then DelSafePanic(PChar('Heap allocation failed in test command'#0), PChar('shell'#0), 593);
   // unsafe block
   begin
     q := PUInt64(PtrUInt(PtrUInt(PtrUInt(blk))));
     DelSafeVolatileWrite_UInt64(q, $123456789ABCDEF0);
-    if not ((DelSafeVolatileRead_UInt64(q) = UInt64($123456789ABCDEF0))) then DelSafePanic(PChar('Heap R/W check failed in test command'#0), PChar('shell'#0), 551);
+    if not ((DelSafeVolatileRead_UInt64(q) = UInt64($123456789ABCDEF0))) then DelSafePanic(PChar('Heap R/W check failed in test command'#0), PChar('shell'#0), 597);
   end;
   FreeMem(blk);
   ShellWriteBothLn(PChar('[OK] PMM (1x 4 KB frame) + Heap (128 B) verified live.'#0));
@@ -1477,13 +1605,13 @@ begin
     maxOut := 47;
   end;
   rawLen := Int32(rawSpan.len);
-  isAbs := ((rawLen > 0) and (DelSafeSpanAt_UInt8(rawSpan, PtrUInt(0), PChar('shell'#0), 578)^ = 47));
+  isAbs := ((rawLen > 0) and (DelSafeSpanAt_UInt8(rawSpan, PtrUInt(0), PChar('shell'#0), 624)^ = 47));
   if (not isAbs) then
   begin
     i := 0;
     while ((i < ShellCwdLen) and (outLen < maxOut)) do
     begin
-      DelSafeSpanAt_UInt8(outBuf, PtrUInt(outLen), PChar('shell'#0), 583)^ := ShellCwd[i];
+      DelSafeSpanAt_UInt8(outBuf, PtrUInt(outLen), PChar('shell'#0), 629)^ := ShellCwd[i];
       outLen := (outLen + 1);
       i := (i + 1);
     end;
@@ -1491,20 +1619,20 @@ begin
   pos := 0;
   while (pos < rawLen) do
   begin
-    while ((pos < rawLen) and (DelSafeSpanAt_UInt8(rawSpan, PtrUInt(pos), PChar('shell'#0), 591)^ = 47)) do
+    while ((pos < rawLen) and (DelSafeSpanAt_UInt8(rawSpan, PtrUInt(pos), PChar('shell'#0), 637)^ = 47)) do
     begin
       pos := (pos + 1);
     end;
     segStart := pos;
-    while ((pos < rawLen) and (DelSafeSpanAt_UInt8(rawSpan, PtrUInt(pos), PChar('shell'#0), 595)^ <> 47)) do
+    while ((pos < rawLen) and (DelSafeSpanAt_UInt8(rawSpan, PtrUInt(pos), PChar('shell'#0), 641)^ <> 47)) do
     begin
       pos := (pos + 1);
     end;
     segLen := (pos - segStart);
     if (segLen > 0) then
     begin
-      isDot := ((segLen = 1) and (DelSafeSpanAt_UInt8(rawSpan, PtrUInt(segStart), PChar('shell'#0), 600)^ = 46));
-      isDotDot := (((segLen = 2) and (DelSafeSpanAt_UInt8(rawSpan, PtrUInt(segStart), PChar('shell'#0), 601)^ = 46)) and (DelSafeSpanAt_UInt8(rawSpan, PtrUInt((segStart + 1)), PChar('shell'#0), 601)^ = 46));
+      isDot := ((segLen = 1) and (DelSafeSpanAt_UInt8(rawSpan, PtrUInt(segStart), PChar('shell'#0), 646)^ = 46));
+      isDotDot := (((segLen = 2) and (DelSafeSpanAt_UInt8(rawSpan, PtrUInt(segStart), PChar('shell'#0), 647)^ = 46)) and (DelSafeSpanAt_UInt8(rawSpan, PtrUInt((segStart + 1)), PChar('shell'#0), 647)^ = 46));
       if isDot then
       begin
       end
@@ -1512,7 +1640,7 @@ begin
       begin
         if isDotDot then
         begin
-          while ((outLen > 0) and (DelSafeSpanAt_UInt8(outBuf, PtrUInt((outLen - 1)), PChar('shell'#0), 605)^ <> 47)) do
+          while ((outLen > 0) and (DelSafeSpanAt_UInt8(outBuf, PtrUInt((outLen - 1)), PChar('shell'#0), 651)^ <> 47)) do
           begin
             outLen := (outLen - 1);
           end;
@@ -1525,13 +1653,13 @@ begin
         begin
           if ((outLen > 0) and (outLen < maxOut)) then
           begin
-            DelSafeSpanAt_UInt8(outBuf, PtrUInt(outLen), PChar('shell'#0), 613)^ := 47;
+            DelSafeSpanAt_UInt8(outBuf, PtrUInt(outLen), PChar('shell'#0), 659)^ := 47;
             outLen := (outLen + 1);
           end;
           i := 0;
           while ((i < segLen) and (outLen < maxOut)) do
           begin
-            DelSafeSpanAt_UInt8(outBuf, PtrUInt(outLen), PChar('shell'#0), 618)^ := DelSafeSpanAt_UInt8(rawSpan, PtrUInt((segStart + i)), PChar('shell'#0), 618)^;
+            DelSafeSpanAt_UInt8(outBuf, PtrUInt(outLen), PChar('shell'#0), 664)^ := DelSafeSpanAt_UInt8(rawSpan, PtrUInt((segStart + i)), PChar('shell'#0), 664)^;
             outLen := (outLen + 1);
             i := (i + 1);
           end;
@@ -1682,7 +1810,7 @@ begin
     Exit;
   end;
   pathLen := ShellResolvePath(argSpan, DelSafeMakeSpan_UInt8(@((pathBuf)[0]), PtrUInt(Length(pathBuf))));
-  nodeIdx := VfsFindBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pathBuf)[0]), PtrUInt(Length(pathBuf))), Int64(0), Int64(pathLen), PChar('shell'#0), 739)));
+  nodeIdx := VfsFindBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pathBuf)[0]), PtrUInt(Length(pathBuf))), Int64(0), Int64(pathLen), PChar('shell'#0), 785)));
   if ((nodeIdx < 0) or VfsIsDir(nodeIdx)) then
   begin
     ShellWriteBothLn(PChar('File not found in VFS.'#0));
@@ -1756,7 +1884,7 @@ begin
     ShellWriteBothLn(PChar('Invalid directory name.'#0));
     Exit;
   end;
-  if (VfsCreateDir(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pathBuf)[0]), PtrUInt(Length(pathBuf))), Int64(0), Int64(pathLen), PChar('shell'#0), 799))) < 0) then
+  if (VfsCreateDir(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pathBuf)[0]), PtrUInt(Length(pathBuf))), Int64(0), Int64(pathLen), PChar('shell'#0), 845))) < 0) then
   begin
     ShellWriteBothLn(PChar('Failed to create directory.'#0));
     Exit;
@@ -1783,7 +1911,7 @@ begin
     ShellCwdLen := 0;
     Exit;
   end;
-  nodeIdx := VfsFindBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pathBuf)[0]), PtrUInt(Length(pathBuf))), Int64(0), Int64(pathLen), PChar('shell'#0), 822)));
+  nodeIdx := VfsFindBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pathBuf)[0]), PtrUInt(Length(pathBuf))), Int64(0), Int64(pathLen), PChar('shell'#0), 868)));
   if ((nodeIdx < 0) or (not VfsIsDir(nodeIdx))) then
   begin
     ShellWriteBothLn(PChar('Directory not found.'#0));
@@ -1818,7 +1946,7 @@ begin
   end;
   oldLen := ShellResolvePath(oldTok, DelSafeMakeSpan_UInt8(@((oldBuf)[0]), PtrUInt(Length(oldBuf))));
   newLen := ShellResolvePath(newTok, DelSafeMakeSpan_UInt8(@((newBuf)[0]), PtrUInt(Length(newBuf))));
-  if VfsRename(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((oldBuf)[0]), PtrUInt(Length(oldBuf))), Int64(0), Int64(oldLen), PChar('shell'#0), 850)), vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((newBuf)[0]), PtrUInt(Length(newBuf))), Int64(0), Int64(newLen), PChar('shell'#0), 850))) then
+  if VfsRename(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((oldBuf)[0]), PtrUInt(Length(oldBuf))), Int64(0), Int64(oldLen), PChar('shell'#0), 896)), vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((newBuf)[0]), PtrUInt(Length(newBuf))), Int64(0), Int64(newLen), PChar('shell'#0), 896))) then
   begin
     ShellWriteBothLn(PChar('[DISKFS] Entry renamed.'#0));
   end
@@ -1882,7 +2010,7 @@ begin
       Exit;
     end;
     pathLen := ShellResolvePath(argSpan, DelSafeMakeSpan_UInt8(@((pathBuf)[0]), PtrUInt(Length(pathBuf))));
-    nodeIdx := VfsFindBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pathBuf)[0]), PtrUInt(Length(pathBuf))), Int64(0), Int64(pathLen), PChar('shell'#0), 898)));
+    nodeIdx := VfsFindBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pathBuf)[0]), PtrUInt(Length(pathBuf))), Int64(0), Int64(pathLen), PChar('shell'#0), 944)));
     if ((nodeIdx < 0) or VfsIsDir(nodeIdx)) then
     begin
       ShellWriteBothLn(PChar('File not found in VFS.'#0));
@@ -1982,7 +2110,7 @@ begin
     Exit;
   end;
   pathLen := ShellResolvePath(elfTok, DelSafeMakeSpan_UInt8(@((pathBuf)[0]), PtrUInt(Length(pathBuf))));
-  tid := Elf64SpawnFromVfsWithArgs(elf64.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pathBuf)[0]), PtrUInt(Length(pathBuf))), Int64(0), Int64(pathLen), PChar('shell'#0), 990)), elf64.TDelSafeSpan_UInt8(progArgs));
+  tid := Elf64SpawnFromVfsWithArgs(elf64.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pathBuf)[0]), PtrUInt(Length(pathBuf))), Int64(0), Int64(pathLen), PChar('shell'#0), 1036)), elf64.TDelSafeSpan_UInt8(progArgs));
   if (tid <= 0) then
   begin
     tid := Elf64SpawnFromVfsWithArgs(elf64.TDelSafeSpan_UInt8(elfTok), elf64.TDelSafeSpan_UInt8(progArgs));
@@ -2026,7 +2154,7 @@ begin
   end;
   SchedReapFinished();
   pathLen := ShellResolvePath(elfTok, DelSafeMakeSpan_UInt8(@((pathBuf)[0]), PtrUInt(Length(pathBuf))));
-  tid := Elf64SpawnFromVfsWithArgs(elf64.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pathBuf)[0]), PtrUInt(Length(pathBuf))), Int64(0), Int64(pathLen), PChar('shell'#0), 1031)), elf64.TDelSafeSpan_UInt8(progArgs));
+  tid := Elf64SpawnFromVfsWithArgs(elf64.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pathBuf)[0]), PtrUInt(Length(pathBuf))), Int64(0), Int64(pathLen), PChar('shell'#0), 1077)), elf64.TDelSafeSpan_UInt8(progArgs));
   if (tid <= 0) then
   begin
     tid := Elf64SpawnFromVfsWithArgs(elf64.TDelSafeSpan_UInt8(elfTok), elf64.TDelSafeSpan_UInt8(progArgs));
@@ -2065,7 +2193,7 @@ begin
   elfNameBuf[5] := 101;
   elfNameBuf[6] := 108;
   elfNameBuf[7] := 102;
-  tid := Elf64SpawnFromVfsWithArgs(elf64.TDelSafeSpan_UInt8(DelSafeMakeSpan_UInt8(@((elfNameBuf)[0]), PtrUInt(Length(elfNameBuf)))), elf64.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pathBuf)[0]), PtrUInt(Length(pathBuf))), Int64(0), Int64(pathLen), PChar('shell'#0), 1068)));
+  tid := Elf64SpawnFromVfsWithArgs(elf64.TDelSafeSpan_UInt8(DelSafeMakeSpan_UInt8(@((elfNameBuf)[0]), PtrUInt(Length(elfNameBuf)))), elf64.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pathBuf)[0]), PtrUInt(Length(pathBuf))), Int64(0), Int64(pathLen), PChar('shell'#0), 1114)));
   if (tid <= 0) then
   begin
     ShellWriteBothLn(PChar('Failed to load edit.elf from VFS.'#0));
@@ -2129,6 +2257,527 @@ begin
   end;
 end;
 
+procedure ShellCmdSasm(const argSpan: TDelSafeSpan_UInt8);
+var
+  elfNameBuf: array[0..7] of UInt8;
+  tid: Int32;
+  code: Int32;
+begin
+  FillChar(elfNameBuf, SizeOf(elfNameBuf), 0);
+  if (Int32(argSpan.len) = 0) then
+  begin
+    ShellWriteBothLn(PChar('Usage: sasm <src.s> [out.elf | out.sobj]'#0));
+    Exit;
+  end;
+  elfNameBuf[0] := 115;
+  elfNameBuf[1] := 97;
+  elfNameBuf[2] := 115;
+  elfNameBuf[3] := 109;
+  elfNameBuf[4] := 46;
+  elfNameBuf[5] := 101;
+  elfNameBuf[6] := 108;
+  elfNameBuf[7] := 102;
+  tid := Elf64SpawnFromVfsWithArgs(elf64.TDelSafeSpan_UInt8(DelSafeMakeSpan_UInt8(@((elfNameBuf)[0]), PtrUInt(Length(elfNameBuf)))), elf64.TDelSafeSpan_UInt8(argSpan));
+  if (tid <= 0) then
+  begin
+    ShellWriteBothLn(PChar('Failed to load sasm.elf from VFS.'#0));
+    Exit;
+  end;
+  while (SchedGetTaskState(tid) <> TASK_FINISHED) do
+  begin
+    TaskYield();
+    HaltCpu();
+  end;
+  code := SchedGetTaskExitCode(tid);
+  SchedReapFinished();
+  if (code <> 0) then
+  begin
+    ShellWriteBothStr(PChar('[SASM] Failed (exit='#0));
+    ShellWriteBothDec(UInt64(code));
+    ShellWriteBothLn(PChar(').'#0));
+  end;
+end;
+
+procedure ShellCmdSlink(const argSpan: TDelSafeSpan_UInt8);
+var
+  elfNameBuf: array[0..8] of UInt8;
+  tid: Int32;
+  code: Int32;
+begin
+  FillChar(elfNameBuf, SizeOf(elfNameBuf), 0);
+  if (Int32(argSpan.len) = 0) then
+  begin
+    ShellWriteBothLn(PChar('Usage: slink <in1.sobj> [in2.sobj ...] <out.elf>'#0));
+    Exit;
+  end;
+  elfNameBuf[0] := 115;
+  elfNameBuf[1] := 108;
+  elfNameBuf[2] := 105;
+  elfNameBuf[3] := 110;
+  elfNameBuf[4] := 107;
+  elfNameBuf[5] := 46;
+  elfNameBuf[6] := 101;
+  elfNameBuf[7] := 108;
+  elfNameBuf[8] := 102;
+  tid := Elf64SpawnFromVfsWithArgs(elf64.TDelSafeSpan_UInt8(DelSafeMakeSpan_UInt8(@((elfNameBuf)[0]), PtrUInt(Length(elfNameBuf)))), elf64.TDelSafeSpan_UInt8(argSpan));
+  if (tid <= 0) then
+  begin
+    ShellWriteBothLn(PChar('Failed to load slink.elf from VFS.'#0));
+    Exit;
+  end;
+  while (SchedGetTaskState(tid) <> TASK_FINISHED) do
+  begin
+    TaskYield();
+    HaltCpu();
+  end;
+  code := SchedGetTaskExitCode(tid);
+  SchedReapFinished();
+  if (code <> 0) then
+  begin
+    ShellWriteBothStr(PChar('[SLINK] Failed (exit='#0));
+    ShellWriteBothDec(UInt64(code));
+    ShellWriteBothLn(PChar(').'#0));
+  end;
+end;
+
+procedure ShellCmdBeep(const argSpan: TDelSafeSpan_UInt8);
+var
+  hz: UInt32;
+  ms: UInt32;
+  pos: Int32;
+  len: Int32;
+  tok1: UInt64;
+  tok2: UInt64;
+  hasTok1: Boolean;
+  hasTok2: Boolean;
+  b: UInt8;
+begin
+  hz := 440;
+  ms := 120;
+  len := Int32(argSpan.len);
+  pos := 0;
+  while ((pos < len) and (DelSafeSpanAt_UInt8(argSpan, PtrUInt(pos), PChar('shell'#0), 1255)^ = 32)) do
+  begin
+    pos := (pos + 1);
+  end;
+  tok1 := 0;
+  hasTok1 := false;
+  while (((pos < len) and (DelSafeSpanAt_UInt8(argSpan, PtrUInt(pos), PChar('shell'#0), 1258)^ >= 48)) and (DelSafeSpanAt_UInt8(argSpan, PtrUInt(pos), PChar('shell'#0), 1258)^ <= 57)) do
+  begin
+    b := DelSafeSpanAt_UInt8(argSpan, PtrUInt(pos), PChar('shell'#0), 1259)^;
+    tok1 := ((tok1 * 10) + UInt64((b - 48)));
+    hasTok1 := true;
+    pos := (pos + 1);
+  end;
+  if hasTok1 then
+  begin
+    hz := UInt32(tok1);
+  end;
+  while ((pos < len) and (DelSafeSpanAt_UInt8(argSpan, PtrUInt(pos), PChar('shell'#0), 1268)^ = 32)) do
+  begin
+    pos := (pos + 1);
+  end;
+  tok2 := 0;
+  hasTok2 := false;
+  while (((pos < len) and (DelSafeSpanAt_UInt8(argSpan, PtrUInt(pos), PChar('shell'#0), 1271)^ >= 48)) and (DelSafeSpanAt_UInt8(argSpan, PtrUInt(pos), PChar('shell'#0), 1271)^ <= 57)) do
+  begin
+    b := DelSafeSpanAt_UInt8(argSpan, PtrUInt(pos), PChar('shell'#0), 1272)^;
+    tok2 := ((tok2 * 10) + UInt64((b - 48)));
+    hasTok2 := true;
+    pos := (pos + 1);
+  end;
+  if hasTok2 then
+  begin
+    ms := UInt32(tok2);
+  end;
+  if (hz = 0) then
+  begin
+    SpeakerStop();
+    ShellWriteBothLn(PChar('[SPEAKER] Silenced.'#0));
+    Exit;
+  end;
+  if (hz < SPEAKER_MIN_HZ) then
+  begin
+    hz := SPEAKER_MIN_HZ;
+  end;
+  if (hz > SPEAKER_MAX_HZ) then
+  begin
+    hz := SPEAKER_MAX_HZ;
+  end;
+  if (ms < 10) then
+  begin
+    ms := 10;
+  end;
+  if (ms > SPEAKER_MAX_MS) then
+  begin
+    ms := SPEAKER_MAX_MS;
+  end;
+  SpeakerBeep(hz, ms);
+  ShellWriteBothStr(PChar('[SPEAKER] Beep '#0));
+  ShellWriteBothDec(UInt64(hz));
+  ShellWriteBothStr(PChar(' Hz ('#0));
+  ShellWriteBothDec(UInt64(ms));
+  ShellWriteBothLn(PChar(' ms).'#0));
+end;
+
+procedure ShellCmdPlay(const argSpan: TDelSafeSpan_UInt8);
+var
+  trimmed: TDelSafeSpan_UInt8;
+  pathBuf: array[0..63] of UInt8;
+  pathLen: Int32;
+  nodeIdx: Int32;
+  fSize: PtrUInt;
+  got: PtrUInt;
+  i: Int32;
+begin
+  trimmed := Default(TDelSafeSpan_UInt8);
+  FillChar(pathBuf, SizeOf(pathBuf), 0);
+  trimmed := ShellTrimSpan(argSpan);
+  if ((Int32(trimmed.len) = 0) or ShellSpanEqualsCStr(trimmed, PChar('stop'#0))) then
+  begin
+    Ac97Stop();
+    ShellWriteBothLn(PChar('[AC97] Playback stopped.'#0));
+    Exit;
+  end;
+  if (not Ac97IsPresent()) then
+  begin
+    ShellWriteBothLn(PChar('[AC97] Intel AC97 audio device not present.'#0));
+    Exit;
+  end;
+  pathLen := ShellResolvePath(trimmed, DelSafeMakeSpan_UInt8(@((pathBuf)[0]), PtrUInt(Length(pathBuf))));
+  nodeIdx := VfsFindBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pathBuf)[0]), PtrUInt(Length(pathBuf))), Int64(0), Int64(pathLen), PChar('shell'#0), 1322)));
+  if ((nodeIdx < 0) or VfsIsDir(nodeIdx)) then
+  begin
+    ShellWriteBothLn(PChar('[AC97] WAV file not found in VFS.'#0));
+    Exit;
+  end;
+  fSize := VfsGetNodeSize(nodeIdx);
+  if ((fSize < 44) or (fSize > 32768)) then
+  begin
+    ShellWriteBothLn(PChar('[AC97] Unsupported WAV size (expected 44..32768 bytes).'#0));
+    Exit;
+  end;
+  // unsafe block
+  begin
+    got := VfsRead(nodeIdx, 0, PUInt8(PtrUInt(PtrUInt((@ShellWavBuf[0])))), fSize);
+  end;
+  if (got < 44) then
+  begin
+    ShellWriteBothLn(PChar('[AC97] Failed to read WAV file.'#0));
+    Exit;
+  end;
+  // unsafe block
+  begin
+    if (not Ac97PlayWavBuffer(PtrUInt((@ShellWavBuf[0])), Int32(got))) then
+    begin
+      ShellWriteBothLn(PChar('[AC97] Invalid or unsupported PCM WAV file.'#0));
+      Exit;
+    end;
+  end;
+  ShellWriteBothStr(PChar('[AC97] Playing '#0));
+  i := 0;
+  while (i < pathLen) do
+  begin
+    ShellWriteBothChar(Char(Byte(pathBuf[i])));
+    i := (i + 1);
+  end;
+  ShellWriteBothStr(PChar(' ('#0));
+  ShellWriteBothDec(UInt64(Ac97GetSampleRate()));
+  ShellWriteBothStr(PChar(' Hz, '#0));
+  ShellWriteBothDec(UInt64(Ac97GetLastSamples()));
+  ShellWriteBothLn(PChar(' samples).'#0));
+end;
+
+procedure ShellCmdFw(const argSpan: TDelSafeSpan_UInt8);
+var
+  trimmed: TDelSafeSpan_UInt8;
+  st: TFwStats;
+  rl: TFwRule;
+  i: Int32;
+  idx: Int32;
+begin
+  trimmed := Default(TDelSafeSpan_UInt8);
+  trimmed := ShellTrimSpan(argSpan);
+  if ShellSpanEqualsCStr(trimmed, PChar('on'#0)) then
+  begin
+    FwSetEnabled(true);
+    ShellWriteBothLn(PChar('[FW] Firewall enabled.'#0));
+    Exit;
+  end
+  else
+  begin
+    if ShellSpanEqualsCStr(trimmed, PChar('off'#0)) then
+    begin
+      FwSetEnabled(false);
+      ShellWriteBothLn(PChar('[FW] Firewall disabled.'#0));
+      Exit;
+    end
+    else
+    begin
+      if ShellSpanEqualsCStr(trimmed, PChar('clear'#0)) then
+      begin
+        FwClearRules();
+        ShellWriteBothLn(PChar('[FW] All firewall rules and logs cleared.'#0));
+        Exit;
+      end
+      else
+      begin
+        if ShellSpanEqualsCStr(trimmed, PChar('deny-icmp'#0)) then
+        begin
+          idx := FwAddRule(FW_DIR_OUT, FW_PROTO_ICMP, FW_ACT_DENY, 0, 0, 0, 0, 0);
+          if (idx >= 0) then
+          begin
+            ShellWriteBothStr(PChar('[FW] Added rule #'#0));
+            ShellWriteBothDec(UInt64(idx));
+            ShellWriteBothLn(PChar(': OUT ICMP DENY.'#0));
+          end
+          else
+          begin
+            ShellWriteBothLn(PChar('[FW] Rule table full.'#0));
+          end;
+          Exit;
+        end
+        else
+        begin
+          if ShellSpanEqualsCStr(trimmed, PChar('deny-http'#0)) then
+          begin
+            idx := FwAddRule(FW_DIR_OUT, FW_PROTO_TCP, FW_ACT_DENY, 0, 0, 0, 0, 80);
+            if (idx >= 0) then
+            begin
+              ShellWriteBothStr(PChar('[FW] Added rule #'#0));
+              ShellWriteBothDec(UInt64(idx));
+              ShellWriteBothLn(PChar(': OUT TCP port 80 DENY.'#0));
+            end
+            else
+            begin
+              ShellWriteBothLn(PChar('[FW] Rule table full.'#0));
+            end;
+            Exit;
+          end;
+        end;
+      end;
+    end;
+  end;
+  // unsafe block
+  begin
+    FwGetStats((@st));
+  end;
+  ShellWriteBothStr(PChar('[FW] enabled='#0));
+  ShellWriteBothDec(UInt64(st.enabled));
+  ShellWriteBothStr(PChar(' rules='#0));
+  ShellWriteBothDec(UInt64(st.ruleCount));
+  ShellWriteBothStr(PChar(' allowed='#0));
+  ShellWriteBothDec(st.allowedPkts);
+  ShellWriteBothStr(PChar(' dropped='#0));
+  ShellWriteBothDec(st.droppedPkts);
+  ShellWriteBothNewLine();
+  i := 0;
+  while (i < FW_MAX_RULES) do
+  begin
+    // unsafe block
+    begin
+      if FwGetRule(i, (@rl)) then
+      begin
+        ShellWriteBothStr(PChar('  #'#0));
+        ShellWriteBothDec(UInt64(i));
+        ShellWriteBothStr(PChar(' dir='#0));
+        ShellWriteBothDec(UInt64(rl.dir));
+        ShellWriteBothStr(PChar(' proto='#0));
+        ShellWriteBothDec(UInt64(rl.proto));
+        ShellWriteBothStr(PChar(' act='#0));
+        if (rl.action = FW_ACT_DENY) then
+        begin
+          ShellWriteBothStr(PChar('DENY'#0));
+        end
+        else
+        begin
+          ShellWriteBothStr(PChar('ALLOW'#0));
+        end;
+        ShellWriteBothStr(PChar(' port='#0));
+        ShellWriteBothDec(UInt64(rl.port));
+        ShellWriteBothStr(PChar(' hits='#0));
+        ShellWriteBothDec(UInt64(rl.hits));
+        ShellWriteBothNewLine();
+      end;
+    end;
+    i := (i + 1);
+  end;
+end;
+
+procedure ShellCmdSpkg(const argSpan: TDelSafeSpan_UInt8);
+var
+  elfBuf: array[0..15] of UInt8;
+  ccBuf: array[0..15] of UInt8;
+  ccArgs: array[0..31] of UInt8;
+  eLen: Int32;
+  cLen: Int32;
+  aLen: Int32;
+  tid: Int32;
+  guard: Int32;
+begin
+  FillChar(elfBuf, SizeOf(elfBuf), 0);
+  FillChar(ccBuf, SizeOf(ccBuf), 0);
+  FillChar(ccArgs, SizeOf(ccArgs), 0);
+  eLen := ShellLoadTestSpan(DelSafeMakeSpan_UInt8(@((elfBuf)[0]), PtrUInt(Length(elfBuf))), PChar('spkg.elf'#0));
+  if (VfsFindBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((elfBuf)[0]), PtrUInt(Length(elfBuf))), Int64(0), Int64(eLen), PChar('shell'#0), 1453))) < 0) then
+  begin
+    cLen := ShellLoadTestSpan(DelSafeMakeSpan_UInt8(@((ccBuf)[0]), PtrUInt(Length(ccBuf))), PChar('delscc.elf'#0));
+    aLen := ShellLoadTestSpan(DelSafeMakeSpan_UInt8(@((ccArgs)[0]), PtrUInt(Length(ccArgs))), PChar('spkg.dels spkg.elf'#0));
+    tid := Elf64SpawnFromVfsWithArgs(elf64.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((ccBuf)[0]), PtrUInt(Length(ccBuf))), Int64(0), Int64(cLen), PChar('shell'#0), 1457)), elf64.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((ccArgs)[0]), PtrUInt(Length(ccArgs))), Int64(0), Int64(aLen), PChar('shell'#0), 1458)));
+    if (tid <= 0) then
+    begin
+      ShellWriteBothLn(PChar('[SPKG] Failed to spawn delscc.elf.'#0));
+      Exit;
+    end;
+    guard := 0;
+    while ((SchedGetTaskState(tid) <> TASK_FINISHED) and (guard < 2400)) do
+    begin
+      HaltCpu();
+      guard := (guard + 1);
+    end;
+    if (SchedGetTaskExitCode(tid) <> 0) then
+    begin
+      SchedReapFinished();
+      ShellWriteBothLn(PChar('[SPKG] Failed to compile spkg.dels.'#0));
+      Exit;
+    end;
+    SchedReapFinished();
+  end;
+  tid := Elf64SpawnFromVfsWithArgs(elf64.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((elfBuf)[0]), PtrUInt(Length(elfBuf))), Int64(0), Int64(eLen), PChar('shell'#0), 1476)), elf64.TDelSafeSpan_UInt8(argSpan));
+  if (tid <= 0) then
+  begin
+    ShellWriteBothLn(PChar('[SPKG] Failed to launch spkg.elf.'#0));
+    Exit;
+  end;
+  guard := 0;
+  while ((SchedGetTaskState(tid) <> TASK_FINISHED) and (guard < 4000)) do
+  begin
+    HaltCpu();
+    guard := (guard + 1);
+  end;
+  SchedReapFinished();
+end;
+
+procedure ShellCmdSvcctl(const argSpan: TDelSafeSpan_UInt8);
+var
+  trimmed: TDelSafeSpan_UInt8;
+  tLen: Int32;
+  tokBuf: array[0..15] of UInt8;
+  tokLen: Int32;
+  elfBuf: array[0..15] of UInt8;
+  ccBuf: array[0..15] of UInt8;
+  ccArgs: array[0..39] of UInt8;
+  runArgsBuf: array[0..63] of UInt8;
+  eLen: Int32;
+  cLen: Int32;
+  aLen: Int32;
+  rLen: Int32;
+  isDaemonCmd: Boolean;
+  tid: Int32;
+  guard: Int32;
+  i: Int32;
+begin
+  trimmed := Default(TDelSafeSpan_UInt8);
+  FillChar(tokBuf, SizeOf(tokBuf), 0);
+  FillChar(elfBuf, SizeOf(elfBuf), 0);
+  FillChar(ccBuf, SizeOf(ccBuf), 0);
+  FillChar(ccArgs, SizeOf(ccArgs), 0);
+  FillChar(runArgsBuf, SizeOf(runArgsBuf), 0);
+  trimmed := ShellTrimSpan(argSpan);
+  tLen := Int32(trimmed.len);
+  if (tLen <= 0) then
+  begin
+    ShellWriteBothLn(PChar('Usage: svcctl <list|status|start|stop|restart|logs|boot|tick|stop-all> [name]'#0));
+    Exit;
+  end;
+  tokLen := 0;
+  while ((((tokLen < tLen) and (tokLen < 15)) and (DelSafeSpanAt_UInt8(trimmed, PtrUInt(tokLen), PChar('shell'#0), 1515)^ <> 32)) and (DelSafeSpanAt_UInt8(trimmed, PtrUInt(tokLen), PChar('shell'#0), 1515)^ <> 9)) do
+  begin
+    tokBuf[tokLen] := DelSafeSpanAt_UInt8(trimmed, PtrUInt(tokLen), PChar('shell'#0), 1516)^;
+    tokLen := (tokLen + 1);
+  end;
+  isDaemonCmd := false;
+  rLen := 0;
+  if ShellSpanEqualsCStr(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((tokBuf)[0]), PtrUInt(Length(tokBuf))), Int64(0), Int64(tokLen), PChar('shell'#0), 1522), PChar('boot'#0)) then
+  begin
+    isDaemonCmd := true;
+    rLen := ShellLoadTestSpan(DelSafeMakeSpan_UInt8(@((runArgsBuf)[0]), PtrUInt(Length(runArgsBuf))), PChar('--boot'#0));
+  end
+  else
+  begin
+    if ShellSpanEqualsCStr(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((tokBuf)[0]), PtrUInt(Length(tokBuf))), Int64(0), Int64(tokLen), PChar('shell'#0), 1525), PChar('tick'#0)) then
+    begin
+      isDaemonCmd := true;
+      rLen := ShellLoadTestSpan(DelSafeMakeSpan_UInt8(@((runArgsBuf)[0]), PtrUInt(Length(runArgsBuf))), PChar('--tick'#0));
+    end
+    else
+    begin
+      if ShellSpanEqualsCStr(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((tokBuf)[0]), PtrUInt(Length(tokBuf))), Int64(0), Int64(tokLen), PChar('shell'#0), 1528), PChar('stop-all'#0)) then
+      begin
+        isDaemonCmd := true;
+        rLen := ShellLoadTestSpan(DelSafeMakeSpan_UInt8(@((runArgsBuf)[0]), PtrUInt(Length(runArgsBuf))), PChar('--stop-all'#0));
+      end;
+    end;
+  end;
+  if isDaemonCmd then
+  begin
+    eLen := ShellLoadTestSpan(DelSafeMakeSpan_UInt8(@((elfBuf)[0]), PtrUInt(Length(elfBuf))), PChar('safirad.elf'#0));
+    aLen := ShellLoadTestSpan(DelSafeMakeSpan_UInt8(@((ccArgs)[0]), PtrUInt(Length(ccArgs))), PChar('safirad.dels safirad.elf'#0));
+  end
+  else
+  begin
+    eLen := ShellLoadTestSpan(DelSafeMakeSpan_UInt8(@((elfBuf)[0]), PtrUInt(Length(elfBuf))), PChar('svcctl.elf'#0));
+    aLen := ShellLoadTestSpan(DelSafeMakeSpan_UInt8(@((ccArgs)[0]), PtrUInt(Length(ccArgs))), PChar('svcctl.dels svcctl.elf'#0));
+    rLen := tLen;
+    if (rLen > 63) then
+    begin
+      rLen := 63;
+    end;
+    i := 0;
+    while (i < rLen) do
+    begin
+      runArgsBuf[i] := DelSafeSpanAt_UInt8(trimmed, PtrUInt(i), PChar('shell'#0), 1543)^;
+      i := (i + 1);
+    end;
+  end;
+  if (VfsFindBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((elfBuf)[0]), PtrUInt(Length(elfBuf))), Int64(0), Int64(eLen), PChar('shell'#0), 1548))) < 0) then
+  begin
+    cLen := ShellLoadTestSpan(DelSafeMakeSpan_UInt8(@((ccBuf)[0]), PtrUInt(Length(ccBuf))), PChar('delscc.elf'#0));
+    tid := Elf64SpawnFromVfsWithArgs(elf64.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((ccBuf)[0]), PtrUInt(Length(ccBuf))), Int64(0), Int64(cLen), PChar('shell'#0), 1551)), elf64.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((ccArgs)[0]), PtrUInt(Length(ccArgs))), Int64(0), Int64(aLen), PChar('shell'#0), 1552)));
+    if (tid <= 0) then
+    begin
+      ShellWriteBothLn(PChar('[SVCCTL] Failed to spawn delscc.elf.'#0));
+      Exit;
+    end;
+    guard := 0;
+    while ((SchedGetTaskState(tid) <> TASK_FINISHED) and (guard < 2400)) do
+    begin
+      HaltCpu();
+      guard := (guard + 1);
+    end;
+    if (SchedGetTaskExitCode(tid) <> 0) then
+    begin
+      SchedReapTask(tid);
+      ShellWriteBothLn(PChar('[SVCCTL] Failed to compile service tool.'#0));
+      Exit;
+    end;
+    SchedReapTask(tid);
+  end;
+  tid := Elf64SpawnFromVfsWithArgs(elf64.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((elfBuf)[0]), PtrUInt(Length(elfBuf))), Int64(0), Int64(eLen), PChar('shell'#0), 1571)), elf64.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((runArgsBuf)[0]), PtrUInt(Length(runArgsBuf))), Int64(0), Int64(rLen), PChar('shell'#0), 1572)));
+  if (tid <= 0) then
+  begin
+    ShellWriteBothLn(PChar('[SVCCTL] Failed to launch service tool.'#0));
+    Exit;
+  end;
+  guard := 0;
+  while ((SchedGetTaskState(tid) <> TASK_FINISHED) and (guard < 4000)) do
+  begin
+    HaltCpu();
+    guard := (guard + 1);
+  end;
+  SchedReapTask(tid);
+end;
+
 procedure ShellCmdWrite(const argSpan: TDelSafeSpan_UInt8);
 var
   nameTok: TDelSafeSpan_UInt8;
@@ -2159,11 +2808,11 @@ begin
   end;
   for i := 0 to (textLen - 1) do
   begin
-    buf[i] := DelSafeSpanAt_UInt8(textSpan, PtrUInt(i), PChar('shell'#0), 1157)^;
+    buf[i] := DelSafeSpanAt_UInt8(textSpan, PtrUInt(i), PChar('shell'#0), 1609)^;
   end;
   // unsafe block
   begin
-    nodeIdx := VfsCreateAndWrite(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pathBuf)[0]), PtrUInt(Length(pathBuf))), Int64(0), Int64(pathLen), PChar('shell'#0), 1161)), PUInt8(PtrUInt(PtrUInt((@buf[0])))), PtrUInt(textLen));
+    nodeIdx := VfsCreateAndWrite(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pathBuf)[0]), PtrUInt(Length(pathBuf))), Int64(0), Int64(pathLen), PChar('shell'#0), 1613)), PUInt8(PtrUInt(PtrUInt((@buf[0])))), PtrUInt(textLen));
   end;
   if (nodeIdx < 0) then
   begin
@@ -2187,7 +2836,7 @@ begin
     Exit;
   end;
   pathLen := ShellResolvePath(argSpan, DelSafeMakeSpan_UInt8(@((pathBuf)[0]), PtrUInt(Length(pathBuf))));
-  if VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pathBuf)[0]), PtrUInt(Length(pathBuf))), Int64(0), Int64(pathLen), PChar('shell'#0), 1183))) then
+  if VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pathBuf)[0]), PtrUInt(Length(pathBuf))), Int64(0), Int64(pathLen), PChar('shell'#0), 1635))) then
   begin
     ShellWriteBothLn(PChar('[DISKFS] File removed.'#0));
   end
@@ -2241,13 +2890,13 @@ end;
 
 procedure ShellWriteIpv4(const ip: TDelSafeSpan_UInt8);
 begin
-  ShellWriteBothDec(UInt64(DelSafeSpanAt_UInt8(ip, PtrUInt(0), PChar('shell'#0), 1231)^));
+  ShellWriteBothDec(UInt64(DelSafeSpanAt_UInt8(ip, PtrUInt(0), PChar('shell'#0), 1683)^));
   ShellWriteBothChar('.');
-  ShellWriteBothDec(UInt64(DelSafeSpanAt_UInt8(ip, PtrUInt(1), PChar('shell'#0), 1233)^));
+  ShellWriteBothDec(UInt64(DelSafeSpanAt_UInt8(ip, PtrUInt(1), PChar('shell'#0), 1685)^));
   ShellWriteBothChar('.');
-  ShellWriteBothDec(UInt64(DelSafeSpanAt_UInt8(ip, PtrUInt(2), PChar('shell'#0), 1235)^));
+  ShellWriteBothDec(UInt64(DelSafeSpanAt_UInt8(ip, PtrUInt(2), PChar('shell'#0), 1687)^));
   ShellWriteBothChar('.');
-  ShellWriteBothDec(UInt64(DelSafeSpanAt_UInt8(ip, PtrUInt(3), PChar('shell'#0), 1237)^));
+  ShellWriteBothDec(UInt64(DelSafeSpanAt_UInt8(ip, PtrUInt(3), PChar('shell'#0), 1689)^));
 end;
 
 procedure ShellCmdNetInfo();
@@ -2267,7 +2916,7 @@ begin
     ShellWriteBothLn(PChar('E1000 NIC not detected.'#0));
     Exit;
   end;
-  E1000GetMac(DelSafeMakeSpan_UInt8(@((mac)[0]), PtrUInt(Length(mac))));
+  E1000GetMac(e1000.TDelSafeSpan_UInt8(DelSafeMakeSpan_UInt8(@((mac)[0]), PtrUInt(Length(mac)))));
   NetGetIp(net.TDelSafeSpan_UInt8(DelSafeMakeSpan_UInt8(@((ip)[0]), PtrUInt(Length(ip)))));
   NetGetGateway(net.TDelSafeSpan_UInt8(DelSafeMakeSpan_UInt8(@((gw)[0]), PtrUInt(Length(gw)))));
   NetGetDnsServer(net.TDelSafeSpan_UInt8(DelSafeMakeSpan_UInt8(@((dnsIp)[0]), PtrUInt(Length(dnsIp)))));
@@ -2661,6 +3310,219 @@ begin
   end;
 end;
 
+procedure ShellWriteDec2(const v: Int32);
+begin
+  ShellWriteBothChar(Char(Byte((48 + ((v div 10) mod 10)))));
+  ShellWriteBothChar(Char(Byte((48 + (v mod 10)))));
+end;
+
+function ShellParseSignedInt(const sp: TDelSafeSpan_UInt8; const outVal: PInt32): Boolean;
+var
+  i: Int32;
+  len: Int32;
+  neg: Boolean;
+  acc: Int32;
+  b: UInt8;
+begin
+  len := Int32(sp.len);
+  if (len <= 0) then
+  begin
+    Exit(false);
+  end;
+  i := 0;
+  neg := false;
+  if (DelSafeSpanAt_UInt8(sp, PtrUInt(0), PChar('shell'#0), 2070)^ = 45) then
+  begin
+    neg := true;
+    i := 1;
+  end
+  else
+  begin
+    if (DelSafeSpanAt_UInt8(sp, PtrUInt(0), PChar('shell'#0), 2073)^ = 43) then
+    begin
+      i := 1;
+    end;
+  end;
+  if (i >= len) then
+  begin
+    Exit(false);
+  end;
+  acc := 0;
+  while (i < len) do
+  begin
+    b := DelSafeSpanAt_UInt8(sp, PtrUInt(i), PChar('shell'#0), 2081)^;
+    if ((b < 48) or (b > 57)) then
+    begin
+      Exit(false);
+    end;
+    acc := ((acc * 10) + Int32((b - 48)));
+    i := (i + 1);
+  end;
+  if neg then
+  begin
+    acc := (- acc);
+  end;
+  // unsafe block
+  begin
+    outVal^ := acc;
+  end;
+  Exit(true);
+end;
+
+procedure ShellCmdDate();
+var
+  dt: TRtcDateTime;
+  tz: Int32;
+begin
+  // unsafe block
+  begin
+    RtcGetDateTime((@dt));
+  end;
+  ShellWriteBothDec(UInt64(dt.year));
+  ShellWriteBothChar('-');
+  ShellWriteDec2(Int32(dt.month));
+  ShellWriteBothChar('-');
+  ShellWriteDec2(Int32(dt.day));
+  ShellWriteBothChar(' ');
+  ShellWriteDec2(Int32(dt.hour));
+  ShellWriteBothChar(':');
+  ShellWriteDec2(Int32(dt.minute));
+  ShellWriteBothChar(':');
+  ShellWriteDec2(Int32(dt.second));
+  ShellWriteBothStr(PChar(' UTC'#0));
+  tz := RtcGetTzOffset();
+  if (tz >= 0) then
+  begin
+    ShellWriteBothChar('+');
+    ShellWriteDec2(tz);
+  end
+  else
+  begin
+    ShellWriteBothChar('-');
+    ShellWriteDec2((- tz));
+  end;
+  ShellWriteBothNewLine();
+end;
+
+procedure ShellCmdCal(const argSpan: TDelSafeSpan_UInt8);
+var
+  dt: TRtcDateTime;
+  mTok: TDelSafeSpan_UInt8;
+  yTok: TDelSafeSpan_UInt8;
+  month: Int32;
+  year: Int32;
+  firstDow: Int32;
+  daysInMon: Int32;
+  col: Int32;
+  d: Int32;
+begin
+  mTok := Default(TDelSafeSpan_UInt8);
+  yTok := Default(TDelSafeSpan_UInt8);
+  // unsafe block
+  begin
+    RtcGetDateTime((@dt));
+  end;
+  month := Int32(dt.month);
+  year := Int32(dt.year);
+  mTok := ShellFirstToken(argSpan);
+  if (Int32(mTok.len) > 0) then
+  begin
+    // unsafe block
+    begin
+      if (((not ShellParseSignedInt(mTok, (@month))) or (month < 1)) or (month > 12)) then
+      begin
+        ShellWriteBothLn(PChar('Usage: cal [1..12] [year]'#0));
+        Exit;
+      end;
+    end;
+    yTok := ShellFirstToken(ShellArgsAfterFirstToken(argSpan));
+    if (Int32(yTok.len) > 0) then
+    begin
+      // unsafe block
+      begin
+        if (((not ShellParseSignedInt(yTok, (@year))) or (year < 1900)) or (year > 2199)) then
+        begin
+          ShellWriteBothLn(PChar('Usage: cal [1..12] [1900..2199]'#0));
+          Exit;
+        end;
+      end;
+    end;
+  end;
+  ShellWriteBothStr(PChar('   '#0));
+  ShellWriteBothStr(RtcMonthName(month));
+  ShellWriteBothChar(' ');
+  ShellWriteBothDec(UInt64(year));
+  ShellWriteBothNewLine();
+  ShellWriteBothLn(PChar('Su Mo Tu We Th Fr Sa'#0));
+  firstDow := RtcDayOfWeek(year, month, 1);
+  daysInMon := RtcDaysInMonth(year, month);
+  col := 0;
+  while (col < firstDow) do
+  begin
+    ShellWriteBothStr(PChar('   '#0));
+    col := (col + 1);
+  end;
+  d := 1;
+  while (d <= daysInMon) do
+  begin
+    if (d < 10) then
+    begin
+      ShellWriteBothChar(' ');
+      ShellWriteBothChar(Char(Byte((48 + d))));
+    end
+    else
+    begin
+      ShellWriteDec2(d);
+    end;
+    col := (col + 1);
+    if ((col = 7) or (d = daysInMon)) then
+    begin
+      ShellWriteBothNewLine();
+      col := 0;
+    end
+    else
+    begin
+      ShellWriteBothChar(' ');
+    end;
+    d := (d + 1);
+  end;
+end;
+
+procedure ShellCmdTz(const argSpan: TDelSafeSpan_UInt8);
+var
+  tok: TDelSafeSpan_UInt8;
+  val: Int32;
+  tz: Int32;
+begin
+  tok := Default(TDelSafeSpan_UInt8);
+  tok := ShellFirstToken(argSpan);
+  if (Int32(tok.len) > 0) then
+  begin
+    // unsafe block
+    begin
+      if (not ShellParseSignedInt(tok, (@val))) then
+      begin
+        ShellWriteBothLn(PChar('Usage: tz [-12..+14]'#0));
+        Exit;
+      end;
+    end;
+    RtcSetTzOffset(val);
+  end;
+  tz := RtcGetTzOffset();
+  ShellWriteBothStr(PChar('Timezone offset: UTC'#0));
+  if (tz >= 0) then
+  begin
+    ShellWriteBothChar('+');
+    ShellWriteDec2(tz);
+  end
+  else
+  begin
+    ShellWriteBothChar('-');
+    ShellWriteDec2((- tz));
+  end;
+  ShellWriteBothNewLine();
+end;
+
 procedure ShellCmdMouse();
 begin
   ShellWriteBothStr(PChar('Mouse PS/2: present='#0));
@@ -2732,7 +3594,7 @@ begin
               end;
               ConsoleClear();
               ConsoleSetColor(COLOR_LIGHT_CYAN, COLOR_BLUE);
-              ConsoleWriteLn(PChar(' KERNEL SAFIRA v3.0 - Interactive Shell (Ring 0 + Ring 3 ELF64)'#0));
+              ConsoleWriteLn(PChar(' KERNEL SAFIRA v5.0 - Interactive Shell (Ring 0 + Ring 3 ELF64)'#0));
               ConsoleSetColor(COLOR_WHITE, COLOR_BLUE);
               Exit(true);
             end
@@ -2897,64 +3759,153 @@ begin
                                                       end
                                                       else
                                                       begin
-                                                        if (cmdId = CMD_NSLOOKUP) then
+                                                        if (cmdId = CMD_SASM) then
                                                         begin
                                                           argSpan := ShellArgsAfterFirstToken(trimmed);
-                                                          ShellCmdNslookup(argSpan);
+                                                          ShellCmdSasm(argSpan);
                                                           Exit(true);
                                                         end
                                                         else
                                                         begin
-                                                          if (cmdId = CMD_HTTPGET) then
+                                                          if (cmdId = CMD_SLINK) then
                                                           begin
                                                             argSpan := ShellArgsAfterFirstToken(trimmed);
-                                                            ShellCmdHttpGet(argSpan);
+                                                            ShellCmdSlink(argSpan);
                                                             Exit(true);
                                                           end
                                                           else
                                                           begin
-                                                            if (cmdId = CMD_STRESS) then
+                                                            if (cmdId = CMD_BEEP) then
                                                             begin
-                                                              ShellCmdStress();
+                                                              argSpan := ShellArgsAfterFirstToken(trimmed);
+                                                              ShellCmdBeep(argSpan);
                                                               Exit(true);
                                                             end
                                                             else
                                                             begin
-                                                              if (cmdId = CMD_GUI) then
+                                                              if (cmdId = CMD_PLAY) then
                                                               begin
-                                                                if ShellGuiCapActive then
-                                                                begin
-                                                                  ShellWriteBothLn(PChar('Already running in GUI mode.'#0));
-                                                                  Exit(true);
-                                                                end;
-                                                                ShellRegisterGuiHooks();
-                                                                WmRunInteractive();
-                                                                ConsoleSetColor(COLOR_LIGHT_CYAN, COLOR_BLUE);
-                                                                ConsoleWriteLn(PChar(' KERNEL SAFIRA v3.0 - Interactive Shell (Ring 0 + Ring 3 ELF64)'#0));
-                                                                ConsoleSetColor(COLOR_WHITE, COLOR_BLUE);
+                                                                argSpan := ShellArgsAfterFirstToken(trimmed);
+                                                                ShellCmdPlay(argSpan);
                                                                 Exit(true);
                                                               end
                                                               else
                                                               begin
-                                                                if (cmdId = CMD_MOUSE) then
+                                                                if (cmdId = CMD_FW) then
                                                                 begin
-                                                                  ShellCmdMouse();
+                                                                  argSpan := ShellArgsAfterFirstToken(trimmed);
+                                                                  ShellCmdFw(argSpan);
                                                                   Exit(true);
                                                                 end
                                                                 else
                                                                 begin
-                                                                  if (cmdId = CMD_SHUTDOWN) then
+                                                                  if (cmdId = CMD_SPKG) then
                                                                   begin
-                                                                    ShellWriteBothLn(PChar('Shutting down system via ACPI S5...'#0));
-                                                                    AcpiShutdown();
+                                                                    argSpan := ShellArgsAfterFirstToken(trimmed);
+                                                                    ShellCmdSpkg(argSpan);
+                                                                    Exit(true);
                                                                   end
                                                                   else
                                                                   begin
-                                                                    if (cmdId = CMD_REBOOT) then
+                                                                    if (cmdId = CMD_SVCCTL) then
                                                                     begin
-                                                                      ShellWriteBothLn(PChar('Rebooting system via 8042 controller...'#0));
-                                                                      OutPortB($64, $FE);
-                                                                      HaltForever();
+                                                                      argSpan := ShellArgsAfterFirstToken(trimmed);
+                                                                      ShellCmdSvcctl(argSpan);
+                                                                      Exit(true);
+                                                                    end
+                                                                    else
+                                                                    begin
+                                                                      if (cmdId = CMD_NSLOOKUP) then
+                                                                      begin
+                                                                        argSpan := ShellArgsAfterFirstToken(trimmed);
+                                                                        ShellCmdNslookup(argSpan);
+                                                                        Exit(true);
+                                                                      end
+                                                                      else
+                                                                      begin
+                                                                        if (cmdId = CMD_HTTPGET) then
+                                                                        begin
+                                                                          argSpan := ShellArgsAfterFirstToken(trimmed);
+                                                                          ShellCmdHttpGet(argSpan);
+                                                                          Exit(true);
+                                                                        end
+                                                                        else
+                                                                        begin
+                                                                          if (cmdId = CMD_STRESS) then
+                                                                          begin
+                                                                            ShellCmdStress();
+                                                                            Exit(true);
+                                                                          end
+                                                                          else
+                                                                          begin
+                                                                            if (cmdId = CMD_GUI) then
+                                                                            begin
+                                                                              if ShellGuiCapActive then
+                                                                              begin
+                                                                                ShellWriteBothLn(PChar('Already running in GUI mode.'#0));
+                                                                                Exit(true);
+                                                                              end;
+                                                                              ShellRegisterGuiHooks();
+                                                                              WmRunInteractive();
+                                                                              ConsoleSetColor(COLOR_LIGHT_CYAN, COLOR_BLUE);
+                                                                              ConsoleWriteLn(PChar(' KERNEL SAFIRA v5.0 - Interactive Shell (Ring 0 + Ring 3 ELF64)'#0));
+                                                                              ConsoleSetColor(COLOR_WHITE, COLOR_BLUE);
+                                                                              Exit(true);
+                                                                            end
+                                                                            else
+                                                                            begin
+                                                                              if (cmdId = CMD_MOUSE) then
+                                                                              begin
+                                                                                ShellCmdMouse();
+                                                                                Exit(true);
+                                                                              end
+                                                                              else
+                                                                              begin
+                                                                                if (cmdId = CMD_DATE) then
+                                                                                begin
+                                                                                  ShellCmdDate();
+                                                                                  Exit(true);
+                                                                                end
+                                                                                else
+                                                                                begin
+                                                                                  if (cmdId = CMD_CAL) then
+                                                                                  begin
+                                                                                    argSpan := ShellArgsAfterFirstToken(trimmed);
+                                                                                    ShellCmdCal(argSpan);
+                                                                                    Exit(true);
+                                                                                  end
+                                                                                  else
+                                                                                  begin
+                                                                                    if (cmdId = CMD_TZ) then
+                                                                                    begin
+                                                                                      argSpan := ShellArgsAfterFirstToken(trimmed);
+                                                                                      ShellCmdTz(argSpan);
+                                                                                      Exit(true);
+                                                                                    end
+                                                                                    else
+                                                                                    begin
+                                                                                      if (cmdId = CMD_SHUTDOWN) then
+                                                                                      begin
+                                                                                        ShellWriteBothLn(PChar('Shutting down system via ACPI S5...'#0));
+                                                                                        AcpiShutdown();
+                                                                                      end
+                                                                                      else
+                                                                                      begin
+                                                                                        if (cmdId = CMD_REBOOT) then
+                                                                                        begin
+                                                                                          ShellWriteBothLn(PChar('Rebooting system via 8042 controller...'#0));
+                                                                                          OutPortB($64, $FE);
+                                                                                          HaltForever();
+                                                                                        end;
+                                                                                      end;
+                                                                                    end;
+                                                                                  end;
+                                                                                end;
+                                                                              end;
+                                                                            end;
+                                                                          end;
+                                                                        end;
+                                                                      end;
                                                                     end;
                                                                   end;
                                                                 end;
@@ -3000,7 +3951,7 @@ begin
   i := 0;
   while ((s[i] <> #0) and (i < Int32(sp.len))) do
   begin
-    DelSafeSpanAt_UInt8(sp, PtrUInt(i), PChar('shell'#0), 1908)^ := UInt8(Ord(s[i]));
+    DelSafeSpanAt_UInt8(sp, PtrUInt(i), PChar('shell'#0), 2576)^ := UInt8(Ord(s[i]));
     i := (i + 1);
   end;
   Exit(i);

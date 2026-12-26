@@ -1,6 +1,6 @@
 # Syscalls (`int 0x80`) & Shell (`safira>`) Reference
 
-This guide documents the **User Mode <-> Kernel** interface (`int 0x80` syscall ABI, syscalls `1..23`) and all **33 commands** supported by the **Kernel Safira v2.0** interactive shell.
+This guide documents the **User Mode <-> Kernel** interface (`int 0x80` syscall ABI, syscalls `1..39`) and all **43 commands** supported by the **Kernel Safira v5.0** interactive shell.
 
 ---
 
@@ -30,17 +30,33 @@ This guide documents the **User Mode <-> Kernel** interface (`int 0x80` syscall 
 | `10` | `SYS_WRITE_FD` | `rdi = fd`, `rsi = bufAddr`, `rdx = len` | Writes to pipe and wakes blocked readers; if full, rewinds `rip -= 2` and blocks until space frees up. | Bytes written or `$FFFFFFFFFFFFFFFF` |
 | `11` | `SYS_CLOSE_FD` | `rdi = fd` | Marks pipe closed and wakes waiting readers/writers. | `0` or `$FFFFFFFFFFFFFFFF` |
 | `12` | `SYS_GET_ARGS` | `rdi = bufAddr`, `rsi = maxLen` | Copies up to `128` bytes of per-task command-line arguments passed via `exec <elf> [args]`. | Bytes copied or `$FFFFFFFFFFFFFFFF` |
-| `13` | `SYS_FILE_READ` | `rdi = name`, `rsi = nLen`, `rdx = dst`, `rcx = maxLen` | Reads up to `4096` bytes from a VFS file (`TarFS` or `SafiraFS`) into a validated user buffer. | Bytes read or `$FFFFFFFFFFFFFFFF` |
-| `14` | `SYS_FILE_WRITE` | `rdi = name`, `rsi = nLen`, `rdx = src`, `rcx = len` | Creates/overwrites up to `4096` bytes on persistent `SafiraFS` (refuses read-only `TarFS`). | Bytes written or `$FFFFFFFFFFFFFFFF` |
+| `13` | `SYS_FILE_READ` | `rdi = name`, `rsi = nLen`, `rdx = dst`, `rcx = maxLen` | Reads up to `32768` bytes from a VFS file (`TarFS` or `SafiraFS`) into a validated user buffer. | Bytes read or `$FFFFFFFFFFFFFFFF` |
+| `14` | `SYS_FILE_WRITE` | `rdi = name`, `rsi = nLen`, `rdx = src`, `rcx = len` | Creates/overwrites up to `32768` bytes on persistent `SafiraFS` (refuses read-only `TarFS`). | Bytes written or `$FFFFFFFFFFFFFFFF` |
 | `15` | `SYS_CONSOLE_CTRL` | `rdi = op`, `rsi = a1`, `rdx = a2` | Screen control: `0=clear`, `1=move(x,y)`, `2=color(fg,bg)`, `3=size(rows<<16\|cols)`, `4=char`, `5=screen-only buf`. | Result or `$FFFFFFFFFFFFFFFF` |
 | `16` | `SYS_FB_INFO` | `rdi = infoAddr` | Writes 6 `UInt32`s (`width`, `height`, `bpp`, `pitch`, `flags [bit0=active, bit1=double_buf]`, `0`) into a validated 24-byte user buffer. | `0` or `$FFFFFFFFFFFFFFFF` |
 | `17` | `SYS_FB_BLIT` | `rdi = (x<<32)\|y`, `rsi = (w<<32)\|h`, `rdx = pixels`, `rcx = flags` | Validates `1 <= w,h <= 256`, screen bounds, and `VmmIsUserRange(pixels, w*h*4)`, blits `UInt32` ARGB pixels, and calls `FbPresent` if `flags & 1`. | `w * h` or `$FFFFFFFFFFFFFFFF` |
 | `18` | `SYS_OPEN` | `rdi = path`, `rsi = len`, `rdx = flags` | Opens a VFS file (or creates on `SafiraFS v2` when `O_CREAT = 4`) into the calling task's FD table (`3..15`). | `fd` or `$FFFFFFFFFFFFFFFF` |
 | `19` | `SYS_STAT` | `rdi = path`, `rsi = len`, `rdx = statBuf` | Writes `UserStat` (`nodeType: UInt32`, `writable: UInt32`, `size: UInt64`, 16 B) into a validated user buffer. | `0` or `$FFFFFFFFFFFFFFFF` |
-| `20` | `SYS_WAITPID` | `rdi = childTid`, `rsi = exitOut` | Waits (rewinding `rip -= 2` with 1-tick sleep) until `childTid` finishes, writes its exit code, and reaps only that task. | `childTid` or `$FFFFFFFFFFFFFFFF` |
+| `20` | `SYS_WAITPID` | `rdi = childTid \| flags`, `rsi = exitOut` | Waits for `childTid` and reaps only that task. Pass `WNOHANG = $80000000` in bit 31 of `rdi` for non-blocking polling (returns `0` if still running). | `childTid`, `0` (`WNOHANG`), or `$FFFFFFFFFFFFFFFF` |
 | `21` | `SYS_SPAWN` | `rdi = elf`, `rsi = elfLen`, `rdx = args`, `rcx = argsLen` | Loads and spawns an ELF64 binary from VFS with optional arguments in an isolated `CR3`. | `childTid` or `$FFFFFFFFFFFFFFFF` |
-| `22` | `SYS_SBRK` | `rdi = inc` | Queries (`inc = 0`) or expands the process heap (`0x40020000..0x40038000`) by mapping 4 KB pages tracked for cleanup on exit. | Old break or `$FFFFFFFFFFFFFFFF` |
+| `22` | `SYS_SBRK` | `rdi = inc` | Queries (`inc = 0`) or expands the process heap (`0x40040000..0x40060000`) by mapping 4 KB pages tracked for cleanup on exit. | Old break or `$FFFFFFFFFFFFFFFF` |
 | `23` | `SYS_SYSINFO` | `rdi = infoAddr` | Writes 8 `UInt64` telemetry fields (`uptimeTicks`, `freeFrames`, `totalFrames`, `onlineCpus`, `activeTasks`, `coopSwitches`, `preemptSwitches`, `fpuSwitches`) to a validated 64 B user buffer. | `0` or `$FFFFFFFFFFFFFFFF` |
+| `24` | `SYS_TIME` | `rdi = dtAddr` | Writes an 8-byte `RtcDateTime` (`year: UInt16`, `month`, `day`, `hour`, `minute`, `second`, `weekday: UInt8`) from the CMOS RTC (with timezone offset) into a validated user buffer. | `0` or `$FFFFFFFFFFFFFFFF` |
+| `25` | `SYS_BEEP` | `rdi = freqHz`, `rsi = ms` | Plays a tone on the IRQ-driven PC Speaker (`0` silences). | `0` or `$FFFFFFFFFFFFFFFF` |
+| `26` | `SYS_READDIR` | `rdi = idx`, `rsi = outAddr` | Writes an 80-byte `UserDirEntry` (`nodeType`, `writable`, `size`, `name[64]`) for VFS node `idx`. | `1` (entry), `0` (end), or `-1` |
+| `27` | `SYS_UNLINK` | `rdi = path`, `rsi = len` | Removes a writable file or empty directory from `SafiraFS v2`. | `0` or `$FFFFFFFFFFFFFFFF` |
+| `28` | `SYS_RENAME` | `rdi = old`, `rsi = oLen`, `rdx = new`, `rcx = nLen` | Renames or moves a writable file/directory on `SafiraFS v2`. | `0` or `$FFFFFFFFFFFFFFFF` |
+| `29` | `SYS_MKDIR` | `rdi = path`, `rsi = len` | Creates a directory on persistent `SafiraFS v2`. | `0` or `$FFFFFFFFFFFFFFFF` |
+| `30` | `SYS_FW_CTL` | `rdi = op`, `rsi = a1`, `rdx = a2` | Controls kernel packet firewall (`stats`, `enable`, `default_deny`, `add`/`del`/`clear`/`get` rule, `get_log`). | Op result or `$FFFFFFFFFFFFFFFF` |
+| `31` | `SYS_NET_DNS` | `rdi = host`, `rsi = len`, `rdx = outIp` | Resolves a domain name via UDP DNS (`10.0.2.3:53`) with safe IRQ polling. | `0` or `$FFFFFFFFFFFFFFFF` |
+| `32` | `SYS_NET_PING` | `rdi = ipv4Packed`, `rsi = timeoutMs` | Sends an ICMP Echo request through the kernel firewall and network stack. | RTT ms or `$FFFFFFFFFFFFFFFF` |
+| `33` | `SYS_NET_TCP` | `rdi = req`, `rsi = dst`, `rdx = maxLen`, `rcx = timeout` | Performs an HTTP/1.0 GET request over TCP port 80 into a validated user buffer. | Bytes read or `$FFFFFFFFFFFFFFFF` |
+| `34` | `SYS_MOUSE_STATE` | `rdi = outAddr` | Writes 16-byte `UserMouseState` (`x`, `y`, `buttons`, `present`). | `0` or `$FFFFFFFFFFFFFFFF` |
+| `35` | `SYS_FB_DRAW` | `rdi = op`, `rsi = a1`, `rdx = a2`, `rcx = a3` | Accelerated framebuffer SDK (`clear`, `rect`, `border`, `text`, `present`, `exit_gfx`). | `0` or `$FFFFFFFFFFFFFFFF` |
+| `36` | `SYS_KEY_POLL` | — | Non-blocking poll of the PS/2 keyboard / serial input queue. | Key code or `0` |
+| `37` | `SYS_AUDIO_PLAY` | `rdi = srcAddr`, `rsi = lenOrZero` | Plays a PCM `.wav` file (`len=0`: VFS path) or buffer (`44..32768` B) via Intel AC97 DMA (`srcAddr=0`: stop). | `0` or `$FFFFFFFFFFFFFFFF` |
+| `38` | `SYS_PROC_LIST` | `rdi = slot`, `rsi = outAddr` | Writes 24-byte `UserProcInfo` (`id`, `state`, `isUser`, `lastCpu`, `ticksRun`) for task slot `0..15`. | `1` (valid), `0` (end), or `-1` |
+| `39` | `SYS_KILL` | `rdi = taskId` | Marks a non-running Ring 3 task as terminated (`exitCode = -9`); refuses idle, kernel, and self tasks. | `0` or `$FFFFFFFFFFFFFFFF` |
 
 ### Pointer Safety
 Before reading any byte in `SYS_WRITE`, the kernel calls `VmmIsUserRange(bufAddr, len)` ([`src/mm/vmm.dels`](../src/mm/vmm.dels)), verifying that **every** page covered by the range is mapped with `VMM_PRESENT` and `VMM_USER`. Attempts by Ring 3 code to pass kernel pointers below `0x40000000` (or unmapped addresses) are rejected immediately with `$FFFFFFFFFFFFFFFF`.
@@ -64,17 +80,10 @@ Expected output during boot (and when running `exec hello.elf`):
 [ELF64] Resumed after sys_yield and exiting with code 77.
 ```
 
-- **DelSafe userland programs (11 total ELF64 binaries packed into `build/initrd.tar`):**
-  - `user/crt0.s` + `user/libuser.dels`: startup stub (`_start` -> `user_main` -> `SYS_EXIT`), wrappers for syscalls `1..23`, SSE/Float64 helpers, and user-mode `DelSafePanic`.
-  - `fib.elf` (`user/fib.dels`): computes `fib(10) = 55`, checks `SysGetPid()` and `SysUptime()`, yields, prints `[FIB] DelSafe Ring 3 fib(10)=55 (pid/uptime ok).`, and returns `55`.
-  - `shell_user.elf` (`user/shell_user.dels`): interactive Ring 3 shell written in DelSafe using `SysRead`/`SysWrite` (`help`, `pid`, `uptime`, `fib`, `exit`).
-  - `pipe_prod.elf` / `pipe_cons.elf` (`user/pipe_prod.dels`, `user/pipe_cons.dels`): concurrent Ring 3 producer/consumer pair exercising `TASK_SLEEPING`, `TASK_BLOCKED`, and shared pipe `fd=3`.
-  - `edit.elf` (`user/edit.dels`): full-screen Ring 3 visual editor (`Ctrl+S` save to `SafiraFS v2`, `Ctrl+Q`/`Esc` quit).
-  - `delscc.elf` (`user/delscc.dels`): single-pass native Mini-DelSafe → x86_64 ELF64 compiler emitting machine code + 120 B header directly to `SafiraFS v2` (`compile demo.dels demo.elf`).
-  - `gfx_demo.elf` (`user/gfx_demo.dels`): queries `SYS_FB_INFO` and blits a `32×32` tile via `SYS_FB_BLIT`.
-  - `posix_demo.elf` (`user/posix_demo.dels`): exercises `SysSbrk`, `SysOpen`/`WriteFd`/`Stat`/`ReadFd`/`CloseFd`, and `SysSpawn`/`WaitPid` on `fib.elf`.
-  - `fpu_demo.elf` (`user/fpu_demo.dels`): verifies IEEE 754 `3.25 + 1.50 = 4.75` and `xmm0` register isolation across concurrent yields (`FXSAVE`/`FXRSTOR`).
-  - `top.elf` (`user/top.dels`): live Ring 3 system monitor displaying CPUs, tasks, RAM, uptime, and FPU switch count via `SYS_SYSINFO`.
+- **DelSafe userland programs (14 built-in `user/` ELFs + native `delscc.elf`-compiled `initrd/*.dels` suite):**
+  - `user/crt0.s` + `user/libuser.dels`: startup stub (`_start` -> `user_main` -> `SYS_EXIT`), wrappers for syscalls `1..39` (`WNOHANG`), SSE/Float64 helpers, and user-mode `DelSafePanic`.
+  - Built-in `user/` toolchain & apps: `fib.elf`, `shell_user.elf`, `pipe_prod.elf`, `pipe_cons.elf`, `edit.elf`, **`delscc.elf` v3** (strict DelSafe `v0.7.0`, `24 KB` capacity, inline ASM, `.sobj`), **`sasm.elf`** (2-pass Intel x86_64 assembler), **`slink.elf`** (`.sobj` linker), **`snake.elf`** (graphical game + PC Speaker SFX), `gfx_demo.elf`, `posix_demo.elf`, `fpu_demo.elf`, `top.elf`.
+  - Native `initrd/*.dels` apps compiled inside Kernel Safira by `delscc.elf`: `vfs_demo.dels`, `safira_fw.dels`, `safira_web.dels`, `sim_sample.dels` (contained `lab/*.txt` simulator), `safira_av.dels` (baseline/scan/clean/vaccinate/quarantine/`--gui`), `calc_app.dels`, `notes_app.dels`, `media_app.dels`, `taskmgr_app.dels`, **`spkg.dels`** (`pacman`-style package manager, `repo.db`), **`heartbeat.dels`**, **`safirad.dels`** (service supervisor), and **`svcctl.dels`** (service CLI).
 
 ---
 
@@ -99,7 +108,14 @@ The shell runs as a dedicated kernel task (`ShellTaskMain` in [`src/shell/shell.
 | `exec` | `exec <elf> [args]` | Loads and runs an ELF64 binary from VFS in Ring 3, optionally passing arguments (`SYS_GET_ARGS`). |
 | `execbg` | `execbg <elf> [args]` | Spawns an ELF64 binary from VFS in the background without blocking the shell. |
 | `edit` | `edit <file>` | Opens a file in the full-screen Ring 3 editor (`user/edit.dels` -> `edit.elf`, `Ctrl+S` save, `Ctrl+Q` quit). |
-| `compile` | `compile <src.dels> [out.elf]` | Compiles Mini-DelSafe source directly to native x86_64 ELF64 via `delscc.elf` (default output: `out.elf`; try `compile demo.dels demo.elf`). |
+| `compile` | `compile <src.dels> [out.elf\|.sobj]` | Compiles strict DelSafe `v0.7.0` source to native ELF64 or `.sobj` via `delscc.elf` (`24 KB` capacity). |
+| `sasm` | `sasm <src.s> [out.elf\|.sobj]` | Assembles Intel x86_64 `.s` source to ELF64 or `.sobj` via `sasm.elf`. |
+| `slink` | `slink <obj1.sobj> [...] <out.elf>` | Links `.sobj` object files into a runnable Ring 3 ELF64 via `slink.elf`. |
+| `beep` | `beep [hz] [ms]` | Plays a PC Speaker tone (`0` silences; default `440 120`). |
+| `play` | `play <file.wav>` / `play stop` | Plays a PCM `.wav` file via Intel AC97 PCI DMA (or stops playback). |
+| `fw` | `fw [status\|on\|off\|clear\|deny-icmp\|deny-http]` | Configures the kernel packet firewall (`src/net/firewall.dels`). |
+| `spkg` | `spkg <-Sy\|-Ss\|-S\|-Q\|-Qi\|-V\|-R> [pkg]` | Runs the `pacman`-style native Ring 3 package manager (`spkg.elf`). |
+| `svcctl` | `svcctl <list\|status\|start\|stop\|restart\|logs\|boot\|tick\|stop-all> [name]` | Controls the `systemd`-style Ring 3 service manager (`safirad.elf` / `svcctl.elf`). |
 | `write` | `write <file> <text>` | Creates or overwrites a file on persistent DiskFS (`SAFF`, backed by `build/disk.img`). |
 | `rm` | `rm <file>` | Removes a writable file from persistent DiskFS (refuses read-only TarFS entries). |
 | `lspci` | `lspci` | Lists PCI Bus 0 devices with vendor/device IDs and class/subclass. |
@@ -111,7 +127,10 @@ The shell runs as a dedicated kernel task (`ShellTaskMain` in [`src/shell/shell.
 | `cpuinfo` | `cpuinfo` | Displays ACPI RSDP/RSDT/MADT addresses, Local APIC/IOAPIC routing info, online SMP cores, and per-CPU LAPIC ticks, IPIs, and scheduler runs. |
 | `stress` | `stress` | Spawns 2 SMP worker tasks (`TaskSpawnSmp`) across online CPU cores and reports execution CPU and scheduler counts. |
 | `fbinfo` | `fbinfo` | Displays Bochs VBE linear framebuffer address, `640x480x32` mode, pitch, 8x16 font status, back buffer address, and double-buffering state. |
-| `gui` | `gui` | Launches Safira v3.0 Desktop (Terminal, DelSafe IDE, File Manager, Trash `/trash`, Control Panel with live themes & `800x600x32`, Monitor, About, Start Menu power controls, `_`/`[]`/`X`). |
+| `gui` | `gui` | Launches Safira v5.0 Desktop (Services, `spkg`, Ring 3 Apps, Security Lab, Browser, Multimedia, IDE, Control Panel, Calendar, Monitor, Power controls). |
+| `date` | `date` | Prints the current CMOS RTC date and time (`YYYY-MM-DD HH:MM:SS UTC+/-N`). |
+| `cal` | `cal [month] [year]` | Prints a formatted Gregorian calendar month grid (supports leap years; defaults to current month). |
+| `tz` | `tz [offset]` | Displays or sets the UTC timezone offset (`-12..+14`). |
 | `mouse` | `mouse` | Displays PS/2 mouse presence, X/Y cursor coordinates, button mask, and decoded packet count. |
 | `clear` | `clear` | Clears the console (linear framebuffer or VGA `80x25` fallback). |
 | `test` | `test` | Runs a live allocate, volatile R/W, and free check against PMM (1x 4 KB frame) and Heap (128 B). |

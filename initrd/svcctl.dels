@@ -1,0 +1,501 @@
+module svcctl;
+
+// Native Ring 3 service control CLI (systemctl-style) compiled by delscc.elf v3.
+// Commands:
+//   list
+//   status <name>
+//   start <name>
+//   stop <name>
+//   restart <name>
+//   logs
+
+const
+    STATE_CAP = 1024;
+    LOG_CAP   = 1024;
+
+var
+    argsBuf: array[64] of UInt8;
+    cmdBuf: array[16] of UInt8;
+    targetBuf: array[32] of UInt8;
+    stateBuf: array[STATE_CAP] of UInt8;
+    outBuf: array[STATE_CAP] of UInt8;
+    logBuf: array[LOG_CAP] of UInt8;
+    uName: array[32] of UInt8;
+    uExec: array[48] of UInt8;
+    uArgs: array[48] of UInt8;
+    uRestart: array[16] of UInt8;
+    uDep: array[32] of UInt8;
+    uStatus: array[16] of UInt8;
+    numBuf: array[16] of UInt8;
+    argLen: Int64;
+    cmdLen: Int64;
+    targetLen: Int64;
+    stateLen: Int64;
+    outPos: Int64;
+    logLen: Int64;
+    uNameLen: Int64;
+    uExecLen: Int64;
+    uArgsLen: Int64;
+    uRestartLen: Int64;
+    uDepLen: Int64;
+    fldStart: Int64;
+    fldLen: Int64;
+    exitCode: Int64;
+
+function MemEq(a: Int64; aLen: Int64; b: Int64; bLen: Int64) return Int64 is
+var
+    k: Int64;
+begin
+    if aLen <> bLen then return 0; end if;
+    for k := 0 to aLen - 1 do
+        if Peek8(a + k) <> Peek8(b + k) then return 0; end if;
+    end for;
+    return 1;
+end MemEq;
+
+function ParseDec(addr: Int64; len: Int64) return Int64 is
+var
+    v: Int64;
+    k: Int64;
+    b: Int64;
+begin
+    v := 0;
+    for k := 0 to len - 1 do
+        b := Peek8(addr + k);
+        if (b >= '0') and (b <= '9') then
+            v := (v * 10) + (b - '0');
+        end if;
+    end for;
+    return v;
+end ParseDec;
+
+procedure OutByte(b: Int64) is
+begin
+    if outPos < (STATE_CAP - 1) then
+        outBuf[outPos] := b;
+        outPos := outPos + 1;
+    end if;
+end OutByte;
+
+procedure OutCopy(src: Int64; len: Int64) is
+var
+    k: Int64;
+begin
+    for k := 0 to len - 1 do
+        OutByte(Peek8(src + k));
+    end for;
+end OutCopy;
+
+procedure OutCopyOrDash(src: Int64; len: Int64) is
+begin
+    if len <= 0 then
+        OutByte('-');
+    else
+        OutCopy(src, len);
+    end if;
+end OutCopyOrDash;
+
+procedure OutDec(val: Int64) is
+var
+    v: Int64;
+    dLen: Int64;
+    k: Int64;
+begin
+    v := val;
+    if v < 0 then v := 0; end if;
+    if v = 0 then
+        OutByte('0');
+        return;
+    end if;
+    dLen := 0;
+    while (v > 0) and (dLen < 15) do
+        numBuf[dLen] := '0' + (v mod 10);
+        v := v div 10;
+        dLen := dLen + 1;
+    end while;
+    for k := dLen - 1 downto 0 do
+        OutByte(numBuf[k]);
+    end for;
+end OutDec;
+
+procedure LogByte(b: Int64) is
+begin
+    if logLen < (LOG_CAP - 1) then
+        logBuf[logLen] := b;
+        logLen := logLen + 1;
+    end if;
+end LogByte;
+
+procedure LogCopy(src: Int64; len: Int64) is
+var
+    k: Int64;
+begin
+    for k := 0 to len - 1 do
+        LogByte(Peek8(src + k));
+    end for;
+end LogCopy;
+
+procedure LoadLog is
+begin
+    logLen := FileRead(StrPtr("sys/service.log"), 15, AddrOf(logBuf), LOG_CAP - 1);
+    if logLen < 0 then logLen := 0; end if;
+end LoadLog;
+
+procedure SaveLog is
+begin
+    if logLen > 0 then
+        FileWrite(StrPtr("sys/service.log"), 15, AddrOf(logBuf), logLen);
+    end if;
+end SaveLog;
+
+procedure LoadState is
+begin
+    stateLen := FileRead(StrPtr("sys/services/state.db"), 21, AddrOf(stateBuf), STATE_CAP - 1);
+    if stateLen < 0 then stateLen := 0; end if;
+end LoadState;
+
+procedure SaveState is
+begin
+    FileWrite(StrPtr("sys/services/state.db"), 21, AddrOf(outBuf), outPos);
+end SaveState;
+
+procedure GetField(bufAddr: Int64; s: Int64; e: Int64; targetIdx: Int64) is
+var
+    cur: Int64;
+    p: Int64;
+    fs: Int64;
+begin
+    cur := 0;
+    fs := s;
+    p := s;
+    fldStart := s;
+    fldLen := 0;
+    while p <= e do
+        if (p = e) or (Peek8(bufAddr + p) = '|') then
+            if cur = targetIdx then
+                fldStart := fs;
+                fldLen := p - fs;
+                return;
+            end if;
+            cur := cur + 1;
+            fs := p + 1;
+        end if;
+        p := p + 1;
+    end while;
+end GetField;
+
+procedure CopyField(dstAddr: Int64; maxLen: Int64; srcAddr: Int64; len: Int64) is
+var
+    k: Int64;
+    n: Int64;
+begin
+    n := len;
+    if n >= maxLen then n := maxLen - 1; end if;
+    for k := 0 to n - 1 do
+        Poke8(dstAddr + k, Peek8(srcAddr + k));
+    end for;
+    Poke8(dstAddr + n, 0);
+end CopyField;
+
+procedure EmitStateLine(stAddr: Int64; stLen: Int64; pid: Int64; restarts: Int64) is
+begin
+    OutCopy(AddrOf(uName), uNameLen);
+    OutByte('|');
+    OutCopy(AddrOf(uExec), uExecLen);
+    OutByte('|');
+    OutCopyOrDash(AddrOf(uArgs), uArgsLen);
+    OutByte('|');
+    OutCopyOrDash(AddrOf(uRestart), uRestartLen);
+    OutByte('|');
+    OutCopyOrDash(AddrOf(uDep), uDepLen);
+    OutByte('|');
+    OutCopy(stAddr, stLen);
+    OutByte('|');
+    OutDec(pid);
+    OutByte('|');
+    OutDec(restarts);
+    OutByte(10);
+end EmitStateLine;
+
+procedure KillAndReap(pid: Int64) is
+var
+    tries: Int64;
+    kr: Int64;
+begin
+    if pid <= 0 then return; end if;
+    tries := 0;
+    while tries < 8 do
+        kr := ProcKill(pid);
+        if kr = 0 then break; end if;
+        Sleep(10);
+        tries := tries + 1;
+    end while;
+    WaitPid(pid, AddrOf(exitCode));
+end KillAndReap;
+
+procedure DoList is
+var
+    p: Int64;
+    ls: Int64;
+    le: Int64;
+    stLen: Int64;
+    restarts: Int64;
+    units: Int64;
+begin
+    LoadState();
+    units := 0;
+    p := 0;
+    while p < stateLen do
+        ls := p;
+        while (p < stateLen) and (stateBuf[p] <> 10) and (stateBuf[p] <> 13) do
+            p := p + 1;
+        end while;
+        le := p;
+        while (p < stateLen) and ((stateBuf[p] = 10) or (stateBuf[p] = 13)) do
+            p := p + 1;
+        end while;
+        if le <= ls then continue; end if;
+
+        GetField(AddrOf(stateBuf), ls, le, 0); CopyField(AddrOf(uName), 32, AddrOf(stateBuf) + fldStart, fldLen); uNameLen := fldLen;
+        GetField(AddrOf(stateBuf), ls, le, 5); CopyField(AddrOf(uStatus), 16, AddrOf(stateBuf) + fldStart, fldLen); stLen := fldLen;
+        GetField(AddrOf(stateBuf), ls, le, 7); restarts := ParseDec(AddrOf(stateBuf) + fldStart, fldLen);
+
+        PrintBuf(AddrOf(uName), uNameLen);
+        Print(" ");
+        PrintBuf(AddrOf(uStatus), stLen);
+        Print(" restarts=");
+        PrintDec(restarts);
+        PrintLn("");
+        units := units + 1;
+    end while;
+
+    Print("[SVCCTL] units=");
+    PrintDec(units);
+    PrintLn("");
+    Exit(units);
+end DoList;
+
+procedure DoStatus is
+var
+    p: Int64;
+    ls: Int64;
+    le: Int64;
+    stLen: Int64;
+    restarts: Int64;
+begin
+    if targetLen = 0 then
+        PrintLn("Usage: svcctl status <name>");
+        Exit(1);
+    end if;
+    LoadState();
+    p := 0;
+    while p < stateLen do
+        ls := p;
+        while (p < stateLen) and (stateBuf[p] <> 10) and (stateBuf[p] <> 13) do
+            p := p + 1;
+        end while;
+        le := p;
+        while (p < stateLen) and ((stateBuf[p] = 10) or (stateBuf[p] = 13)) do
+            p := p + 1;
+        end while;
+        if le <= ls then continue; end if;
+
+        GetField(AddrOf(stateBuf), ls, le, 0); CopyField(AddrOf(uName), 32, AddrOf(stateBuf) + fldStart, fldLen); uNameLen := fldLen;
+        if MemEq(AddrOf(uName), uNameLen, AddrOf(targetBuf), targetLen) = 1 then
+            GetField(AddrOf(stateBuf), ls, le, 1); CopyField(AddrOf(uExec), 48, AddrOf(stateBuf) + fldStart, fldLen); uExecLen := fldLen;
+            GetField(AddrOf(stateBuf), ls, le, 3); CopyField(AddrOf(uRestart), 16, AddrOf(stateBuf) + fldStart, fldLen); uRestartLen := fldLen;
+            GetField(AddrOf(stateBuf), ls, le, 5); CopyField(AddrOf(uStatus), 16, AddrOf(stateBuf) + fldStart, fldLen); stLen := fldLen;
+            GetField(AddrOf(stateBuf), ls, le, 7); restarts := ParseDec(AddrOf(stateBuf) + fldStart, fldLen);
+
+            Print("[SVCCTL] ");
+            PrintBuf(AddrOf(uName), uNameLen);
+            Print(" status=");
+            PrintBuf(AddrOf(uStatus), stLen);
+            Print(" exec=");
+            PrintBuf(AddrOf(uExec), uExecLen);
+            Print(" restart=");
+            PrintBuf(AddrOf(uRestart), uRestartLen);
+            Print(" restarts=");
+            PrintDec(restarts);
+            PrintLn("");
+            Exit(0);
+        end if;
+    end while;
+
+    PrintLn("[SVCCTL] Unit not found.");
+    Exit(1);
+end DoStatus;
+
+procedure DoAction(mode: Int64) is
+var
+    p: Int64;
+    ls: Int64;
+    le: Int64;
+    stLen: Int64;
+    pid: Int64;
+    restarts: Int64;
+    found: Int64;
+    newPid: Int64;
+    isRunning: Int64;
+begin
+    // mode: 1=start, 2=stop, 3=restart
+    if targetLen = 0 then
+        PrintLn("[SVCCTL] Missing unit name.");
+        Exit(1);
+    end if;
+
+    LoadState();
+    LoadLog();
+    outPos := 0;
+    found := 0;
+    p := 0;
+
+    while p < stateLen do
+        ls := p;
+        while (p < stateLen) and (stateBuf[p] <> 10) and (stateBuf[p] <> 13) do
+            p := p + 1;
+        end while;
+        le := p;
+        while (p < stateLen) and ((stateBuf[p] = 10) or (stateBuf[p] = 13)) do
+            p := p + 1;
+        end while;
+        if le <= ls then continue; end if;
+
+        GetField(AddrOf(stateBuf), ls, le, 0); CopyField(AddrOf(uName), 32, AddrOf(stateBuf) + fldStart, fldLen); uNameLen := fldLen;
+        GetField(AddrOf(stateBuf), ls, le, 1); CopyField(AddrOf(uExec), 48, AddrOf(stateBuf) + fldStart, fldLen); uExecLen := fldLen;
+        GetField(AddrOf(stateBuf), ls, le, 2); CopyField(AddrOf(uArgs), 48, AddrOf(stateBuf) + fldStart, fldLen); uArgsLen := fldLen;
+        GetField(AddrOf(stateBuf), ls, le, 3); CopyField(AddrOf(uRestart), 16, AddrOf(stateBuf) + fldStart, fldLen); uRestartLen := fldLen;
+        GetField(AddrOf(stateBuf), ls, le, 4); CopyField(AddrOf(uDep), 32, AddrOf(stateBuf) + fldStart, fldLen); uDepLen := fldLen;
+        GetField(AddrOf(stateBuf), ls, le, 5); CopyField(AddrOf(uStatus), 16, AddrOf(stateBuf) + fldStart, fldLen); stLen := fldLen;
+        GetField(AddrOf(stateBuf), ls, le, 6); pid := ParseDec(AddrOf(stateBuf) + fldStart, fldLen);
+        GetField(AddrOf(stateBuf), ls, le, 7); restarts := ParseDec(AddrOf(stateBuf) + fldStart, fldLen);
+
+        if MemEq(AddrOf(uName), uNameLen, AddrOf(targetBuf), targetLen) = 1 then
+            found := 1;
+            isRunning := 0;
+            if (MemEq(AddrOf(uStatus), stLen, StrPtr("running"), 7) = 1) and (pid > 0) then
+                isRunning := 1;
+            end if;
+
+            if mode = 1 then
+                if isRunning = 0 then
+                    if (uArgsLen > 0) and (MemEq(AddrOf(uArgs), uArgsLen, StrPtr("-"), 1) = 0) then
+                        newPid := Spawn(AddrOf(uExec), uExecLen, AddrOf(uArgs), uArgsLen);
+                    else
+                        newPid := Spawn(AddrOf(uExec), uExecLen, 0, 0);
+                    end if;
+                    if newPid > 0 then
+                        EmitStateLine(StrPtr("running"), 7, newPid, restarts);
+                        LogCopy(StrPtr("[SVCCTL] START "), 15);
+                        LogCopy(AddrOf(uName), uNameLen);
+                        LogByte(10);
+                        Print("[SVCCTL] Started ");
+                        PrintBuf(AddrOf(uName), uNameLen);
+                        PrintLn(".");
+                    else
+                        EmitStateLine(StrPtr("stopped"), 7, 0, restarts);
+                        PrintLn("[SVCCTL] Spawn failed.");
+                    end if;
+                else
+                    EmitStateLine(StrPtr("running"), 7, pid, restarts);
+                    Print("[SVCCTL] Already running ");
+                    PrintBuf(AddrOf(uName), uNameLen);
+                    PrintLn(".");
+                end if;
+            else if mode = 2 then
+                if isRunning = 1 then
+                    KillAndReap(pid);
+                end if;
+                EmitStateLine(StrPtr("stopped"), 7, 0, restarts);
+                LogCopy(StrPtr("[SVCCTL] STOP "), 14);
+                LogCopy(AddrOf(uName), uNameLen);
+                LogByte(10);
+                Print("[SVCCTL] Stopped ");
+                PrintBuf(AddrOf(uName), uNameLen);
+                PrintLn(".");
+            else if mode = 3 then
+                if isRunning = 1 then
+                    KillAndReap(pid);
+                end if;
+                newPid := Spawn(AddrOf(uExec), uExecLen, 0, 0);
+                if newPid > 0 then
+                    restarts := restarts + 1;
+                    EmitStateLine(StrPtr("running"), 7, newPid, restarts);
+                    LogCopy(StrPtr("[SVCCTL] RESTART "), 17);
+                    LogCopy(AddrOf(uName), uNameLen);
+                    LogByte(10);
+                    Print("[SVCCTL] Restarted ");
+                    PrintBuf(AddrOf(uName), uNameLen);
+                    PrintLn(".");
+                else
+                    EmitStateLine(StrPtr("stopped"), 7, 0, restarts);
+                    PrintLn("[SVCCTL] Restart failed.");
+                end if;
+            end if;
+        else
+            EmitStateLine(AddrOf(uStatus), stLen, pid, restarts);
+        end if;
+    end while;
+
+    if found = 0 then
+        PrintLn("[SVCCTL] Unit not found.");
+        Exit(1);
+    end if;
+
+    SaveState();
+    SaveLog();
+    Exit(0);
+end DoAction;
+
+procedure DoLogs is
+begin
+    LoadLog();
+    if logLen > 0 then
+        PrintBuf(AddrOf(logBuf), logLen);
+    end if;
+    Exit(0);
+end DoLogs;
+
+program Main;
+var
+    i: Int64;
+    j: Int64;
+begin
+    argLen := GetArgs(AddrOf(argsBuf), 64);
+    if argLen < 0 then argLen := 0; end if;
+
+    i := 0;
+    cmdLen := 0;
+    while (i < argLen) and (argsBuf[i] = ' ') do i := i + 1; end while;
+    while (i < argLen) and (argsBuf[i] <> ' ') and (cmdLen < 15) do
+        cmdBuf[cmdLen] := argsBuf[i];
+        cmdLen := cmdLen + 1;
+        i := i + 1;
+    end while;
+
+    j := i;
+    while (j < argLen) and (argsBuf[j] = ' ') do j := j + 1; end while;
+    targetLen := 0;
+    while (j < argLen) and (argsBuf[j] <> ' ') and (targetLen < 31) do
+        targetBuf[targetLen] := argsBuf[j];
+        targetLen := targetLen + 1;
+        j := j + 1;
+    end while;
+
+    if MemEq(AddrOf(cmdBuf), cmdLen, StrPtr("list"), 4) = 1 then
+        DoList();
+    else if MemEq(AddrOf(cmdBuf), cmdLen, StrPtr("status"), 6) = 1 then
+        DoStatus();
+    else if MemEq(AddrOf(cmdBuf), cmdLen, StrPtr("start"), 5) = 1 then
+        DoAction(1);
+    else if MemEq(AddrOf(cmdBuf), cmdLen, StrPtr("stop"), 4) = 1 then
+        DoAction(2);
+    else if MemEq(AddrOf(cmdBuf), cmdLen, StrPtr("restart"), 7) = 1 then
+        DoAction(3);
+    else if MemEq(AddrOf(cmdBuf), cmdLen, StrPtr("logs"), 4) = 1 then
+        DoLogs();
+    end if;
+
+    PrintLn("Usage: svcctl <list|status|start|stop|restart|logs> [name]");
+    Exit(1);
+end svcctl.

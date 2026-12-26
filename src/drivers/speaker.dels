@@ -1,0 +1,124 @@
+module speaker;
+
+interface
+
+import ports;
+import pit;
+
+const
+    PIT_CH2_DATA      = $0042;
+    PIT_CMD_PORT      = $0043;
+    SPEAKER_CTRL_PORT = $0061;
+    SPEAKER_MIN_HZ    = 20;
+    SPEAKER_MAX_HZ    = 20000;
+    SPEAKER_MAX_MS    = 3000;
+
+procedure SpeakerInit;
+procedure SpeakerPlayTone(freqHz: UInt32);
+procedure SpeakerStop;
+procedure SpeakerStartTimed(freqHz: UInt32; durationMs: UInt32);
+procedure SpeakerOnTick;
+procedure SpeakerBeep(freqHz: UInt32; durationMs: UInt32);
+function SpeakerIsActive return Bool;
+function SpeakerGetLastFreq return UInt32;
+function SpeakerGetBeepCount return UInt64;
+
+implementation
+
+var
+    SpeakerActive: Bool;
+    SpeakerLastFreq: UInt32;
+    SpeakerTicksLeft: UInt32;
+    SpeakerBeepCount: UInt64;
+
+procedure SpeakerStop is
+var
+    tmp: UInt8;
+begin
+    tmp := InPortB(SPEAKER_CTRL_PORT);
+    OutPortB(SPEAKER_CTRL_PORT, tmp and $FC);
+    SpeakerActive := false;
+    SpeakerTicksLeft := 0;
+end SpeakerStop;
+
+procedure SpeakerInit is
+begin
+    SpeakerStop();
+    SpeakerLastFreq := 0;
+    SpeakerBeepCount := 0;
+end SpeakerInit;
+
+procedure SpeakerPlayTone(freqHz: UInt32) is
+var
+    f: UInt32;
+    divisor: UInt32;
+    tmp: UInt8;
+begin
+    f := freqHz;
+    if f < SPEAKER_MIN_HZ then f := SPEAKER_MIN_HZ; end if;
+    if f > SPEAKER_MAX_HZ then f := SPEAKER_MAX_HZ; end if;
+    divisor := PIT_BASE_HZ div f;
+
+    // Channel 2, LSB/MSB, Mode 3 (square wave), binary
+    OutPortB(PIT_CMD_PORT, $B6);
+    OutPortB(PIT_CH2_DATA, (divisor and $FF) as UInt8);
+    OutPortB(PIT_CH2_DATA, ((divisor shr 8) and $FF) as UInt8);
+
+    // Enable gate (bit 0) and speaker data (bit 1) on port 0x61
+    tmp := InPortB(SPEAKER_CTRL_PORT);
+    if tmp <> (tmp or $03) then
+        OutPortB(SPEAKER_CTRL_PORT, tmp or $03);
+    end if;
+    SpeakerActive := true;
+    SpeakerLastFreq := f;
+end SpeakerPlayTone;
+
+procedure SpeakerStartTimed(freqHz: UInt32; durationMs: UInt32) is
+var
+    ms: UInt32;
+    ticks: UInt32;
+begin
+    ms := durationMs;
+    if ms < 1 then ms := 1; end if;
+    if ms > SPEAKER_MAX_MS then ms := SPEAKER_MAX_MS; end if;
+    ticks := (ms + 9) div 10;
+    if ticks < 1 then ticks := 1; end if;
+    SpeakerPlayTone(freqHz);
+    SpeakerTicksLeft := ticks;
+    SpeakerBeepCount := SpeakerBeepCount + 1;
+end SpeakerStartTimed;
+
+procedure SpeakerOnTick is
+begin
+    if SpeakerTicksLeft > 0 then
+        SpeakerTicksLeft := SpeakerTicksLeft - 1;
+        if SpeakerTicksLeft = 0 then
+            SpeakerStop();
+        end if;
+    end if;
+end SpeakerOnTick;
+
+procedure SpeakerBeep(freqHz: UInt32; durationMs: UInt32) is
+begin
+    SpeakerStartTimed(freqHz, durationMs);
+    while SpeakerActive do
+        HaltCpu();
+    end while;
+end SpeakerBeep;
+
+function SpeakerIsActive return Bool is
+begin
+    return SpeakerActive;
+end SpeakerIsActive;
+
+function SpeakerGetLastFreq return UInt32 is
+begin
+    return SpeakerLastFreq;
+end SpeakerGetLastFreq;
+
+function SpeakerGetBeepCount return UInt64 is
+begin
+    return SpeakerBeepCount;
+end SpeakerGetBeepCount;
+
+end speaker.

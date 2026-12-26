@@ -9,6 +9,7 @@
 #include "vfs.h"
 #include "fb.h"
 #include "keyboard.h"
+#include "clipboard.h"
 
 #ifndef DELSAFE_BITPACKED
 #if defined(_WIN32) && defined(__GNUC__) && !defined(__clang__)
@@ -53,5 +54,8 @@ int32_t IdeGetCurLine(void);
 int32_t IdeGetCurCol(void);
 int32_t IdeGetMode(void);
 bool IdeIsDirty(void);
+void IdeCopyLine(void);
+void IdeCutLine(void);
+void IdePaste(void);
 
 #endif // DELSAFE_IDE_H

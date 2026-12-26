@@ -1,0 +1,489 @@
+module imgview;
+
+interface
+
+import fb;
+import vfs;
+
+const
+    IMG_MAX_W     = 160;
+    IMG_MAX_H     = 120;
+    IMG_MAX_PX    = 19200;
+    IMG_RAW_CAP   = 65536;
+
+    IMG_FMT_NONE  = 0;
+    IMG_FMT_BMP24 = 1;
+    IMG_FMT_BMP32 = 2;
+    IMG_FMT_PPM6  = 3;
+
+procedure ImgViewInit;
+function ImgViewLoadFile(pathSpan: Span<UInt8>) return Bool;
+function ImgViewLoadCStr(path: CStr) return Bool;
+procedure ImgViewSetZoom(z: Int32);
+procedure ImgViewRender(wx: Int32; wy: Int32; ww: Int32; wh: Int32; focused: Bool);
+procedure ImgViewHandleClick(wx: Int32; wy: Int32; ww: Int32; wh: Int32; mx: Int32; my: Int32);
+function ImgViewGetWidth return Int32;
+function ImgViewGetHeight return Int32;
+function ImgViewGetFormat return Int32;
+function ImgViewGetZoom return Int32;
+function ImgViewGetPixel(x: Int32; y: Int32) return UInt32;
+
+implementation
+
+const
+    IV_CANVAS_BG = $00070C17;
+    IV_BAR_BG    = $00162236;
+    IV_BTN_BG    = $001E293B;
+    IV_BORDER    = $00334155;
+    IV_ACCENT    = $00C084FC;
+    IV_CYAN      = $0038BDF8;
+    IV_GREEN     = $004ADE80;
+    IV_RED       = $00EF4444;
+    IV_TEXT_FG   = $00E2E8F0;
+    IV_TEXT_DIM  = $0094A3B8;
+
+var
+    ImgRawBuf: array[65536] of UInt8;
+    ImgPixels: array[19200] of UInt32;
+    ImgW: Int32;
+    ImgH: Int32;
+    ImgFmt: Int32;
+    ImgZoom: Int32;
+    ImgName: array[48] of UInt8;
+    ImgNameLen: Int32;
+    ImgStatus: array[48] of UInt8;
+    ImgStatusLen: Int32;
+    ImgStatusErr: Bool;
+
+procedure IvSetStatus(msg: CStr; isErr: Bool) is
+var
+    i: Int32;
+begin
+    i := 0;
+    while (msg[i] <> '\0') and (i < 47) do
+        ImgStatus[i] := msg[i] as UInt8;
+        i := i + 1;
+    end while;
+    ImgStatus[i] := 0;
+    ImgStatusLen := i;
+    ImgStatusErr := isErr;
+end IvSetStatus;
+
+function IvReadU16Le(off: Int32) return UInt32 is
+begin
+    return (ImgRawBuf[off] as UInt32) or ((ImgRawBuf[off + 1] as UInt32) shl 8);
+end IvReadU16Le;
+
+function IvReadU32Le(off: Int32) return UInt32 is
+begin
+    return (ImgRawBuf[off] as UInt32) or
+           ((ImgRawBuf[off + 1] as UInt32) shl 8) or
+           ((ImgRawBuf[off + 2] as UInt32) shl 16) or
+           ((ImgRawBuf[off + 3] as UInt32) shl 24);
+end IvReadU32Le;
+
+function IvDecodeBmp(fileLen: Int32) return Bool is
+var
+    dataOff: Int32;
+    dibSize: UInt32;
+    w: Int32;
+    hRaw: Int32;
+    h: Int32;
+    topDown: Bool;
+    bpp: Int32;
+    comp: UInt32;
+    bytesPerPx: Int32;
+    stride: Int32;
+    row: Int32;
+    col: Int32;
+    srcRow: Int32;
+    rowOff: Int32;
+    pxOff: Int32;
+    b: UInt32;
+    g: UInt32;
+    r: UInt32;
+begin
+    if fileLen < 54 then
+        IvSetStatus("BMP too small.", true);
+        return false;
+    end if;
+    dataOff := IvReadU32Le(10) as Int32;
+    dibSize := IvReadU32Le(14);
+    w := IvReadU32Le(18) as Int32;
+    hRaw := IvReadU32Le(22) as Int32;
+    bpp := IvReadU16Le(28) as Int32;
+    comp := IvReadU32Le(30);
+
+    if (dibSize < 40) or (comp <> 0) or ((bpp <> 24) and (bpp <> 32)) then
+        IvSetStatus("Unsupported BMP (use 24/32b raw).", true);
+        return false;
+    end if;
+
+    topDown := hRaw < 0;
+    if topDown then h := -hRaw; else h := hRaw; end if;
+    if (w < 1) or (w > IMG_MAX_W) or (h < 1) or (h > IMG_MAX_H) then
+        IvSetStatus("BMP exceeds 160x120 max.", true);
+        return false;
+    end if;
+
+    bytesPerPx := bpp div 8;
+    stride := ((w * bytesPerPx) + 3) and (not 3);
+    if (dataOff < 0) or ((dataOff + (stride * h)) > fileLen) then
+        IvSetStatus("Truncated BMP pixel data.", true);
+        return false;
+    end if;
+
+    row := 0;
+    while row < h do
+        if topDown then srcRow := row; else srcRow := (h - 1) - row; end if;
+        rowOff := dataOff + (srcRow * stride);
+        col := 0;
+        while col < w do
+            pxOff := rowOff + (col * bytesPerPx);
+            b := ImgRawBuf[pxOff + 0] as UInt32;
+            g := ImgRawBuf[pxOff + 1] as UInt32;
+            r := ImgRawBuf[pxOff + 2] as UInt32;
+            ImgPixels[(row * w) + col] := (r shl 16) or (g shl 8) or b;
+            col := col + 1;
+        end while;
+        row := row + 1;
+    end while;
+
+    ImgW := w;
+    ImgH := h;
+    if bpp = 32 then ImgFmt := IMG_FMT_BMP32; else ImgFmt := IMG_FMT_BMP24; end if;
+    if (w <= 32) and (h <= 32) then ImgZoom := 4;
+    else if (w <= 80) and (h <= 60) then ImgZoom := 2;
+    else ImgZoom := 1; end if;
+    IvSetStatus("Loaded BMP image.", false);
+    return true;
+end IvDecodeBmp;
+
+function IvSkipPpmWsAndComments(fileLen: Int32; startPos: Int32) return Int32 is
+var
+    p: Int32;
+    c: UInt8;
+begin
+    p := startPos;
+    while p < fileLen do
+        c := ImgRawBuf[p];
+        if (c = 32) or (c = 9) or (c = 10) or (c = 13) then
+            p := p + 1;
+        else if c = 35 then // '#'
+            while (p < fileLen) and (ImgRawBuf[p] <> 10) do p := p + 1; end while;
+        else
+            break;
+        end if;
+    end while;
+    return p;
+end IvSkipPpmWsAndComments;
+
+function IvReadPpmInt(fileLen: Int32; posPtr: ^Int32; outVal: ^Int32) return Bool is
+var
+    p: Int32;
+    acc: Int32;
+    got: Bool;
+    c: UInt8;
+begin
+    unsafe p := posPtr^; end unsafe;
+    p := IvSkipPpmWsAndComments(fileLen, p);
+    acc := 0;
+    got := false;
+    while p < fileLen do
+        c := ImgRawBuf[p];
+        if (c < 48) or (c > 57) then break; end if;
+        acc := (acc * 10) + ((c - 48) as Int32);
+        got := true;
+        p := p + 1;
+    end while;
+    unsafe
+        posPtr^ := p;
+        outVal^ := acc;
+    end unsafe;
+    return got;
+end IvReadPpmInt;
+
+function IvDecodePpm6(fileLen: Int32) return Bool is
+var
+    pos: Int32;
+    w: Int32;
+    h: Int32;
+    maxVal: Int32;
+    row: Int32;
+    col: Int32;
+    r: UInt32;
+    g: UInt32;
+    b: UInt32;
+    off: Int32;
+begin
+    pos := 2;
+    w := 0; h := 0; maxVal := 0;
+    unsafe
+        if not IvReadPpmInt(fileLen, @pos, @w) then IvSetStatus("Bad PPM width.", true); return false; end if;
+        if not IvReadPpmInt(fileLen, @pos, @h) then IvSetStatus("Bad PPM height.", true); return false; end if;
+        if not IvReadPpmInt(fileLen, @pos, @maxVal) then IvSetStatus("Bad PPM maxval.", true); return false; end if;
+    end unsafe;
+    if (pos < fileLen) and ((ImgRawBuf[pos] = 10) or (ImgRawBuf[pos] = 13) or (ImgRawBuf[pos] = 32)) then
+        pos := pos + 1;
+    end if;
+    if (w < 1) or (w > IMG_MAX_W) or (h < 1) or (h > IMG_MAX_H) or (maxVal < 1) or (maxVal > 255) then
+        IvSetStatus("PPM exceeds 160x120 max.", true);
+        return false;
+    end if;
+    if (pos + (w * h * 3)) > fileLen then
+        IvSetStatus("Truncated PPM data.", true);
+        return false;
+    end if;
+
+    row := 0;
+    while row < h do
+        col := 0;
+        while col < w do
+            off := pos + (((row * w) + col) * 3);
+            r := ImgRawBuf[off + 0] as UInt32;
+            g := ImgRawBuf[off + 1] as UInt32;
+            b := ImgRawBuf[off + 2] as UInt32;
+            ImgPixels[(row * w) + col] := (r shl 16) or (g shl 8) or b;
+            col := col + 1;
+        end while;
+        row := row + 1;
+    end while;
+
+    ImgW := w;
+    ImgH := h;
+    ImgFmt := IMG_FMT_PPM6;
+    if (w <= 32) and (h <= 32) then ImgZoom := 4;
+    else if (w <= 80) and (h <= 60) then ImgZoom := 2;
+    else ImgZoom := 1; end if;
+    IvSetStatus("Loaded PPM P6 image.", false);
+    return true;
+end IvDecodePpm6;
+
+function ImgViewLoadFile(pathSpan: Span<UInt8>) return Bool is
+var
+    nodeIdx: Int32;
+    fSize: USize;
+    got: USize;
+    i: Int32;
+    ok: Bool;
+begin
+    nodeIdx := VfsFindBySpan(pathSpan);
+    if (nodeIdx < 0) or VfsIsDir(nodeIdx) then
+        IvSetStatus("Image file not found.", true);
+        return false;
+    end if;
+    fSize := VfsGetNodeSize(nodeIdx);
+    if (fSize = 0) or (fSize > IMG_RAW_CAP) then
+        IvSetStatus("Image too large (max 64 KB).", true);
+        return false;
+    end if;
+    unsafe
+        got := VfsRead(nodeIdx, 0, PtrFromAddr<UInt8>(AddrOf(@ImgRawBuf[0])), fSize);
+    end unsafe;
+    if got < 12 then
+        IvSetStatus("Failed to read image.", true);
+        return false;
+    end if;
+
+    ImgNameLen := pathSpan.len as Int32;
+    if ImgNameLen > 47 then ImgNameLen := 47; end if;
+    for i := 0 to ImgNameLen - 1 do
+        ImgName[i] := pathSpan[i];
+    end for;
+    ImgName[ImgNameLen] := 0;
+
+    if (ImgRawBuf[0] = 66) and (ImgRawBuf[1] = 77) then // 'BM'
+        ok := IvDecodeBmp(got as Int32);
+    else if (ImgRawBuf[0] = 80) and (ImgRawBuf[1] = 54) then // 'P6'
+        ok := IvDecodePpm6(got as Int32);
+    else
+        IvSetStatus("Unsupported format (BMP/PPM).", true);
+        ok := false;
+    end if;
+    return ok;
+end ImgViewLoadFile;
+
+function ImgViewLoadCStr(path: CStr) return Bool is
+var
+    buf: array[48] of UInt8 := Default(array[48] of UInt8);
+    len: Int32;
+begin
+    len := 0;
+    while (path[len] <> '\0') and (len < 47) do
+        buf[len] := path[len] as UInt8;
+        len := len + 1;
+    end while;
+    return ImgViewLoadFile(SubSpan(SpanFromArray(buf), 0, len));
+end ImgViewLoadCStr;
+
+procedure ImgViewInit is
+begin
+    ImgW := 0;
+    ImgH := 0;
+    ImgFmt := IMG_FMT_NONE;
+    ImgZoom := 2;
+    ImgNameLen := 0;
+    ImgName[0] := 0;
+    IvSetStatus("No image loaded.", false);
+    ImgViewLoadCStr("logo.bmp");
+end ImgViewInit;
+
+procedure ImgViewSetZoom(z: Int32) is
+begin
+    if (z = 1) or (z = 2) or (z = 4) then
+        ImgZoom := z;
+    end if;
+end ImgViewSetZoom;
+
+function ImgViewGetWidth return Int32 is begin return ImgW; end ImgViewGetWidth;
+function ImgViewGetHeight return Int32 is begin return ImgH; end ImgViewGetHeight;
+function ImgViewGetFormat return Int32 is begin return ImgFmt; end ImgViewGetFormat;
+function ImgViewGetZoom return Int32 is begin return ImgZoom; end ImgViewGetZoom;
+
+function ImgViewGetPixel(x: Int32; y: Int32) return UInt32 is
+begin
+    if (x < 0) or (y < 0) or (x >= ImgW) or (y >= ImgH) then
+        return 0;
+    end if;
+    return ImgPixels[(y * ImgW) + x];
+end ImgViewGetPixel;
+
+procedure IvDrawBtn(bx: Int32; by: Int32; bw: Int32; bh: Int32; label: CStr; borderCol: UInt32; fgCol: UInt32) is
+var
+    len: Int32;
+    tx: Int32;
+    ty: Int32;
+begin
+    FbFillRect(bx, by, bw, bh, IV_BTN_BG);
+    FbDrawRectBorder(bx, by, bw, bh, borderCol);
+    len := 0;
+    while label[len] <> '\0' do len := len + 1; end while;
+    tx := bx + ((bw - (len * 8)) div 2);
+    ty := by + ((bh - 16) div 2);
+    FbDrawText(tx, ty, label, fgCol, IV_BTN_BG);
+end IvDrawBtn;
+
+procedure IvDrawDec(px: Int32; py: Int32; val: Int32; fg: UInt32; bg: UInt32) is
+var
+    tmp: array[12] of UInt8 := Default(array[12] of UInt8);
+    n: Int32;
+    len: Int32;
+    i: Int32;
+begin
+    n := val;
+    if n <= 0 then FbDrawChar(px, py, '0', fg, bg); return; end if;
+    len := 0;
+    while (n > 0) and (len < 12) do
+        tmp[len] := (48 + (n mod 10)) as UInt8;
+        n := n div 10;
+        len := len + 1;
+    end while;
+    i := 0;
+    while len > 0 do
+        len := len - 1;
+        FbDrawChar(px + (i * 8), py, tmp[len] as Char, fg, bg);
+        i := i + 1;
+    end while;
+end IvDrawDec;
+
+procedure ImgViewRender(wx: Int32; wy: Int32; ww: Int32; wh: Int32; focused: Bool) is
+var
+    cx: Int32;
+    cy: Int32;
+    cw: Int32;
+    ch: Int32;
+    drawW: Int32;
+    drawH: Int32;
+    ox: Int32;
+    oy: Int32;
+    row: Int32;
+    col: Int32;
+    px: Int32;
+    py: Int32;
+    b1: UInt32;
+    b2: UInt32;
+    b4: UInt32;
+    stY: Int32;
+    stFg: UInt32;
+    fmtStr: CStr;
+    i: Int32;
+begin
+    // Toolbar
+    FbFillRect(wx + 1, wy + 22, ww - 2, 30, IV_BAR_BG);
+    IvDrawBtn(wx + 8, wy + 26, 76, 22, "logo.bmp", IV_CYAN, IV_TEXT_FG);
+    IvDrawBtn(wx + 90, wy + 26, 98, 22, "pattern.ppm", IV_GREEN, IV_TEXT_FG);
+
+    b1 := IV_BORDER; b2 := IV_BORDER; b4 := IV_BORDER;
+    if ImgZoom = 1 then b1 := IV_ACCENT;
+    else if ImgZoom = 2 then b2 := IV_ACCENT;
+    else if ImgZoom = 4 then b4 := IV_ACCENT; end if;
+    IvDrawBtn(wx + 268, wy + 26, 32, 22, "1x", b1, IV_TEXT_FG);
+    IvDrawBtn(wx + 306, wy + 26, 32, 22, "2x", b2, IV_TEXT_FG);
+    IvDrawBtn(wx + 344, wy + 26, 32, 22, "4x", b4, IV_TEXT_FG);
+
+    // Canvas
+    cx := wx + 8; cy := wy + 54; cw := ww - 16; ch := wh - 78;
+    FbFillRect(cx, cy, cw, ch, IV_CANVAS_BG);
+    FbDrawRectBorder(cx, cy, cw, ch, IV_BORDER);
+
+    if (ImgW > 0) and (ImgH > 0) then
+        drawW := ImgW * ImgZoom;
+        drawH := ImgH * ImgZoom;
+        ox := cx + ((cw - drawW) div 2);
+        oy := cy + ((ch - drawH) div 2);
+        row := 0;
+        while row < ImgH do
+            py := oy + (row * ImgZoom);
+            if (py >= (cy + 1)) and ((py + ImgZoom) <= (cy + ch - 1)) then
+                col := 0;
+                while col < ImgW do
+                    px := ox + (col * ImgZoom);
+                    if (px >= (cx + 1)) and ((px + ImgZoom) <= (cx + cw - 1)) then
+                        FbFillRect(px, py, ImgZoom, ImgZoom, ImgPixels[(row * ImgW) + col]);
+                    end if;
+                    col := col + 1;
+                end while;
+            end if;
+            row := row + 1;
+        end while;
+    else
+        FbDrawText(cx + 24, cy + (ch div 2) - 8, "No image loaded.", IV_TEXT_DIM, IV_CANVAS_BG);
+    end if;
+
+    // Status bar
+    stY := wy + wh - 20;
+    FbFillRect(wx + 1, stY, ww - 2, 19, IV_BAR_BG);
+    if ImgFmt = IMG_FMT_BMP24 then fmtStr := "BMP24";
+    else if ImgFmt = IMG_FMT_BMP32 then fmtStr := "BMP32";
+    else if ImgFmt = IMG_FMT_PPM6 then fmtStr := "PPM6";
+    else fmtStr := "NONE"; end if;
+    FbDrawText(wx + 8, stY + 1, fmtStr, IV_ACCENT, IV_BAR_BG);
+    IvDrawDec(wx + 56, stY + 1, ImgW, IV_TEXT_FG, IV_BAR_BG);
+    FbDrawChar(wx + 84, stY + 1, 'x', IV_TEXT_DIM, IV_BAR_BG);
+    IvDrawDec(wx + 94, stY + 1, ImgH, IV_TEXT_FG, IV_BAR_BG);
+    if ImgStatusErr then stFg := IV_RED; else stFg := IV_TEXT_DIM; end if;
+    i := 0;
+    while (i < ImgStatusLen) and ((132 + (i * 8)) < (ww - 8)) do
+        FbDrawChar(wx + 132 + (i * 8), stY + 1, ImgStatus[i] as Char, stFg, IV_BAR_BG);
+        i := i + 1;
+    end while;
+end ImgViewRender;
+
+procedure ImgViewHandleClick(wx: Int32; wy: Int32; ww: Int32; wh: Int32; mx: Int32; my: Int32) is
+begin
+    if (my >= (wy + 26)) and (my < (wy + 48)) then
+        if (mx >= (wx + 8)) and (mx < (wx + 84)) then
+            ImgViewLoadCStr("logo.bmp");
+        else if (mx >= (wx + 90)) and (mx < (wx + 188)) then
+            ImgViewLoadCStr("pattern.ppm");
+        else if (mx >= (wx + 268)) and (mx < (wx + 300)) then
+            ImgViewSetZoom(1);
+        else if (mx >= (wx + 306)) and (mx < (wx + 338)) then
+            ImgViewSetZoom(2);
+        else if (mx >= (wx + 344)) and (mx < (wx + 376)) then
+            ImgViewSetZoom(4);
+        end if;
+    end if;
+end ImgViewHandleClick;
+
+end imgview.

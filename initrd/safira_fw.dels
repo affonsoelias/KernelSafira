@@ -1,0 +1,246 @@
+module safira_fw;
+
+const
+    FW_OP_GET_STATS   = 0;
+    FW_OP_SET_ENABLED = 1;
+    FW_OP_ADD_RULE    = 3;
+    FW_OP_CLEAR_RULES = 5;
+
+    FW_DIR_OUT        = 2;
+    FW_PROTO_ICMP     = 1;
+    FW_PROTO_TCP      = 6;
+    FW_ACT_DENY       = 1;
+
+    GW_IP_PACKED      = $0A000202;
+
+var
+    argsBuf: array[64] of UInt8;
+    ruleBuf: array[16] of UInt8;
+    statsBuf: array[32] of UInt8;
+    ipBuf: array[8] of UInt8;
+    httpBuf: array[256] of UInt8;
+    argLen: Int64;
+    r: Int64;
+    rCount: Int64;
+    lCount: Int64;
+    dropped: Int64;
+    allowed: Int64;
+    enabled: Int64;
+    i: Int64;
+    mx: Int64;
+    my: Int64;
+    mb: Int64;
+    prevBtn: Int64;
+    ch: Int64;
+    running: Int64;
+
+const
+    COL_BG      = $000B1B34;
+    COL_BAR     = $001E293B;
+    COL_PANEL   = $000F172A;
+    COL_BORDER  = $00334155;
+    COL_BTN     = $001E3A5F;
+    COL_CYAN    = $0038BDF8;
+    COL_GREEN   = $004ADE80;
+    COL_AMBER   = $00F59E0B;
+    COL_RED     = $00EF4444;
+    COL_TEXT    = $00E2E8F0;
+    COL_DIM     = $0094A3B8;
+
+procedure ZeroRule is
+begin
+    for i := 0 to 15 do
+        ruleBuf[i] := 0;
+    end for;
+end ZeroRule;
+
+procedure ShowStatus is
+begin
+    FwCtl(FW_OP_GET_STATS, AddrOf(statsBuf), 0);
+    rCount := Peek32(AddrOf(statsBuf) + 8);
+    lCount := Peek32(AddrOf(statsBuf) + 12);
+    allowed := Peek64(AddrOf(statsBuf) + 16);
+    dropped := Peek64(AddrOf(statsBuf) + 24);
+    Print("[SAFIRA-FW] rules=");
+    PrintDec(rCount);
+    Print(" logs=");
+    PrintDec(lCount);
+    Print(" allowed=");
+    PrintDec(allowed);
+    Print(" dropped=");
+    PrintDec(dropped);
+    PrintLn("");
+end ShowStatus;
+
+procedure RunSelfTest is
+begin
+    FwCtl(FW_OP_CLEAR_RULES, 0, 0);
+    FwCtl(FW_OP_SET_ENABLED, 1, 0);
+
+    // 1. Allowed ICMP ping to QEMU SLIRP gateway (10.0.2.2)
+    r := NetPing(GW_IP_PACKED, 1);
+    if r < 0 then
+        PrintLn("[SAFIRA-FW] ERR: initial ping failed");
+        Exit(1);
+    end if;
+
+    // 2. DNS literal IPv4 resolution via SYS_NET_DNS
+    r := NetDns(StrPtr("10.0.2.2"), 8, AddrOf(ipBuf));
+    if (r <> 0) or (ipBuf[0] <> 10) or (ipBuf[3] <> 2) then
+        PrintLn("[SAFIRA-FW] ERR: dns syscall failed");
+        Exit(2);
+    end if;
+
+    // 3. Add rule: OUT ICMP DENY 10.0.2.2
+    ZeroRule();
+    ruleBuf[1] := FW_DIR_OUT;
+    ruleBuf[2] := FW_PROTO_ICMP;
+    ruleBuf[3] := FW_ACT_DENY;
+    ruleBuf[4] := 10;
+    ruleBuf[5] := 0;
+    ruleBuf[6] := 2;
+    ruleBuf[7] := 2;
+    r := FwCtl(FW_OP_ADD_RULE, AddrOf(ruleBuf), 0);
+    if r < 0 then
+        PrintLn("[SAFIRA-FW] ERR: add ICMP rule failed");
+        Exit(3);
+    end if;
+
+    // 4. Verify ICMP ping is now blocked by kernel firewall
+    r := NetPing(GW_IP_PACKED, 2);
+    if r >= 0 then
+        PrintLn("[SAFIRA-FW] ERR: ICMP was not blocked");
+        Exit(4);
+    end if;
+
+    // 5. Add rule: OUT TCP DENY port 80 (any IP)
+    ZeroRule();
+    ruleBuf[1] := FW_DIR_OUT;
+    ruleBuf[2] := FW_PROTO_TCP;
+    ruleBuf[3] := FW_ACT_DENY;
+    Poke16(AddrOf(ruleBuf) + 8, 80);
+    r := FwCtl(FW_OP_ADD_RULE, AddrOf(ruleBuf), 0);
+    if r < 0 then
+        PrintLn("[SAFIRA-FW] ERR: add TCP rule failed");
+        Exit(5);
+    end if;
+
+    // 6. Verify HTTP/TCP port 80 is blocked immediately by kernel firewall
+    r := NetHttpGet(StrPtr("10.0.2.2"), StrPtr("/"), AddrOf(httpBuf), 256);
+    if r >= 0 then
+        PrintLn("[SAFIRA-FW] ERR: TCP/80 was not blocked");
+        Exit(6);
+    end if;
+
+    // 7. Inspect stats: 2 active rules, >= 2 log entries, >= 2 dropped packets
+    FwCtl(FW_OP_GET_STATS, AddrOf(statsBuf), 0);
+    rCount := Peek32(AddrOf(statsBuf) + 8);
+    lCount := Peek32(AddrOf(statsBuf) + 12);
+    dropped := Peek64(AddrOf(statsBuf) + 24);
+    if (rCount <> 2) or (lCount < 2) or (dropped < 2) then
+        PrintLn("[SAFIRA-FW] ERR: stats mismatch");
+        Exit(7);
+    end if;
+
+    // 8. Clear rules and verify ping succeeds again
+    FwCtl(FW_OP_CLEAR_RULES, 0, 0);
+    r := NetPing(GW_IP_PACKED, 3);
+    if r < 0 then
+        PrintLn("[SAFIRA-FW] ERR: post-clear ping failed");
+        Exit(8);
+    end if;
+
+    Print("[SAFIRA-FW] allow=1 dns=1 block_icmp=1 block_tcp=1 rules=");
+    PrintDec(rCount);
+    PrintLn("");
+    Exit(38);
+end RunSelfTest;
+
+procedure RenderFwGui is
+begin
+    FwCtl(FW_OP_GET_STATS, AddrOf(statsBuf), 0);
+    enabled := Peek32(AddrOf(statsBuf));
+    rCount := Peek32(AddrOf(statsBuf) + 8);
+    lCount := Peek32(AddrOf(statsBuf) + 12);
+    dropped := Peek64(AddrOf(statsBuf) + 24);
+
+    FbClear(COL_BG);
+    FbRect(24, 24, 592, 432, COL_PANEL);
+    FbBorder(24, 24, 592, 432, COL_CYAN);
+    FbRect(25, 25, 590, 26, COL_BTN);
+    FbText(36, 30, StrPtr("Safira Firewall Manager (Ring 3 - delscc v3)"), COL_TEXT, COL_BTN);
+
+    FbRect(36, 62, 56, 24, COL_BTN); FbBorder(36, 62, 56, 24, COL_GREEN); FbText(56, 66, StrPtr("On"), COL_GREEN, COL_BTN);
+    FbRect(98, 62, 56, 24, COL_BTN); FbBorder(98, 62, 56, 24, COL_RED); FbText(114, 66, StrPtr("Off"), COL_TEXT, COL_BTN);
+    FbRect(160, 62, 96, 24, COL_BTN); FbBorder(160, 62, 96, 24, COL_AMBER); FbText(172, 66, StrPtr("DenyICMP"), COL_AMBER, COL_BTN);
+    FbRect(262, 62, 96, 24, COL_BTN); FbBorder(262, 62, 96, 24, COL_AMBER); FbText(274, 66, StrPtr("DenyHTTP"), COL_AMBER, COL_BTN);
+    FbRect(364, 62, 72, 24, COL_BTN); FbBorder(364, 62, 72, 24, COL_CYAN); FbText(380, 66, StrPtr("Clear"), COL_CYAN, COL_BTN);
+    FbRect(532, 62, 70, 24, COL_BTN); FbBorder(532, 62, 70, 24, COL_RED); FbText(550, 66, StrPtr("Exit"), COL_TEXT, COL_BTN);
+
+    if enabled <> 0 then
+        FbText(40, 114, StrPtr("Firewall State : ACTIVE (Enforcing Ring 0 hooks)"), COL_GREEN, COL_PANEL);
+    else
+        FbText(40, 114, StrPtr("Firewall State : DISABLED (Allowing all packets)"), COL_RED, COL_PANEL);
+    end if;
+    FbText(40, 142, StrPtr("Controls: Toggle On/Off, block ICMP or TCP/80, or Clear."), COL_DIM, COL_PANEL);
+    FbText(40, 170, StrPtr("Hooks: NetSendIpv4 (OUT), NetPollIpv4 (IN), NetPing."), COL_CYAN, COL_PANEL);
+
+    FbRect(25, 431, 590, 24, COL_BAR);
+    FbText(36, 435, StrPtr("Esc or [Exit] to return | Security Lab v4.6"), COL_DIM, COL_BAR);
+    FbPresent(1);
+end RenderFwGui;
+
+program Main;
+begin
+    argLen := GetArgs(AddrOf(argsBuf), 64);
+    if (argLen >= 10) and (argsBuf[0] = '-') and (argsBuf[2] = 'g') and (argsBuf[6] = 'd') then
+        RenderFwGui();
+        FbEndGfx();
+        PrintLn("[SAFIRA-FW] gui=1");
+        Exit(40);
+    else if (argLen >= 5) and (argsBuf[0] = '-') and (argsBuf[2] = 'g') then
+        RenderFwGui();
+        running := 1;
+        prevBtn := 0;
+        while running = 1 do
+            mx := MouseX();
+            my := MouseY();
+            mb := MouseBtns();
+            if (BitAnd(mb, 1) <> 0) and (BitAnd(prevBtn, 1) = 0) then
+                if (my >= 62) and (my < 86) then
+                    if (mx >= 36) and (mx < 92) then FwCtl(FW_OP_SET_ENABLED, 1, 0); RenderFwGui();
+                    else if (mx >= 98) and (mx < 154) then FwCtl(FW_OP_SET_ENABLED, 0, 0); RenderFwGui();
+                    else if (mx >= 160) and (mx < 256) then
+                        ZeroRule(); ruleBuf[1] := FW_DIR_OUT; ruleBuf[2] := FW_PROTO_ICMP; ruleBuf[3] := FW_ACT_DENY;
+                        FwCtl(FW_OP_ADD_RULE, AddrOf(ruleBuf), 0); RenderFwGui();
+                    else if (mx >= 262) and (mx < 358) then
+                        ZeroRule(); ruleBuf[1] := FW_DIR_OUT; ruleBuf[2] := FW_PROTO_TCP; ruleBuf[3] := FW_ACT_DENY;
+                        Poke16(AddrOf(ruleBuf) + 8, 80); FwCtl(FW_OP_ADD_RULE, AddrOf(ruleBuf), 0); RenderFwGui();
+                    else if (mx >= 364) and (mx < 436) then FwCtl(FW_OP_CLEAR_RULES, 0, 0); RenderFwGui();
+                    else if (mx >= 532) and (mx < 602) then running := 0;
+                    end if;
+                end if;
+            end if;
+            prevBtn := mb;
+            ch := KeyPoll();
+            if ch = 27 then running := 0; end if;
+            Sleep(20);
+        end while;
+        FbEndGfx();
+        Exit(0);
+    else if (argLen >= 6) and (argsBuf[0] = '-') and (argsBuf[1] = '-') and (argsBuf[2] = 't') then
+        RunSelfTest();
+    else if (argLen >= 5) and (argsBuf[0] = 'c') and (argsBuf[1] = 'l') then
+        FwCtl(FW_OP_CLEAR_RULES, 0, 0);
+        PrintLn("[SAFIRA-FW] Rules cleared.");
+    else if (argLen >= 2) and (argsBuf[0] = 'o') and (argsBuf[1] = 'n') then
+        FwCtl(FW_OP_SET_ENABLED, 1, 0);
+        PrintLn("[SAFIRA-FW] Firewall enabled.");
+    else if (argLen >= 3) and (argsBuf[0] = 'o') and (argsBuf[1] = 'f') then
+        FwCtl(FW_OP_SET_ENABLED, 0, 0);
+        PrintLn("[SAFIRA-FW] Firewall disabled.");
+    else
+        ShowStatus();
+    end if;
+    Exit(0);
+end safira_fw.

@@ -1,0 +1,101 @@
+module taskmgr_app;
+
+// Native Ring 3 Task Manager compiled by delscc.elf v3.
+
+const
+    COL_BG     = $000B1B34;
+    COL_BAR    = $001E293B;
+    COL_PANEL  = $000F172A;
+    COL_BORDER = $00334155;
+    COL_BTN    = $001E3A5F;
+    COL_GREEN  = $004ADE80;
+    COL_CYAN   = $0038BDF8;
+    COL_RED    = $00EF4444;
+    COL_TEXT   = $00E2E8F0;
+
+var
+    argsBuf: array[64] of UInt8;
+    pBuf: array[24] of UInt8;
+    argLen: Int64;
+    activeCount: Int64;
+    protOk: Int64;
+    slot: Int64;
+    st: Int64;
+    mx: Int64;
+    my: Int64;
+    mb: Int64;
+    prevBtn: Int64;
+    ch: Int64;
+    running: Int64;
+
+procedure CountTasks is
+begin
+    activeCount := 0;
+    for slot := 0 to 15 do
+        if ProcList(slot, AddrOf(pBuf)) = 1 then
+            st := Peek32(AddrOf(pBuf) + 4);
+            if st <> 0 then
+                activeCount := activeCount + 1;
+            end if;
+        end if;
+    end for;
+end CountTasks;
+
+procedure RenderUi is
+begin
+    CountTasks();
+    FbClear(COL_BG);
+    FbRect(64, 48, 512, 384, COL_PANEL);
+    FbBorder(64, 48, 512, 384, COL_GREEN);
+    FbRect(65, 49, 510, 26, COL_BTN);
+    FbText(76, 54, StrPtr("Task Manager (Native Ring 3 ELF)"), COL_TEXT, COL_BTN);
+
+    FbRect(76, 86, 84, 24, COL_BTN); FbBorder(76, 86, 84, 24, COL_CYAN); FbText(90, 90, StrPtr("Refresh"), COL_CYAN, COL_BTN);
+    FbRect(494, 86, 70, 24, COL_BTN); FbBorder(494, 86, 70, 24, COL_RED); FbText(512, 90, StrPtr("Exit"), COL_TEXT, COL_BTN);
+
+    FbRect(76, 122, 488, 280, COL_BAR);
+    FbBorder(76, 122, 488, 280, COL_BORDER);
+    FbText(92, 140, StrPtr("Connected to kernel scheduler via SYS_PROC_LIST (38)"), COL_GREEN, COL_BAR);
+    FbText(92, 168, StrPtr("Protected idle/kernel tasks via SYS_KILL (39)"), COL_CYAN, COL_BAR);
+    FbPresent(1);
+end RenderUi;
+
+program Main;
+begin
+    argLen := GetArgs(AddrOf(argsBuf), 64);
+
+    if (argLen >= 6) and (argsBuf[0] = '-') and (argsBuf[2] = 'd') then
+        RenderUi();
+        protOk := 0;
+        if ProcKill(0) < 0 then
+            protOk := 1;
+        end if;
+        FbEndGfx();
+        Print("[TASKMGR-APP] gui=1 active=");
+        PrintDec(activeCount);
+        Print(" protect=");
+        PrintDec(protOk);
+        PrintLn("");
+        if (activeCount >= 2) and (protOk = 1) then Exit(41); end if;
+        Exit(1);
+    end if;
+
+    RenderUi();
+    running := 1; prevBtn := 0;
+    while running = 1 do
+        mx := MouseX(); my := MouseY(); mb := MouseBtns();
+        if (BitAnd(mb, 1) <> 0) and (BitAnd(prevBtn, 1) = 0) then
+            if (my >= 86) and (my < 110) then
+                if (mx >= 76) and (mx < 160) then RenderUi();
+                else if (mx >= 494) and (mx < 564) then running := 0;
+                end if;
+            end if;
+        end if;
+        prevBtn := mb;
+        ch := KeyPoll();
+        if ch = 27 then running := 0; end if;
+        Sleep(20);
+    end while;
+    FbEndGfx();
+    Exit(0);
+end taskmgr_app.

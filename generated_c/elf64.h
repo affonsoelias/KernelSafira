@@ -24,7 +24,7 @@
 
 static const int32_t ELF_USER_MIN_VADDR = 0x40000000;
 static const int32_t ELF_USER_MAX_VADDR = 0x40040000;
-static const int32_t ELF_MAX_FILE_SIZE = 98304;
+static const int32_t ELF_MAX_FILE_SIZE = 262144;
 static const int32_t ELF_ET_EXEC = 2;
 static const int32_t ELF_EM_X86_64 = 62;
 static const int32_t ELF_PT_LOAD = 1;

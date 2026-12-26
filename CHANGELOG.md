@@ -6,6 +6,127 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [5.0.0] — Phase 43 (`systemd`-Style Service Manager `safirad.elf` & `svcctl.elf`)
+
+### Added
+- **Non-Blocking `WNOHANG` & Compiler Headroom (`src/sched/syscall.dels`, `user/libuser.dels`, `user/delscc.dels`):** encoded `WNOHANG = $80000000` in bit 31 of `SYS_WAITPID (20)` `arg0` (returns `0` immediately when a child is still running while staying 100% backwards-compatible with 2-arg callers), raised `SYS_FILE_READ`/`SYS_FILE_WRITE` max length checks to `32 KB` (matching `SyscallFileBuf`), and expanded `delscc.elf` `SRC_MAX_BYTES`/`OUT_MAX_BYTES` to `24 KB`.
+- **Native Service Supervisor, CLI & Sample Daemon (`initrd/safirad.dels`, `initrd/svcctl.dels`, `initrd/heartbeat.dels`, `initrd/heartbeat.svc`, `initrd/crash_svc.svc`, `initrd/repo.db`):** declarative `.svc` unit files (`name=`, `exec=`, `args=`, `autostart=`, `restart=always|on-failure`, `depends=`), dependency-ordered `--boot`, non-blocking `WNOHANG` `--tick` with auto-restart, `--stop-all`, `svcctl` CLI (`list`/`status`/`start`/`stop`/`restart`/`logs`), persistent `sys/services/state.db` + `sys/service.log`, and `heartbeat` added to `repo.db` (`9` packages).
+- **Shell, Self-Tests & `v5.0.0` Release (`src/shell/shell.dels`, `src/kernel.dels`, `src/drivers/fb.dels`, `src/gui/wm.dels`, `delsafe.json`, `scripts/run.ps1`, `scripts/run.sh`):** added the `svcctl` shell command (`43` total), bumped headless QEMU test timeout to `10 s`, added `RunPhase43SelfTests` verifying the full boot → crash → `WNOHANG` auto-restart → CLI → clean stop/reap lifecycle with zero PMM leaks, and bumped version banners/manifest to `v5.0.0` (`43/43` phases complete).
+
+## [4.8.0] — Phase 42 (`pacman`-Style Package Manager `spkg.elf`)
+
+### Added
+- **`delscc.elf` Process Builtins (`user/delscc.dels`):** exposed `Spawn` (`SYS_SPAWN = 21`) and `WaitPid` (`SYS_WAITPID = 20`) so Ring 3 apps can build and supervise child ELF64 processes.
+- **Native Package Manager (`initrd/spkg.dels`, `initrd/repo.db`, `src/shell/shell.dels`):** `pacman`-style Ring 3 package manager supporting `-Sy [host]` (local/HTTP repo sync), `-Ss <query>`, `-S <pkg>` (2-step `depends=` install + `delscc.elf` build), `-Q` / `-Qi <pkg>`, `-V` (streaming 1 KB-chunk FNV-1a 32-bit integrity check), and `-R <pkg>` (reverse-dependency guard), plus the `spkg` shell command (`42` total).
+- **Self-Tests & Docs (`src/kernel.dels`, `delsafe.json`):** added `RunPhase42SelfTests` testing the full `-Sy -> -Ss -> -S demo (depends=calc) -> -Q -> -Qi -> -V -> -R calc (blocked) -> -R demo -> -R calc -> -Q` lifecycle with clean VFS teardown and zero PMM leaks; bumped manifest to `4.8.0`.
+
+## [4.7.0] — Phase 41 (Process Syscalls `38..39`, Migrated Ring 3 Desktop Apps & WM ELF Launcher)
+
+### Added
+- **Process Syscalls `38..39` (`src/sched/syscall.dels`, `user/crt0.s`, `user/libuser.dels`, `user/delscc.dels`):** added `SYS_PROC_LIST (38)` (`UserProcInfo`) and `SYS_KILL (39)` (refuses idle/kernel/self tasks), exposed as `SysProcList`/`SysKill` and `ProcList`/`ProcKill` in `delscc.elf`.
+- **Migrated Native Ring 3 Apps (`initrd/calc_app.dels`, `initrd/notes_app.dels`, `initrd/media_app.dels`, `initrd/taskmgr_app.dels`):** graphical Ring 3 Calculator, persistent Notes, PPM `P6` + AC97 Media App, and Task Manager compiled natively inside Kernel Safira by `delscc.elf` v3.
+- **Desktop ELF Launcher & Self-Tests (`src/gui/wm.dels`, `src/kernel.dels`, `delsafe.json`):** added `WmLaunchElf`/`WmLaunchElfCStr`/`WmGetLaunchedElfCount` to spawn Ring 3 graphical `.elf` apps and restore/redraw the double-buffered desktop cleanly on exit, added `RunPhase41SelfTests`, and bumped manifest to `4.7.0`.
+
+## [4.6.0] — Phase 40 (Native Security Lab: `sim_sample.dels`, `safira_av.dels` & `safira_fw.dels --gui`)
+
+### Added
+- **Headroom Upgrades (`src/mm/heap.dels`, `src/fs/elf64.dels`):** raised `HEAP_INITIAL_PAGES` to `48` (`192 KB`) and `ELF_MAX_FILE_SIZE` to `262144` (`256 KB`) for growing native Ring 3 toolchains.
+- **Native Security Lab (`initrd/sim_sample.dels`, `initrd/safira_av.dels`, `initrd/safira_fw.dels`):** benign EICAR-style test simulator restricted strictly to writable `lab/*.txt` files, Ring 3 Antivirus & Vaccine (`baseline`, `scan`, `--clean`, `--vaccinate`, `--quarantine`, `--gui`, `--gui-demo`) with FNV-1a integrity DB (`sys/av_db.txt`) and AC97 alert chime, plus `--gui`/`--gui-demo` modes in `safira_fw.dels`.
+- **Self-Tests & Docs (`src/kernel.dels`, `delsafe.json`):** added `RunPhase40SelfTests` covering the full baseline → mark → scan → clean → vaccinate → re-test → quarantine → GUI demo lifecycle with clean VFS teardown and zero PMM leaks; bumped manifest to `4.6.0`.
+
+## [4.5.0] — Phase 39 (Ring 3 GUI, Mouse & AC97 Audio SDK `34..37` & Native `safira_web.dels`)
+
+### Added
+- **Ring 3 GUI, Mouse, Keyboard & Audio Syscalls `34..37` (`src/sched/syscall.dels`, `user/crt0.s`, `user/libuser.dels`):** raised `SyscallFileBuf` to `32 KB` and added `SYS_MOUSE_STATE (34)`, `SYS_FB_DRAW (35)` (accelerated `clear`, `rect`, `border`, `text` with `8x16` font, `present`, `exit_gfx`), `SYS_KEY_POLL (36)`, and `SYS_AUDIO_PLAY (37)` (Intel AC97 `.wav` path/buffer playback and stop from Ring 3).
+- **`delscc.elf` SDK Builtins & Native Browser (`user/delscc.dels`, `initrd/safira_web.dels`):** added `MouseX`/`MouseY`/`MouseBtns`, `KeyPoll`, `FbClear`/`FbRect`/`FbBorder`/`FbText`/`FbPresent`/`FbEndGfx`, and `AudioPlay`/`AudioStop`, plus the native Ring 3 graphical browser `safira_web.dels` compiled inside Kernel Safira by `delscc.elf`.
+- **Self-Tests & Docs (`src/kernel.dels`, `delsafe.json`):** added `RunPhase39SelfTests` verifying compilation, GUI render, mouse/key poll, AC97 audio play/stop, DNS, framebuffer restore, and zero PMM leaks; bumped manifest to `4.5.0`.
+
+## [4.4.0] — Phase 38 (Real Kernel Packet Firewall, Ring 3 Net Syscalls `30..33` & `safira_fw.dels`)
+
+### Added
+- **Kernel Packet Firewall (`src/net/firewall.dels`, `src/net/net.dels`):** 49th kernel module hooked into `NetSendIpv4`, `NetPollIpv4`, and `NetPing` with 16 rules (`IN`/`OUT`, `ICMP`/`TCP`/`UDP`/`ANY`, IP/wildcard, port/wildcard, `ALLOW`/`DENY`), default policy, allow/drop counters, and 16-entry drop ring log.
+- **Ring 3 Firewall & Network Syscalls `30..33` (`src/sched/syscall.dels`, `src/sched/sched.dels`, `user/crt0.s`, `user/libuser.dels`):** added `SchedIsPreemptEnabled`, `SYS_FW_CTL (30)`, `SYS_NET_DNS (31)`, `SYS_NET_PING (32)`, and `SYS_NET_TCP (33)` with `VmmIsUserRange` validation and safe IRQ-enabled polling while preemption is temporarily suspended.
+- **`delscc.elf`, Shell & Native Firewall Tool (`user/delscc.dels`, `src/shell/shell.dels`, `initrd/safira_fw.dels`):** added `Peek16`/`Poke16` and `FwCtl`/`NetDns`/`NetPing`/`NetHttpGet` builtins, added the `fw` shell command (`41` total), shipped `safira_fw.dels` (compiled by `delscc.elf`), synced `scripts/build.ps1` and `scripts/build.sh` (`49` modules), bumped `delsafe.json` to `4.4.0`, and added `RunPhase38SelfTests`.
+
+## [4.3.0] — Phase 37 (`delscc.elf` v3 Compiler Upgrade & Real Ring 3 VFS Syscalls `26..29`)
+
+### Added
+- **Expanded Ring 3 Address Space & 16 KB Stack (`src/sched/sched.dels`, `src/fs/elf64.dels`):** raised `USER_MAX_MAPPED_PAGES` to `64` (`USER_HEAP_BASE = 0x40040000`, `USER_HEAP_MAX = 0x40060000`, `USER_STACK_VADDR = 0x40070000`) and mapped `4` contiguous user stack pages (`16 KB`) for ELF64 binaries.
+- **Real Ring 3 VFS Syscalls `26..29` (`src/sched/syscall.dels`, `user/crt0.s`, `user/libuser.dels`):** raised `SyscallFileBuf` and `SYS_FILE_READ`/`SYS_FILE_WRITE` max size to `16 KB`, and added `SYS_READDIR (26)`, `SYS_UNLINK (27)`, `SYS_RENAME (28)`, and `SYS_MKDIR (29)` validated with `VmmIsUserRange`, plus `UserDirEntry` and `SysReadDir`/`SysUnlink`/`SysRename`/`SysMkDir`.
+- **`delscc.elf` v3 Native Compiler (`user/delscc.dels`):** expanded limits to `16 KB` source and `16 KB` ELF64/SOBJ output, `64` symbols, `32` functions, and `1024` frame slots; added `array[N] of UInt8`/`Char` byte buffers, module-level `const` declarations, `StrPtr("...")`, `StrLen`, `PrintBuf`, `BitAnd`/`BitOr`/`BitNot`, `break`/`continue` loop control, and direct builtins (`GetArgs`, `FileRead`, `FileWrite`, `Stat`, `ReadDir`, `FileRemove`, `FileRename`, `MkDir`).
+- **Demo, Self-Tests & Docs (`initrd/vfs_demo.dels`, `src/kernel.dels`, `delsafe.json`):** added `vfs_demo.dels` exercising every new v3 compiler feature and VFS syscall end-to-end with zero PMM leaks (`RunPhase37SelfTests`) and bumped manifest to `4.3.0`.
+
+## [4.2.0] — Phase 36 (Intel AC97 PCI DMA Audio Driver & `.wav` PCM Player)
+
+### Added
+- **Intel AC97 PCI Bus-Master DMA Driver (`src/drivers/ac97.dels`):** probes PCI `8086:2415` (fallback class `04:01`), enables I/O + Bus Master, resets codec/mixer, unmutes Master + PCM Out, enables Variable Rate Audio (VRA) when supported, pre-allocates BDL (1 page) + contiguous stereo DMA buffer (`16` pages = `64 KB`) once at boot, and converts 8/16-bit mono/stereo PCM `.wav` files (`8000–48000 Hz`) into 16-bit stereo DMA descriptors.
+- **Shell, GUI & QEMU Audio Integration (`src/shell/shell.dels`, `src/gui/player.dels`, `src/gui/files.dels`, `src/gui/wm.dels`, `scripts/run.ps1`, `scripts/run.sh`):** added `play <file.wav>` / `play stop` (`40` shell commands), `[chime.wav]` quick-load + `PLAYER_MODE_WAV` in Music Player, `.wav` auto-open in File Manager, `-audiodev none,id=snd0 -device AC97,audiodev=snd0` for headless tests, host audio (`dsound`/`coreaudio`) for interactive sessions, and sample `initrd/chime.wav` (`16,044 B`).
+- **Builds, Self-Tests & Docs (`scripts/build.ps1`, `scripts/build.sh`, `src/kernel.dels`, `tests/expected_serial.log`):** synced `48` kernel modules across Windows/Linux/macOS, bumped `delsafe.json` to `4.2.0`, removed duplicate `boot_gui` launch block inside `ShellTaskMain`, and added `RunPhase36SelfTests`.
+
+## [4.1.0] — Phase 35 (Image Viewer `BMP`/`PPM` & Chiptune Music Player `.mel`)
+
+### Added
+- **Image Viewer (`src/gui/imgview.dels`):** decodes uncompressed **BMP 24/32-bit** (bottom-up and top-down) and **PPM (`P6`)** images up to `160×120`, with `1x`/`2x`/`4x` zoom, centered canvas clipping, and sample `initrd/logo.bmp` + `initrd/pattern.ppm`.
+- **Chiptune Music Player (`src/gui/player.dels`):** non-blocking `.mel` melody player driven by `PlayerTick()` and the IRQ-driven PC Speaker driver (`Play`, `Pause`, `Stop`, 16-bar visualizer, progress bar, sample `initrd/safira.mel` + `initrd/scale.mel`).
+- **File Manager, WM, Builds & Self-Tests (`src/gui/files.dels`, `src/gui/wm.dels`, `scripts/build.ps1`, `scripts/build.sh`, `src/kernel.dels`):** wired `.bmp`/`.ppm` and `.mel` auto-open from File Manager, bumped `WM_MAX_WINDOWS = 15` and `WM_MENU_ITEMS = 17` (preserving Phase 23 power coordinates), synced `47` kernel modules across Windows/Linux/macOS, bumped `delsafe.json` to `4.1.0`, and added `RunPhase35SelfTests`.
+
+## [4.0.0] — Phase 34 (Graphical HTTP/Text Browser, Optional `boot_gui=1` & v4.0 Release)
+
+### Added
+- **Graphical HTTP/Text Browser (`src/gui/browser.dels`):** native `"Safira Web"` window on top of `dns.dels` / `tcp.dels` with URL bar (`Go`, `Home`, `Clr`), `about:safira` home page, HTTP/1.0 status/header parsing, basic HTML tag rendering (`title`, `h1`–`h3`, `p`, `br`, `li`, `div`, `script`/`style` skip), entity decoding, clickable scrollbar, and clipboard shortcuts (`Ctrl+C`/`Ctrl+V`).
+- **Optional Boot-to-GUI (`src/gui/settings.dels`, `src/shell/shell.dels`):** added `Boot GUI: ON/OFF` toggle on the Control Panel Appearance tab and automatic GUI launch in `ShellTaskMain` when `sys/config.ini` persists `boot_gui=1`.
+- **Window Manager, Builds, Self-Tests & v4.x Roadmap (`src/gui/wm.dels`, `scripts/build.ps1`, `scripts/build.sh`, `src/kernel.dels`, `ROADMAP.md`):** bumped `WM_MAX_WINDOWS = 13` and `WM_MENU_ITEMS = 15` (preserving Phase 23 power-button coordinates), synced `45` kernel modules across Windows/Linux/macOS, bumped `delsafe.json` to `4.0.0`, added `RunPhase34SelfTests`, and added the v4.x Roadmap (Phases 35–37: Image Viewer, Chiptune Player, Intel AC97 `.wav`, and Ring 3 networking syscalls).
+
+## [3.6.0] — Phase 33 (PC Speaker Sound Driver, `SYS_BEEP`, `beep` & Ring 3 Graphical Snake)
+
+### Added
+- **IRQ-Driven PC Speaker Driver (`src/drivers/speaker.dels`, `src/arch/idt.dels`):** PIT Channel 2 (`0x42`/`0x43`) + port `0x61` tone generator with non-blocking `SpeakerStartTimed`, IRQ 0 auto-stop (`SpeakerOnTick`), and blocking Ring 0 `SpeakerBeep(hz, ms)`.
+- **Syscall `SYS_BEEP (25)` & Userland Bindings (`src/sched/syscall.dels`, `user/crt0.s`, `user/libuser.dels`, `user/delscc.dels`):** non-blocking syscall safe inside `int 0x80`, `SysBeep(hz, ms)` helper, inline `Beep(hz, ms)` in `delscc.elf`, and `beep [hz] [ms]` shell command (`39` total).
+- **Ring 3 Graphical Snake Game (`user/snake.dels`):** `20×15` tiled `16×16` arena (`SYS_FB_BLIT`) with `WASD`/Arrow controls, `SYS_TIME`-seeded food placement, `SYS_BEEP` SFX (eat/collision), and `--demo` self-test mode.
+- **Builds, Self-Tests & Docs (`scripts/build.ps1`, `scripts/build.sh`, `src/kernel.dels`):** synced `44` kernel modules and `14` Ring 3 ELF64 binaries, added `RunPhase33SelfTests`, and bumped `delsafe.json` to `3.6.0`.
+
+## [3.5.0] — Phase 32 (Native Toolchain: Strict DelSafe v0.7.0, `sasm.elf` Intel x86_64 Assembler & `slink.elf` `.sobj` Linker)
+
+### Added
+- **Strict DelSafe `v0.7.0` + `.sobj` Output (`user/delscc.dels`):** requires `module <name>;`, `program Main;`, and `end <name>.`; adds `extern asm "<sym>"` imports, `export [extern c]` exports, and relocatable `.sobj` v1 emission.
+- **2-Pass Intel x86_64 Assembler (`user/sasm.dels`):** standalone assembler (`sasm.elf`) supporting `global`/`extern`, `equ`, labels, forward/backward branches, `[base +/- disp]` memory operands, RIP-relative `lea`, `db`/`dq`, and `.elf` / `.sobj` output.
+- **Native `.sobj` Linker (`user/slink.dels`):** links multiple `.sobj` objects (`slink.elf`) with `SOBJ_REL32`/`SOBJ_ABS64` relocations into a single Ring 3 `ELF64` executable.
+- **Shell, IDE, Demos & Self-Tests (`src/shell/shell.dels`, `src/gui/ide.dels`, `initrd/*`, `src/kernel.dels`):** added `sasm` and `slink` shell commands (`38` total), updated DelSafe IDE starter template to strict DelSafe `v0.7.0` and `.s` build support, added `hello_asm.s`, `math.s`, and `mix.dels`, synced `scripts/build.ps1` and `scripts/build.sh` (`13` Ring 3 ELF64 binaries), bumped `delsafe.json` to `3.5.0`, and added `RunPhase32SelfTests`.
+
+## [3.4.0] — Phase 31 (Native Compiler v2 `delscc.elf`: Structured Language, Kernel Syscalls & Inline x86_64 ASM)
+
+### Added
+- **Mini-DelSafe v2 (`user/delscc.dels`):** added `$hex`/`0x`/`'c'` literals, global (`R12`) + local (`RBP`) 1 KB stack frames, 1D `array[N] of Int64`, `if`/`else if`/`else`, `for ... to`/`downto`, `shl`/`shr`/`xor`, `true`/`false`, user-defined `procedure`/`function` (with recursion), and `return`.
+- **Kernel Syscalls & Hardware Builtins (`user/delscc.dels`):** added `PrintHex`, `Syscall(num, ...)`, `Rdtsc()`, `TimeYear/Month/Day/Hour/Min/Sec()`, `FbWidth()`/`FbHeight()`, `FbPixel(x, y, rgb)`, `FbBlit(...)`, `AddrOf(var)`, `Peek8/32/64`, and `Poke8/32/64`.
+- **Inline x86_64 Assembly (`asm ... end asm;` in `user/delscc.dels`):** educational inline assembler supporting `mov`, `lea`, `add`/`sub`/`xor`/`and`/`or`/`cmp`, `shl`/`shr`, `push`/`pop`, `inc`/`dec`/`not`/`neg`/`mul`/`imul`, `nop`/`ret`/`rdtsc`/`cpuid`/`pause`/`cqo`, `int`, raw `db` bytes, and `cli`/`sti`/`hlt` (for testing Ring 3 `#GP` protection).
+- **Demo, IDE & Self-Tests (`initrd/asm_demo.dels`, `src/gui/ide.dels`, `src/kernel.dels`):** added `asm_demo.dels`, expanded DelSafe IDE syntax highlighting, bumped `delsafe.json` to `3.4.0`, and added `RunPhase31SelfTests`.
+
+## [3.3.0] — Phase 30 (GUI Utilities Suite: Calculator, Task Manager & Notes)
+
+### Added
+- **Scheduler Helpers (`src/sched/sched.dels`):** added `SchedIsTaskUser(taskId)` and IRQ/SMP-safe `SchedKillTask(taskId)` (refuses idle task `0`, active tasks running on any CPU, and already unused/finished slots).
+- **Calculator (`src/gui/calc.dels`):** 64-bit integer calculator with clickable 5×4 keypad (`+`, `-`, `*`, `/`, `%`, `+/-`, `BS`, `C`, `HEX/DEC`, `=`), divide-by-zero `"ERR"` state, keyboard support, and LCD click / `Ctrl+C` copy to shared clipboard.
+- **Graphical Task Manager (`src/gui/taskmgr.dels`):** live RAM and CPU/task load gauges, switch counters, clickable Ring 0/Ring 3 TCB list, and **End Task**, **Reap**, **Spawn Demo** (`exec fib.elf`), and **Refresh** toolbar buttons.
+- **Persistent Notes (`src/gui/notes.dels`):** 32×48 scratchpad backed by `notes.txt` on `SafiraFS v2` with **Load**, **Save**, **Clear**, **Copy**, **Paste**, mouse cursor placement, and `Ctrl+S`/`Ctrl+C`/`Ctrl+V` shortcuts.
+- **Window Manager, Builds & Self-Tests (`src/gui/wm.dels`, `scripts/build.ps1`, `scripts/build.sh`, `src/kernel.dels`):** expanded `WM_MAX_WINDOWS = 12` and Start Menu (`WM_MENU_ITEMS = 14`, preserving Phase 23 power-control Y positions), synced `43` modules across Windows/Linux/macOS build scripts, bumped `delsafe.json` to `3.3.0`, and added `RunPhase30SelfTests`.
+
+## [3.2.0] — Phase 29 (Persistent `sys/config.ini`, System Clipboard & Right-Click Menus)
+
+### Added
+- **Shared System Clipboard (`src/gui/clipboard.dels`):** 256-byte clipboard module wired to `Ctrl+C`/`Ctrl+X`/`Ctrl+V` in **DelSafe IDE** (`src/gui/ide.dels`), `Ctrl+C`/`Ctrl+V` in **GUI Terminal** (`src/gui/wm.dels`), and `Ctrl+C` path copy in **File Manager** (`src/gui/files.dels`).
+- **Persistent Settings (`src/gui/settings.dels`):** `SettingsSaveConfig` / `SettingsLoadConfig` persisting `theme`, `grid`, `width`, `height`, `tz`, and `boot_gui` in `sys/config.ini` on `SafiraFS v2`, auto-loaded by `WmRunInteractive`, plus clickable `Save Config` / `Load Config` buttons in the Appearance tab.
+- **Right-Click Context Menus (`src/gui/wm.dels`):** context menus for the desktop (`New Terminal`, `DelSafe IDE`, `File Manager`, `Control Panel`), File Manager (`Open Selected`, `Copy Path`, `Move to Trash`, `Refresh`), and DelSafe IDE (`Copy Line`, `Cut Line`, `Paste`, `Save File`).
+- **Cross-Platform Builds & Self-Tests (`scripts/build.ps1`, `scripts/build.sh`, `src/kernel.dels`):** added `clipboard.dels` (`40` modules), bumped `delsafe.json` to `3.2.0`, and added `RunPhase29SelfTests` covering `sys/config.ini` roundtrip, IDE/Terminal clipboard shortcuts, and desktop/IDE right-click context menus.
+
+## [3.1.0] — Phase 28 (CMOS RTC Clock, `SYS_TIME`, `date`/`cal`/`tz` & Interactive GUI Calendar)
+
+### Added
+- **CMOS RTC Driver (`src/drivers/rtc.dels`):** ports `0x70`/`0x71`, UIP wait + double-read stabilization, BCD/binary and 12h/24h decoding, century register (`0x32`), leap-year/month-length math, Sakamoto weekday calculation, and timezone offset rollover (`-12..+14`).
+- **Syscall `SYS_TIME (24)` (`src/sched/syscall.dels`, `user/crt0.s`, `user/libuser.dels`):** copies validated 8-byte `RtcDateTime` to Ring 3 (`SysTime`).
+- **Shell Commands (`src/shell/shell.dels`):** `date`, `cal [month] [year]`, and `tz [offset]` (36 commands total).
+- **Live Taskbar Clock & GUI Calendar (`src/gui/calendar.dels`, `src/gui/wm.dels`):** clickable `HH:MM` clock on the far right of the taskbar toggling the `Calendar` window (`<`, `Today`, `>`, 6×7 grid with today highlight, digital `HH:MM:SS` + `YYYY-MM-DD`, `-1h`/`+1h` timezone buttons), plus Start Menu entry (`WM_MAX_WINDOWS = 9`).
+- **Cross-Platform Build Scripts & Self-Tests (`scripts/build.ps1`, `scripts/build.sh`, `src/kernel.dels`):** added `rtc.dels` & `calendar.dels` to both Windows and Linux/macOS builds and added `RunPhase28SelfTests` verifying RTC sanity, leap-year math, `cal 2 2024`, taskbar clock toggle, month navigation, and TZ buttons; bumped `delsafe.json` to `3.1.0`.
+
 ## [3.0.0] — Phase 27 (Control Panel, Live Themes, Dynamic `800x600x32` BGA & v3.0 Desktop Release)
 
 ### Added

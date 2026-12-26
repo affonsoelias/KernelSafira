@@ -4,6 +4,8 @@ interface
 
 import fb;
 import mouse;
+import vfs;
+import rtc;
 import pmm;
 import pit;
 import acpi;
@@ -39,6 +41,10 @@ procedure SettingsSetTheme(themeId: Int32);
 function SettingsGetThemeId return Int32;
 function SettingsIsGridEnabled return Bool;
 procedure SettingsSetGridEnabled(enabled: Bool);
+function SettingsIsBootGuiEnabled return Bool;
+procedure SettingsSetBootGui(enabled: Bool);
+function SettingsSaveConfig return Bool;
+function SettingsLoadConfig return Bool;
 function SettingsGetActiveTab return Int32;
 function SettingsGetDesktopBg return UInt32;
 function SettingsGetGridDot return UInt32;
@@ -65,6 +71,7 @@ const
 var
     SetThemeId: Int32;
     SetGridEnabled: Bool;
+    SetBootGui: Bool;
     SetActiveTab: Int32;
     SetDesktopBg: UInt32;
     SetGridDot: UInt32;
@@ -124,9 +131,298 @@ procedure SettingsInit is
 begin
     SetActiveTab := SETTINGS_TAB_APPEAR;
     SetGridEnabled := true;
+    SetBootGui := false;
     SettingsSetTheme(THEME_SAPPHIRE);
     SettingsSetStatus("Control Panel ready.");
 end SettingsInit;
+
+function SettingsIsBootGuiEnabled return Bool is
+begin
+    return SetBootGui;
+end SettingsIsBootGuiEnabled;
+
+procedure SettingsSetBootGui(enabled: Bool) is
+begin
+    SetBootGui := enabled;
+end SettingsSetBootGui;
+
+procedure SetCfgAppendChar(buf: Span<UInt8>; pos: ^Int32; c: Char) is
+var
+    p: Int32;
+begin
+    unsafe
+        p := pos^;
+    end unsafe;
+    if p < ((buf.len as Int32) - 1) then
+        buf[p] := c as UInt8;
+        p := p + 1;
+        unsafe
+            pos^ := p;
+        end unsafe;
+    end if;
+end SetCfgAppendChar;
+
+procedure SetCfgAppendStr(buf: Span<UInt8>; pos: ^Int32; s: CStr) is
+var
+    i: Int32;
+begin
+    i := 0;
+    while s[i] <> '\0' do
+        SetCfgAppendChar(buf, pos, s[i]);
+        i := i + 1;
+    end while;
+end SetCfgAppendStr;
+
+procedure SetCfgAppendInt(buf: Span<UInt8>; pos: ^Int32; val: Int32) is
+var
+    tmp: array[12] of UInt8 := Default(array[12] of UInt8);
+    n: Int32;
+    len: Int32;
+begin
+    n := val;
+    if n < 0 then
+        SetCfgAppendChar(buf, pos, '-');
+        n := -n;
+    end if;
+    if n = 0 then
+        SetCfgAppendChar(buf, pos, '0');
+        return;
+    end if;
+    len := 0;
+    while (n > 0) and (len < 12) do
+        tmp[len] := (48 + (n mod 10)) as UInt8;
+        n := n div 10;
+        len := len + 1;
+    end while;
+    while len > 0 do
+        len := len - 1;
+        SetCfgAppendChar(buf, pos, tmp[len] as Char);
+    end while;
+end SetCfgAppendInt;
+
+function SetCfgFillCStr(dst: Span<UInt8>; s: CStr) return Int32 is
+var
+    i: Int32;
+begin
+    i := 0;
+    while (s[i] <> '\0') and (i < (dst.len as Int32)) do
+        dst[i] := s[i] as UInt8;
+        i := i + 1;
+    end while;
+    return i;
+end SetCfgFillCStr;
+
+function SetCfgKeyEq(buf: Span<UInt8>; startIdx: Int32; len: Int32; lit: CStr) return Bool is
+var
+    litLen: Int32;
+    i: Int32;
+begin
+    litLen := 0;
+    while lit[litLen] <> '\0' do
+        litLen := litLen + 1;
+    end while;
+    if len <> litLen then
+        return false;
+    end if;
+    for i := 0 to litLen - 1 do
+        if buf[startIdx + i] <> (lit[i] as UInt8) then
+            return false;
+        end if;
+    end for;
+    return true;
+end SetCfgKeyEq;
+
+function SetCfgParseInt(buf: Span<UInt8>; startIdx: Int32; len: Int32; outVal: ^Int32) return Bool is
+var
+    i: Int32;
+    endIdx: Int32;
+    neg: Bool;
+    acc: Int32;
+    b: UInt8;
+begin
+    if len <= 0 then
+        return false;
+    end if;
+    i := startIdx;
+    endIdx := startIdx + len;
+    neg := false;
+    if buf[i] = 45 then
+        neg := true;
+        i := i + 1;
+    else if buf[i] = 43 then
+        i := i + 1;
+    end if;
+    if i >= endIdx then
+        return false;
+    end if;
+    acc := 0;
+    while i < endIdx do
+        b := buf[i];
+        if (b < 48) or (b > 57) then
+            return false;
+        end if;
+        acc := (acc * 10) + ((b - 48) as Int32);
+        i := i + 1;
+    end while;
+    if neg then
+        acc := -acc;
+    end if;
+    unsafe
+        outVal^ := acc;
+    end unsafe;
+    return true;
+end SetCfgParseInt;
+
+function SettingsSaveConfig return Bool is
+var
+    dirBuf: array[8] of UInt8 := Default(array[8] of UInt8);
+    pathBuf: array[24] of UInt8 := Default(array[24] of UInt8);
+    cfgBuf: array[192] of UInt8 := Default(array[192] of UInt8);
+    dirLen: Int32;
+    pathLen: Int32;
+    pos: Int32;
+    gridV: Int32;
+    bootV: Int32;
+    nodeIdx: Int32;
+begin
+    dirLen := SetCfgFillCStr(SpanFromArray(dirBuf), "sys");
+    if VfsFindBySpan(SubSpan(SpanFromArray(dirBuf), 0, dirLen)) < 0 then
+        if VfsCreateDir(SubSpan(SpanFromArray(dirBuf), 0, dirLen)) < 0 then
+            SettingsSetStatus("Failed to create /sys.");
+            return false;
+        end if;
+    end if;
+
+    gridV := 0;
+    if SetGridEnabled then gridV := 1; end if;
+    bootV := 0;
+    if SetBootGui then bootV := 1; end if;
+
+    pos := 0;
+    unsafe
+        SetCfgAppendStr(SpanFromArray(cfgBuf), @pos, "theme=");
+        SetCfgAppendInt(SpanFromArray(cfgBuf), @pos, SetThemeId);
+        SetCfgAppendChar(SpanFromArray(cfgBuf), @pos, '\n');
+
+        SetCfgAppendStr(SpanFromArray(cfgBuf), @pos, "grid=");
+        SetCfgAppendInt(SpanFromArray(cfgBuf), @pos, gridV);
+        SetCfgAppendChar(SpanFromArray(cfgBuf), @pos, '\n');
+
+        SetCfgAppendStr(SpanFromArray(cfgBuf), @pos, "width=");
+        SetCfgAppendInt(SpanFromArray(cfgBuf), @pos, FbGetWidth() as Int32);
+        SetCfgAppendChar(SpanFromArray(cfgBuf), @pos, '\n');
+
+        SetCfgAppendStr(SpanFromArray(cfgBuf), @pos, "height=");
+        SetCfgAppendInt(SpanFromArray(cfgBuf), @pos, FbGetHeight() as Int32);
+        SetCfgAppendChar(SpanFromArray(cfgBuf), @pos, '\n');
+
+        SetCfgAppendStr(SpanFromArray(cfgBuf), @pos, "tz=");
+        SetCfgAppendInt(SpanFromArray(cfgBuf), @pos, RtcGetTzOffset());
+        SetCfgAppendChar(SpanFromArray(cfgBuf), @pos, '\n');
+
+        SetCfgAppendStr(SpanFromArray(cfgBuf), @pos, "boot_gui=");
+        SetCfgAppendInt(SpanFromArray(cfgBuf), @pos, bootV);
+        SetCfgAppendChar(SpanFromArray(cfgBuf), @pos, '\n');
+    end unsafe;
+
+    pathLen := SetCfgFillCStr(SpanFromArray(pathBuf), "sys/config.ini");
+    unsafe
+        nodeIdx := VfsCreateAndWrite(
+            SubSpan(SpanFromArray(pathBuf), 0, pathLen),
+            PtrFromAddr<UInt8>(AddrOf(@cfgBuf[0])),
+            pos as USize
+        );
+    end unsafe;
+    if nodeIdx < 0 then
+        SettingsSetStatus("Save sys/config.ini failed.");
+        return false;
+    end if;
+    SettingsSetStatus("Saved sys/config.ini.");
+    return true;
+end SettingsSaveConfig;
+
+function SettingsLoadConfig return Bool is
+var
+    pathBuf: array[24] of UInt8 := Default(array[24] of UInt8);
+    cfgBuf: array[256] of UInt8 := Default(array[256] of UInt8);
+    pathLen: Int32;
+    nodeIdx: Int32;
+    got: USize;
+    i: Int32;
+    lineStart: Int32;
+    lineEnd: Int32;
+    eqPos: Int32;
+    val: Int32;
+    wantW: Int32;
+    wantH: Int32;
+begin
+    pathLen := SetCfgFillCStr(SpanFromArray(pathBuf), "sys/config.ini");
+    nodeIdx := VfsFindBySpan(SubSpan(SpanFromArray(pathBuf), 0, pathLen));
+    if nodeIdx < 0 then
+        return false;
+    end if;
+
+    unsafe
+        got := VfsRead(nodeIdx, 0, PtrFromAddr<UInt8>(AddrOf(@cfgBuf[0])), 255);
+    end unsafe;
+    if got = 0 then
+        return false;
+    end if;
+
+    wantW := FbGetWidth() as Int32;
+    wantH := FbGetHeight() as Int32;
+    val := 0;
+    lineStart := 0;
+    while lineStart < (got as Int32) do
+        lineEnd := lineStart;
+        while (lineEnd < (got as Int32)) and (cfgBuf[lineEnd] <> 10) and (cfgBuf[lineEnd] <> 13) do
+            lineEnd := lineEnd + 1;
+        end while;
+        eqPos := -1;
+        i := lineStart;
+        while i < lineEnd do
+            if cfgBuf[i] = 61 then
+                eqPos := i;
+                break;
+            end if;
+            i := i + 1;
+        end while;
+        if eqPos > lineStart then
+            unsafe
+                if SetCfgParseInt(SpanFromArray(cfgBuf), eqPos + 1, lineEnd - eqPos - 1, @val) then
+                    if SetCfgKeyEq(SpanFromArray(cfgBuf), lineStart, eqPos - lineStart, "theme") then
+                        SettingsSetTheme(val);
+                    else if SetCfgKeyEq(SpanFromArray(cfgBuf), lineStart, eqPos - lineStart, "grid") then
+                        SetGridEnabled := (val <> 0);
+                    else if SetCfgKeyEq(SpanFromArray(cfgBuf), lineStart, eqPos - lineStart, "width") then
+                        wantW := val;
+                    else if SetCfgKeyEq(SpanFromArray(cfgBuf), lineStart, eqPos - lineStart, "height") then
+                        wantH := val;
+                    else if SetCfgKeyEq(SpanFromArray(cfgBuf), lineStart, eqPos - lineStart, "tz") then
+                        RtcSetTzOffset(val);
+                    else if SetCfgKeyEq(SpanFromArray(cfgBuf), lineStart, eqPos - lineStart, "boot_gui") then
+                        SetBootGui := (val <> 0);
+                    end if;
+                end if;
+            end unsafe;
+        end if;
+        lineStart := lineEnd + 1;
+        while (lineStart < (got as Int32)) and ((cfgBuf[lineStart] = 10) or (cfgBuf[lineStart] = 13)) do
+            lineStart := lineStart + 1;
+        end while;
+    end while;
+
+    if ((wantW = 640) and (wantH = 480)) or ((wantW = 800) and (wantH = 600)) then
+        if (wantW <> (FbGetWidth() as Int32)) or (wantH <> (FbGetHeight() as Int32)) then
+            if FbSetMode(wantW, wantH) then
+                MouseSetBounds(wantW, wantH);
+            end if;
+        end if;
+    end if;
+
+    SettingsSetStatus("Loaded sys/config.ini.");
+    return true;
+end SettingsLoadConfig;
 
 function SettingsGetThemeId return Int32 is
 begin
@@ -283,6 +579,11 @@ begin
     else
         SetDrawBtn(wx + 14, wy + 106, 136, 20, "Grid: OFF", SET_BORDER, SET_BTN_BG, SET_TEXT_DIM);
     end if;
+    if SetBootGui then
+        SetDrawBtn(wx + 158, wy + 106, 148, 20, "Boot GUI: ON", SET_GREEN, SET_BTN_BG, SET_GREEN);
+    else
+        SetDrawBtn(wx + 158, wy + 106, 148, 20, "Boot GUI: OFF", SET_BORDER, SET_BTN_BG, SET_TEXT_DIM);
+    end if;
 
     FbDrawText(wx + 14, wy + 132, "Display Mode (Bochs VBE / BGA):", SetAccentRgb, bg);
     b640 := SET_BORDER; b800 := SET_BORDER;
@@ -296,6 +597,9 @@ begin
     FbDrawChar(wx + 190, wy + 184, 'x', SET_TEXT_DIM, bg);
     SetDrawDec(wx + 198, wy + 184, FbGetHeight() as UInt64, SET_TEXT_FG, bg);
     FbDrawText(wx + 224, wy + 184, "x32 bpp", SET_TEXT_DIM, bg);
+
+    SetDrawBtn(wx + 14, wy + 216, 116, 20, "Save Config", SetAccentRgb, SET_BTN_BG, SET_GREEN);
+    SetDrawBtn(wx + 138, wy + 216, 116, 20, "Load Config", SET_BORDER, SET_BTN_BG, SET_TEXT_FG);
 end SetRenderAppearTab;
 
 procedure SetRenderSysTab(wx: Int32; wy: Int32) is
@@ -303,7 +607,7 @@ var
     bg: UInt32;
 begin
     bg := SetWinBodyBg;
-    FbDrawText(wx + 14, wy + 52, "Kernel Safira v3.0 (x86_64 SMP)", SetAccentRgb, bg);
+    FbDrawText(wx + 14, wy + 52, "Kernel Safira v4.0 (x86_64 SMP)", SetAccentRgb, bg);
 
     FbDrawText(wx + 14, wy + 74, "Online CPUs    :", SET_TEXT_DIM, bg);
     SetDrawDec(wx + 150, wy + 74, ApicGetOnlineCpuCount() as UInt64, SET_GREEN, bg);
@@ -487,7 +791,7 @@ begin
         SetDrawRawBytes(wx + 8, wy + wh - 18, AddrOf(@SetStatus[0]), SetStatusLen, SET_TEXT_DIM, SetTaskbarBg);
     end unsafe;
     if focused then
-        FbDrawText(wx + ww - 58, wy + wh - 18, "v3.0", SetAccentRgb, SetTaskbarBg);
+        FbDrawText(wx + ww - 58, wy + wh - 18, "v4.0", SetAccentRgb, SetTaskbarBg);
     end if;
 end SettingsRender;
 
@@ -533,6 +837,14 @@ begin
                 SettingsSetStatus("Desktop grid disabled.");
             end if;
             return SETTINGS_ACT_NONE;
+        else if (my >= (wy + 106)) and (my < (wy + 126)) and (mx >= (wx + 158)) and (mx < (wx + 306)) then
+            SetBootGui := not SetBootGui;
+            if SetBootGui then
+                SettingsSetStatus("Boot to GUI ON (Save Config).");
+            else
+                SettingsSetStatus("Boot to GUI OFF (Save Config).");
+            end if;
+            return SETTINGS_ACT_NONE;
         else if (my >= (wy + 148)) and (my < (wy + 168)) then
             if (mx >= (wx + 14)) and (mx < (wx + 126)) then
                 if FbSetMode(640, 480) then
@@ -547,6 +859,15 @@ begin
                     return SETTINGS_ACT_RES_CHANGED;
                 end if;
             end if;
+        else if (my >= (wy + 216)) and (my < (wy + 236)) then
+            if (mx >= (wx + 14)) and (mx < (wx + 130)) then
+                SettingsSaveConfig();
+            else if (mx >= (wx + 138)) and (mx < (wx + 254)) then
+                if SettingsLoadConfig() then
+                    return SETTINGS_ACT_RES_CHANGED;
+                end if;
+            end if;
+            return SETTINGS_ACT_NONE;
         end if;
     else if SetActiveTab = SETTINGS_TAB_SYS then
         if (my >= (wy + 210)) and (my < (wy + 232)) and (mx >= (wx + 14)) and (mx < (wx + 162)) then

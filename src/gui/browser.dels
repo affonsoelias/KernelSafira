@@ -1,0 +1,821 @@
+module browser;
+
+interface
+
+import fb;
+import tcp;
+import keyboard;
+import clipboard;
+
+const
+    BR_URL_MAX   = 64;
+    BR_MAX_LINES = 64;
+    BR_LINE_COLS = 58;
+    BR_BUF_BYTES = 3712;
+
+procedure BrowserInit;
+procedure BrowserLoadHome;
+procedure BrowserLoadHtmlBuffer(bufAddr: USize; len: Int32);
+procedure BrowserSetUrl(url: CStr);
+function BrowserNavigate return Bool;
+procedure BrowserRender(wx: Int32; wy: Int32; ww: Int32; wh: Int32; focused: Bool);
+procedure BrowserHandleClick(wx: Int32; wy: Int32; ww: Int32; wh: Int32; mx: Int32; my: Int32);
+procedure BrowserHandleKey(ch: Char);
+function BrowserGetLineCount return Int32;
+function BrowserGetTitleStartsWith(prefix: CStr) return Bool;
+function BrowserContainsText(needle: CStr) return Bool;
+function BrowserGetScroll return Int32;
+
+implementation
+
+const
+    BR_PAGE_BG  = $000B1424;
+    BR_BAR_BG   = $00162236;
+    BR_URL_BG   = $00091220;
+    BR_BTN_BG   = $001E293B;
+    BR_BORDER   = $00334155;
+    BR_ACCENT   = $0038BDF8;
+    BR_GREEN    = $004ADE80;
+    BR_AMBER    = $00F59E0B;
+    BR_RED      = $00EF4444;
+    BR_TEXT_FG  = $00E2E8F0;
+    BR_TEXT_DIM = $0094A3B8;
+
+var
+    BrUrl: array[64] of UInt8;
+    BrUrlLen: Int32;
+    BrTitle: array[48] of UInt8;
+    BrTitleLen: Int32;
+    BrLines: array[3712] of UInt8;
+    BrLineLen: array[64] of Int32;
+    BrLineKind: array[64] of UInt8; // 0=normal, 1=heading, 2=dim
+    BrLineCount: Int32;
+    BrScroll: Int32;
+    BrRawBuf: array[2048] of UInt8;
+    BrStatus: array[56] of UInt8;
+    BrStatusLen: Int32;
+    BrStatusErr: Bool;
+
+function BrToLower(b: UInt8) return UInt8 is
+begin
+    if (b >= 65) and (b <= 90) then
+        return (b + 32) as UInt8;
+    end if;
+    return b;
+end BrToLower;
+
+procedure BrSetStatus(msg: CStr; isErr: Bool) is
+var
+    i: Int32;
+begin
+    i := 0;
+    while (msg[i] <> '\0') and (i < 55) do
+        BrStatus[i] := msg[i] as UInt8;
+        i := i + 1;
+    end while;
+    BrStatus[i] := 0;
+    BrStatusLen := i;
+    BrStatusErr := isErr;
+end BrSetStatus;
+
+procedure BrSetTitleCStr(msg: CStr) is
+var
+    i: Int32;
+begin
+    i := 0;
+    while (msg[i] <> '\0') and (i < 47) do
+        BrTitle[i] := msg[i] as UInt8;
+        i := i + 1;
+    end while;
+    BrTitle[i] := 0;
+    BrTitleLen := i;
+end BrSetTitleCStr;
+
+procedure BrowserSetUrl(url: CStr) is
+var
+    i: Int32;
+begin
+    i := 0;
+    while (url[i] <> '\0') and (i < (BR_URL_MAX - 1)) do
+        BrUrl[i] := url[i] as UInt8;
+        i := i + 1;
+    end while;
+    BrUrl[i] := 0;
+    BrUrlLen := i;
+end BrowserSetUrl;
+
+procedure BrClearPage is
+var
+    i: Int32;
+begin
+    i := 0;
+    while i < BR_MAX_LINES do
+        BrLineLen[i] := 0;
+        BrLineKind[i] := 0;
+        i := i + 1;
+    end while;
+    BrLineCount := 0;
+    BrScroll := 0;
+end BrClearPage;
+
+procedure BrPushLineCStr(text: CStr; kind: UInt8) is
+var
+    idx: Int32;
+    base: Int32;
+    i: Int32;
+begin
+    if BrLineCount >= BR_MAX_LINES then
+        return;
+    end if;
+    idx := BrLineCount;
+    base := idx * BR_LINE_COLS;
+    i := 0;
+    while (text[i] <> '\0') and (i < BR_LINE_COLS) do
+        BrLines[base + i] := text[i] as UInt8;
+        i := i + 1;
+    end while;
+    BrLineLen[idx] := i;
+    BrLineKind[idx] := kind;
+    BrLineCount := BrLineCount + 1;
+end BrPushLineCStr;
+
+procedure BrowserLoadHome is
+begin
+    BrowserSetUrl("about:safira");
+    BrSetTitleCStr("Safira Web v4.0");
+    BrClearPage();
+    BrPushLineCStr("Welcome to Safira Web v4.0", 1);
+    BrPushLineCStr("", 0);
+    BrPushLineCStr("Native HTTP/1.0 text & basic HTML viewer", 0);
+    BrPushLineCStr("running directly on Kernel Safira TCP/DNS.", 0);
+    BrPushLineCStr("", 0);
+    BrPushLineCStr("Quick Start:", 1);
+    BrPushLineCStr("- Type http://example.com/ and press Enter", 0);
+    BrPushLineCStr("- Use PgUp/PgDn or ^/v buttons to scroll", 0);
+    BrPushLineCStr("- Ctrl+C copies URL, Ctrl+V pastes URL", 0);
+    BrPushLineCStr("", 0);
+    BrPushLineCStr("Supported tags: title, h1-h3, p, br, li, div", 2);
+    BrPushLineCStr("Network: E1000e + SLIRP (DNS 10.0.2.3:53)", 2);
+    BrSetStatus("Ready (about:safira)", false);
+end BrowserLoadHome;
+
+procedure BrowserInit is
+begin
+    BrowserLoadHome();
+end BrowserInit;
+
+function BrTagEq(bufAddr: USize; startOff: Int32; len: Int32; lit: CStr) return Bool is
+var
+    litLen: Int32;
+    i: Int32;
+    p: ^UInt8;
+begin
+    litLen := 0;
+    while lit[litLen] <> '\0' do
+        litLen := litLen + 1;
+    end while;
+    if len <> litLen then
+        return false;
+    end if;
+    unsafe
+        i := 0;
+        while i < litLen do
+            p := PtrFromAddr<UInt8>(bufAddr + ((startOff + i) as USize));
+            if BrToLower(p^) <> BrToLower(lit[i] as UInt8) then
+                return false;
+            end if;
+            i := i + 1;
+        end while;
+    end unsafe;
+    return true;
+end BrTagEq;
+
+procedure BrFlushLine(curBuf: Span<UInt8>; curLen: Int32; kind: UInt8) is
+var
+    idx: Int32;
+    base: Int32;
+    i: Int32;
+    n: Int32;
+begin
+    if BrLineCount >= BR_MAX_LINES then
+        return;
+    end if;
+    n := curLen;
+    while (n > 0) and (curBuf[n - 1] = 32) do
+        n := n - 1;
+    end while;
+    idx := BrLineCount;
+    base := idx * BR_LINE_COLS;
+    i := 0;
+    while i < n do
+        BrLines[base + i] := curBuf[i];
+        i := i + 1;
+    end while;
+    BrLineLen[idx] := n;
+    BrLineKind[idx] := kind;
+    BrLineCount := BrLineCount + 1;
+end BrFlushLine;
+
+function BrReadU8(bufAddr: USize; off: Int32) return UInt8 is
+var
+    p: ^UInt8;
+    b: UInt8;
+begin
+    unsafe
+        p := PtrFromAddr<UInt8>(bufAddr + (off as USize));
+        b := p^;
+    end unsafe;
+    return b;
+end BrReadU8;
+
+procedure BrowserLoadHtmlBuffer(bufAddr: USize; len: Int32) is
+var
+    i: Int32;
+    bodyStart: Int32;
+    stLen: Int32;
+    b: UInt8;
+    b1: UInt8;
+    b2: UInt8;
+    b3: UInt8;
+    curLine: array[58] of UInt8 := Default(array[58] of UInt8);
+    curLen: Int32;
+    curKind: UInt8;
+    inTitle: Bool;
+    inSkip: Bool;
+    tagStart: Int32;
+    tagLen: Int32;
+    isClose: Bool;
+    outChar: UInt8;
+    entEnd: Int32;
+begin
+    BrClearPage();
+    BrSetTitleCStr("Untitled Page");
+    BrSetStatus("Loaded document", false);
+    if (bufAddr = 0) or (len <= 0) then
+        BrPushLineCStr("(empty response)", 2);
+        return;
+    end if;
+
+    bodyStart := 0;
+    // Detect HTTP/ header and capture status line
+    if (len >= 5) and (BrReadU8(bufAddr, 0) = 72) and (BrReadU8(bufAddr, 1) = 84) and
+       (BrReadU8(bufAddr, 2) = 84) and (BrReadU8(bufAddr, 3) = 80) and (BrReadU8(bufAddr, 4) = 47) then
+        stLen := 0;
+        while (stLen < len) and (stLen < 55) do
+            b := BrReadU8(bufAddr, stLen);
+            if (b = 13) or (b = 10) then break; end if;
+            BrStatus[stLen] := b;
+            stLen := stLen + 1;
+        end while;
+        BrStatus[stLen] := 0;
+        BrStatusLen := stLen;
+        BrStatusErr := false;
+
+        i := 0;
+        while (i + 3) < len do
+            b := BrReadU8(bufAddr, i);
+            b1 := BrReadU8(bufAddr, i + 1);
+            b2 := BrReadU8(bufAddr, i + 2);
+            b3 := BrReadU8(bufAddr, i + 3);
+            if (b = 13) and (b1 = 10) and (b2 = 13) and (b3 = 10) then
+                bodyStart := i + 4;
+                break;
+            else if (b = 10) and (b1 = 10) then
+                bodyStart := i + 2;
+                break;
+            end if;
+            i := i + 1;
+        end while;
+    end if;
+
+    curLen := 0;
+    curKind := 0;
+    inTitle := false;
+    inSkip := false;
+    i := bodyStart;
+    while (i < len) and (BrLineCount < BR_MAX_LINES) do
+        b := BrReadU8(bufAddr, i);
+        if b = 60 then // '<'
+            i := i + 1;
+            isClose := false;
+            if (i < len) and (BrReadU8(bufAddr, i) = 47) then
+                isClose := true;
+                i := i + 1;
+            end if;
+            tagStart := i;
+            tagLen := 0;
+            while (i < len) do
+                b1 := BrReadU8(bufAddr, i);
+                if (b1 = 62) or (b1 = 32) or (b1 = 9) or (b1 = 10) or (b1 = 13) or (b1 = 47) then
+                    break;
+                end if;
+                tagLen := tagLen + 1;
+                i := i + 1;
+            end while;
+            while (i < len) and (BrReadU8(bufAddr, i) <> 62) do
+                i := i + 1;
+            end while;
+            if i < len then
+                i := i + 1; // consume '>'
+            end if;
+
+            if BrTagEq(bufAddr, tagStart, tagLen, "title") then
+                if isClose then
+                    inTitle := false;
+                else
+                    inTitle := true;
+                    BrTitleLen := 0;
+                    BrTitle[0] := 0;
+                end if;
+            else if BrTagEq(bufAddr, tagStart, tagLen, "script") or BrTagEq(bufAddr, tagStart, tagLen, "style") then
+                inSkip := not isClose;
+            else if BrTagEq(bufAddr, tagStart, tagLen, "h1") or
+                    BrTagEq(bufAddr, tagStart, tagLen, "h2") or
+                    BrTagEq(bufAddr, tagStart, tagLen, "h3") then
+                if curLen > 0 then
+                    BrFlushLine(SpanFromArray(curLine), curLen, curKind);
+                    curLen := 0;
+                end if;
+                if isClose then
+                    curKind := 0;
+                else
+                    curKind := 1;
+                end if;
+            else if BrTagEq(bufAddr, tagStart, tagLen, "p") or
+                    BrTagEq(bufAddr, tagStart, tagLen, "br") or
+                    BrTagEq(bufAddr, tagStart, tagLen, "div") or
+                    BrTagEq(bufAddr, tagStart, tagLen, "tr") then
+                if curLen > 0 then
+                    BrFlushLine(SpanFromArray(curLine), curLen, curKind);
+                    curLen := 0;
+                end if;
+                curKind := 0;
+            else if BrTagEq(bufAddr, tagStart, tagLen, "li") then
+                if curLen > 0 then
+                    BrFlushLine(SpanFromArray(curLine), curLen, curKind);
+                    curLen := 0;
+                end if;
+                curKind := 0;
+                if not isClose then
+                    curLine[0] := 45; // '-'
+                    curLine[1] := 32; // ' '
+                    curLen := 2;
+                end if;
+            end if;
+        else if (not inSkip) then
+            outChar := b;
+            if b = 38 then // '&' HTML entity
+                entEnd := i + 1;
+                while (entEnd < len) and (entEnd < (i + 8)) and (BrReadU8(bufAddr, entEnd) <> 59) do
+                    entEnd := entEnd + 1;
+                end while;
+                if (entEnd < len) and (BrReadU8(bufAddr, entEnd) = 59) then
+                    if BrTagEq(bufAddr, i + 1, entEnd - i - 1, "amp") then
+                        outChar := 38;
+                        i := entEnd;
+                    else if BrTagEq(bufAddr, i + 1, entEnd - i - 1, "lt") then
+                        outChar := 60;
+                        i := entEnd;
+                    else if BrTagEq(bufAddr, i + 1, entEnd - i - 1, "gt") then
+                        outChar := 62;
+                        i := entEnd;
+                    else if BrTagEq(bufAddr, i + 1, entEnd - i - 1, "quot") then
+                        outChar := 34;
+                        i := entEnd;
+                    else if BrTagEq(bufAddr, i + 1, entEnd - i - 1, "nbsp") then
+                        outChar := 32;
+                        i := entEnd;
+                    end if;
+                end if;
+            end if;
+
+            if inTitle then
+                if (outChar >= 32) and (outChar <= 126) and (BrTitleLen < 47) then
+                    BrTitle[BrTitleLen] := outChar;
+                    BrTitleLen := BrTitleLen + 1;
+                    BrTitle[BrTitleLen] := 0;
+                end if;
+            else if (outChar = 10) or (outChar = 13) then
+                if curLen > 0 then
+                    BrFlushLine(SpanFromArray(curLine), curLen, curKind);
+                    curLen := 0;
+                end if;
+            else if outChar = 32 then
+                if (curLen > 0) and (curLen < BR_LINE_COLS) and (curLine[curLen - 1] <> 32) then
+                    curLine[curLen] := 32;
+                    curLen := curLen + 1;
+                end if;
+            else if (outChar >= 32) and (outChar <= 126) then
+                if curLen >= BR_LINE_COLS then
+                    BrFlushLine(SpanFromArray(curLine), curLen, curKind);
+                    curLen := 0;
+                end if;
+                curLine[curLen] := outChar;
+                curLen := curLen + 1;
+            end if;
+            i := i + 1;
+        else
+            i := i + 1;
+        end if;
+    end while;
+
+    if (curLen > 0) and (BrLineCount < BR_MAX_LINES) then
+        BrFlushLine(SpanFromArray(curLine), curLen, curKind);
+    end if;
+    if BrLineCount = 0 then
+        BrPushLineCStr("(no printable text content)", 2);
+    end if;
+end BrowserLoadHtmlBuffer;
+
+function BrowserNavigate return Bool is
+var
+    pos: Int32;
+    hostStart: Int32;
+    hostLen: Int32;
+    port: UInt16;
+    pathBuf: array[64] of UInt8 := Default(array[64] of UInt8);
+    pathLen: Int32;
+    rawLen: Int32;
+    ok: Bool;
+    b: UInt8;
+begin
+    if (BrUrlLen >= 6) and
+       (BrToLower(BrUrl[0]) = 97) and (BrToLower(BrUrl[1]) = 98) and
+       (BrToLower(BrUrl[2]) = 111) and (BrToLower(BrUrl[3]) = 117) and
+       (BrToLower(BrUrl[4]) = 116) and (BrUrl[5] = 58) then
+        BrowserLoadHome();
+        return true;
+    end if;
+    if BrUrlLen <= 0 then
+        BrowserLoadHome();
+        return true;
+    end if;
+
+    pos := 0;
+    if (BrUrlLen >= 7) and
+       (BrToLower(BrUrl[0]) = 104) and (BrToLower(BrUrl[1]) = 116) and
+       (BrToLower(BrUrl[2]) = 116) and (BrToLower(BrUrl[3]) = 112) and
+       (BrUrl[4] = 58) and (BrUrl[5] = 47) and (BrUrl[6] = 47) then
+        pos := 7;
+    end if;
+
+    hostStart := pos;
+    hostLen := 0;
+    while (pos < BrUrlLen) do
+        b := BrUrl[pos];
+        if (b = 47) or (b = 58) then
+            break;
+        end if;
+        hostLen := hostLen + 1;
+        pos := pos + 1;
+    end while;
+    if hostLen <= 0 then
+        BrSetStatus("Invalid URL host.", true);
+        return false;
+    end if;
+
+    port := 80;
+    if (pos < BrUrlLen) and (BrUrl[pos] = 58) then
+        pos := pos + 1;
+        port := 0;
+        while (pos < BrUrlLen) and (BrUrl[pos] >= 48) and (BrUrl[pos] <= 57) do
+            port := ((port * 10) + ((BrUrl[pos] - 48) as UInt16)) as UInt16;
+            pos := pos + 1;
+        end while;
+        if port = 0 then port := 80; end if;
+    end if;
+
+    pathLen := 0;
+    if (pos < BrUrlLen) and (BrUrl[pos] = 47) then
+        while (pos < BrUrlLen) and (pathLen < 63) do
+            pathBuf[pathLen] := BrUrl[pos];
+            pathLen := pathLen + 1;
+            pos := pos + 1;
+        end while;
+    else
+        pathBuf[0] := 47;
+        pathLen := 1;
+    end if;
+
+    rawLen := 0;
+    unsafe
+        ok := TcpHttpGet(
+            SubSpan(SpanFromArray(BrUrl), hostStart, hostLen),
+            SubSpan(SpanFromArray(pathBuf), 0, pathLen),
+            port,
+            SpanFromArray(BrRawBuf),
+            @rawLen
+        );
+    end unsafe;
+
+    if ok and (rawLen > 0) then
+        unsafe
+            BrowserLoadHtmlBuffer(AddrOf(@BrRawBuf[0]), rawLen);
+        end unsafe;
+        return true;
+    end if;
+
+    BrClearPage();
+    BrSetTitleCStr("Connection Error");
+    BrPushLineCStr("Failed to fetch remote page.", 1);
+    BrPushLineCStr("", 0);
+    BrPushLineCStr("Check SLIRP / DNS connectivity (10.0.2.3)", 0);
+    BrPushLineCStr("or click [Home] to return to about:safira.", 2);
+    BrSetStatus("HTTP fetch failed (offline/DNS)", true);
+    return false;
+end BrowserNavigate;
+
+function BrowserGetLineCount return Int32 is
+begin
+    return BrLineCount;
+end BrowserGetLineCount;
+
+function BrowserGetScroll return Int32 is
+begin
+    return BrScroll;
+end BrowserGetScroll;
+
+function BrowserGetTitleStartsWith(prefix: CStr) return Bool is
+var
+    i: Int32;
+begin
+    if prefix = nil then return false; end if;
+    i := 0;
+    while prefix[i] <> '\0' do
+        if i >= BrTitleLen then return false; end if;
+        if BrTitle[i] <> (prefix[i] as UInt8) then return false; end if;
+        i := i + 1;
+    end while;
+    return true;
+end BrowserGetTitleStartsWith;
+
+function BrowserContainsText(needle: CStr) return Bool is
+var
+    nLen: Int32;
+    r: Int32;
+    base: Int32;
+    lLen: Int32;
+    pos: Int32;
+    j: Int32;
+    ok: Bool;
+begin
+    if needle = nil then return false; end if;
+    nLen := 0;
+    while needle[nLen] <> '\0' do nLen := nLen + 1; end while;
+    if nLen = 0 then return true; end if;
+    r := 0;
+    while r < BrLineCount do
+        lLen := BrLineLen[r];
+        base := r * BR_LINE_COLS;
+        if lLen >= nLen then
+            pos := 0;
+            while pos <= (lLen - nLen) do
+                ok := true;
+                j := 0;
+                while j < nLen do
+                    if BrLines[base + pos + j] <> (needle[j] as UInt8) then
+                        ok := false;
+                        break;
+                    end if;
+                    j := j + 1;
+                end while;
+                if ok then return true; end if;
+                pos := pos + 1;
+            end while;
+        end if;
+        r := r + 1;
+    end while;
+    return false;
+end BrowserContainsText;
+
+procedure BrDrawBtn(bx: Int32; by: Int32; bw: Int32; bh: Int32; label: CStr; borderCol: UInt32; fgCol: UInt32) is
+var
+    len: Int32;
+    tx: Int32;
+    ty: Int32;
+begin
+    FbFillRect(bx, by, bw, bh, BR_BTN_BG);
+    FbDrawRectBorder(bx, by, bw, bh, borderCol);
+    len := 0;
+    while label[len] <> '\0' do len := len + 1; end while;
+    tx := bx + ((bw - (len * 8)) div 2);
+    ty := by + ((bh - 16) div 2);
+    FbDrawText(tx, ty, label, fgCol, BR_BTN_BG);
+end BrDrawBtn;
+
+procedure BrowserRender(wx: Int32; wy: Int32; ww: Int32; wh: Int32; focused: Bool) is
+var
+    urlW: Int32;
+    urlCols: Int32;
+    startU: Int32;
+    i: Int32;
+    visRows: Int32;
+    row: Int32;
+    lineIdx: Int32;
+    base: Int32;
+    py: Int32;
+    fg: UInt32;
+    sbX: Int32;
+    sbTop: Int32;
+    sbBot: Int32;
+    trackY: Int32;
+    trackH: Int32;
+    maxScroll: Int32;
+    thumbH: Int32;
+    thumbY: Int32;
+    stY: Int32;
+    stFg: UInt32;
+begin
+    // Top address bar
+    FbFillRect(wx + 1, wy + 22, ww - 2, 29, BR_BAR_BG);
+    urlW := ww - 150;
+    if urlW < 80 then urlW := 80; end if;
+    FbFillRect(wx + 8, wy + 26, urlW, 21, BR_URL_BG);
+    if focused then
+        FbDrawRectBorder(wx + 8, wy + 26, urlW, 21, BR_ACCENT);
+    else
+        FbDrawRectBorder(wx + 8, wy + 26, urlW, 21, BR_BORDER);
+    end if;
+
+    urlCols := (urlW - 10) div 8;
+    if urlCols < 1 then urlCols := 1; end if;
+    startU := 0;
+    if BrUrlLen > urlCols then startU := BrUrlLen - urlCols; end if;
+    i := 0;
+    while (startU + i) < BrUrlLen do
+        FbDrawChar(wx + 12 + (i * 8), wy + 28, BrUrl[startU + i] as Char, BR_TEXT_FG, BR_URL_BG);
+        i := i + 1;
+    end while;
+    if focused and (i < urlCols) then
+        FbFillRect(wx + 12 + (i * 8), wy + 42, 7, 2, BR_ACCENT);
+    end if;
+
+    BrDrawBtn(wx + ww - 138, wy + 26, 38, 21, "Go", BR_GREEN, BR_GREEN);
+    BrDrawBtn(wx + ww - 96, wy + 26, 46, 21, "Home", BR_ACCENT, BR_TEXT_FG);
+    BrDrawBtn(wx + ww - 46, wy + 26, 38, 21, "Clr", BR_BORDER, BR_TEXT_DIM);
+
+    // Title bar strip
+    FbFillRect(wx + 1, wy + 51, ww - 2, 20, BR_BTN_BG);
+    i := 0;
+    while (i < BrTitleLen) and ((10 + (i * 8)) < (ww - 16)) do
+        FbDrawChar(wx + 10 + (i * 8), wy + 53, BrTitle[i] as Char, BR_ACCENT, BR_BTN_BG);
+        i := i + 1;
+    end while;
+
+    // Content viewport
+    FbFillRect(wx + 2, wy + 72, ww - 20, wh - 94, BR_PAGE_BG);
+    visRows := (wh - 94) div 16;
+    if visRows < 1 then visRows := 1; end if;
+    maxScroll := BrLineCount - visRows;
+    if maxScroll < 0 then maxScroll := 0; end if;
+    if BrScroll > maxScroll then BrScroll := maxScroll; end if;
+    if BrScroll < 0 then BrScroll := 0; end if;
+
+    row := 0;
+    while (row < visRows) and ((BrScroll + row) < BrLineCount) do
+        lineIdx := BrScroll + row;
+        base := lineIdx * BR_LINE_COLS;
+        py := wy + 74 + (row * 16);
+        if BrLineKind[lineIdx] = 1 then
+            fg := BR_AMBER;
+        else if BrLineKind[lineIdx] = 2 then
+            fg := BR_TEXT_DIM;
+        else
+            fg := BR_TEXT_FG;
+        end if;
+        i := 0;
+        while (i < BrLineLen[lineIdx]) and ((10 + (i * 8)) < (ww - 22)) do
+            FbDrawChar(wx + 10 + (i * 8), py, BrLines[base + i] as Char, fg, BR_PAGE_BG);
+            i := i + 1;
+        end while;
+        row := row + 1;
+    end while;
+
+    // Right vertical scrollbar
+    sbX := wx + ww - 16;
+    sbTop := wy + 72;
+    sbBot := wy + wh - 22;
+    FbFillRect(sbX, sbTop, 14, sbBot - sbTop, BR_BAR_BG);
+    FbDrawRectBorder(sbX, sbTop, 14, sbBot - sbTop, BR_BORDER);
+    FbFillRect(sbX + 1, sbTop + 1, 12, 14, BR_BTN_BG);
+    FbDrawChar(sbX + 3, sbTop, '^', BR_ACCENT, BR_BTN_BG);
+    FbFillRect(sbX + 1, sbBot - 15, 12, 14, BR_BTN_BG);
+    FbDrawChar(sbX + 3, sbBot - 16, 'v', BR_ACCENT, BR_BTN_BG);
+
+    trackY := sbTop + 17;
+    trackH := (sbBot - 17) - trackY;
+    if trackH > 10 then
+        if maxScroll <= 0 then
+            thumbH := trackH;
+            thumbY := trackY;
+        else
+            thumbH := (trackH * visRows) div BrLineCount;
+            if thumbH < 12 then thumbH := 12; end if;
+            thumbY := trackY + (((trackH - thumbH) * BrScroll) div maxScroll);
+        end if;
+        FbFillRect(sbX + 3, thumbY, 8, thumbH, BR_ACCENT);
+    end if;
+
+    // Status bar
+    stY := wy + wh - 20;
+    FbFillRect(wx + 1, stY, ww - 2, 19, BR_BAR_BG);
+    if BrStatusErr then stFg := BR_RED; else stFg := BR_TEXT_DIM; end if;
+    i := 0;
+    while (i < BrStatusLen) and ((10 + (i * 8)) < (ww - 64)) do
+        FbDrawChar(wx + 10 + (i * 8), stY + 1, BrStatus[i] as Char, stFg, BR_BAR_BG);
+        i := i + 1;
+    end while;
+    FbDrawText(wx + ww - 52, stY + 1, "v4.0", BR_ACCENT, BR_BAR_BG);
+end BrowserRender;
+
+procedure BrowserHandleClick(wx: Int32; wy: Int32; ww: Int32; wh: Int32; mx: Int32; my: Int32) is
+var
+    sbX: Int32;
+    sbTop: Int32;
+    sbBot: Int32;
+    visRows: Int32;
+    maxScroll: Int32;
+begin
+    // Top address bar buttons
+    if (my >= (wy + 26)) and (my < (wy + 47)) then
+        if (mx >= (wx + ww - 138)) and (mx < (wx + ww - 100)) then
+            BrowserNavigate();
+            return;
+        else if (mx >= (wx + ww - 96)) and (mx < (wx + ww - 50)) then
+            BrowserLoadHome();
+            return;
+        else if (mx >= (wx + ww - 46)) and (mx < (wx + ww - 8)) then
+            BrUrlLen := 0;
+            BrUrl[0] := 0;
+            return;
+        end if;
+    end if;
+
+    // Scrollbar arrows
+    sbX := wx + ww - 16;
+    sbTop := wy + 72;
+    sbBot := wy + wh - 22;
+    visRows := (wh - 94) div 16;
+    if visRows < 1 then visRows := 1; end if;
+    maxScroll := BrLineCount - visRows;
+    if maxScroll < 0 then maxScroll := 0; end if;
+    if (mx >= sbX) and (mx < (sbX + 14)) then
+        if (my >= sbTop) and (my < (sbTop + 16)) then
+            if BrScroll > 0 then BrScroll := BrScroll - 2; end if;
+            if BrScroll < 0 then BrScroll := 0; end if;
+        else if (my >= (sbBot - 16)) and (my < sbBot) then
+            BrScroll := BrScroll + 2;
+            if BrScroll > maxScroll then BrScroll := maxScroll; end if;
+        end if;
+    end if;
+end BrowserHandleClick;
+
+procedure BrowserHandleKey(ch: Char) is
+var
+    code: UInt8;
+    clipBuf: array[64] of UInt8 := Default(array[64] of UInt8);
+    cLen: Int32;
+    i: Int32;
+    b: UInt8;
+begin
+    code := ch as UInt8;
+    if code = 3 then // Ctrl+C copy URL
+        if BrUrlLen > 0 then
+            unsafe ClipboardSet(AddrOf(@BrUrl[0]), BrUrlLen); end unsafe;
+        end if;
+    else if code = 22 then // Ctrl+V paste into URL
+        cLen := ClipboardGet(SpanFromArray(clipBuf));
+        i := 0;
+        while (i < cLen) and (BrUrlLen < (BR_URL_MAX - 1)) do
+            b := clipBuf[i];
+            if (b >= 32) and (b <= 126) then
+                BrUrl[BrUrlLen] := b;
+                BrUrlLen := BrUrlLen + 1;
+            end if;
+            i := i + 1;
+        end while;
+        BrUrl[BrUrlLen] := 0;
+    else if (code = KEY_PGUP) or (code = KEY_UP) then
+        if BrScroll > 0 then BrScroll := BrScroll - 3; end if;
+        if BrScroll < 0 then BrScroll := 0; end if;
+    else if (code = KEY_PGDN) or (code = KEY_DOWN) then
+        BrScroll := BrScroll + 3;
+        if BrScroll >= BrLineCount then BrScroll := BrLineCount - 1; end if;
+        if BrScroll < 0 then BrScroll := 0; end if;
+    else if (ch = '\n') or (ch = '\r') then
+        BrowserNavigate();
+    else if (ch = '\b') or (code = 127) then
+        if BrUrlLen > 0 then
+            BrUrlLen := BrUrlLen - 1;
+            BrUrl[BrUrlLen] := 0;
+        end if;
+    else if (code >= 32) and (code <= 126) then
+        if BrUrlLen < (BR_URL_MAX - 1) then
+            BrUrl[BrUrlLen] := code;
+            BrUrlLen := BrUrlLen + 1;
+            BrUrl[BrUrlLen] := 0;
+        end if;
+    end if;
+end BrowserHandleKey;
+
+end browser.

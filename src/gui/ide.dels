@@ -5,6 +5,7 @@ interface
 import vfs;
 import fb;
 import keyboard;
+import clipboard;
 
 const
     IDE_ACT_NONE      = 0;
@@ -37,6 +38,9 @@ function IdeGetCurLine return Int32;
 function IdeGetCurCol return Int32;
 function IdeGetMode return Int32;
 function IdeIsDirty return Bool;
+procedure IdeCopyLine;
+procedure IdeCutLine;
+procedure IdePaste;
 
 implementation
 
@@ -314,16 +318,17 @@ begin
         IdeClearLineSlot(i);
     end for;
     IdeSetFilenameCStr("ide_app.dels");
-    IdeSetLineCStr(0, "program ideapp;");
+    IdeSetLineCStr(0, "module ide_app;");
     IdeSetLineCStr(1, "var x: Int64;");
-    IdeSetLineCStr(2, "begin");
-    IdeSetLineCStr(3, "    x := 42;");
-    IdeSetLineCStr(4, "    Print(\"[IDE] OK x=\");");
-    IdeSetLineCStr(5, "    PrintDec(x);");
-    IdeSetLineCStr(6, "    PrintLn(\"\");");
-    IdeSetLineCStr(7, "    Exit(x);");
-    IdeSetLineCStr(8, "end.");
-    IdeLineCount := 9;
+    IdeSetLineCStr(2, "program Main;");
+    IdeSetLineCStr(3, "begin");
+    IdeSetLineCStr(4, "    x := 42;");
+    IdeSetLineCStr(5, "    Print(\"[IDE] OK x=\");");
+    IdeSetLineCStr(6, "    PrintDec(x);");
+    IdeSetLineCStr(7, "    PrintLn(\"\");");
+    IdeSetLineCStr(8, "    Exit(x);");
+    IdeSetLineCStr(9, "end ide_app.");
+    IdeLineCount := 10;
     IdeCurLine := 0;
     IdeCurCol := 0;
     IdeScrollLine := 0;
@@ -489,6 +494,8 @@ begin
        (IdeFilename[stemLen - 2] = 108) and
        (IdeFilename[stemLen - 1] = 115) then
         stemLen := stemLen - 5;
+    else if (stemLen > 2) and (IdeFilename[stemLen - 2] = 46) and (IdeFilename[stemLen - 1] = 115) then
+        stemLen := stemLen - 2;
     end if;
     pos := 0;
     i := 0;
@@ -515,7 +522,11 @@ var
     elfBuf: array[48] of UInt8 := Default(array[48] of UInt8);
     elfLen: Int32;
 begin
-    prefix := "compile ";
+    if (IdeFilenameLen > 2) and (IdeFilename[IdeFilenameLen - 2] = 46) and (IdeFilename[IdeFilenameLen - 1] = 115) then
+        prefix := "sasm ";
+    else
+        prefix := "compile ";
+    end if;
     pos := 0;
     while prefix[pos] <> '\0' do
         outBuf[pos] := prefix[pos] as UInt8;
@@ -633,6 +644,13 @@ begin
     if IdeTokEq(base, startCol, tokLen, "do") then return IDE_KW_FG; end if;
     if IdeTokEq(base, startCol, tokLen, "for") then return IDE_KW_FG; end if;
     if IdeTokEq(base, startCol, tokLen, "to") then return IDE_KW_FG; end if;
+    if IdeTokEq(base, startCol, tokLen, "downto") then return IDE_KW_FG; end if;
+    if IdeTokEq(base, startCol, tokLen, "array") then return IDE_KW_FG; end if;
+    if IdeTokEq(base, startCol, tokLen, "of") then return IDE_KW_FG; end if;
+    if IdeTokEq(base, startCol, tokLen, "asm") then return IDE_KW_FG; end if;
+    if IdeTokEq(base, startCol, tokLen, "shl") then return IDE_KW_FG; end if;
+    if IdeTokEq(base, startCol, tokLen, "shr") then return IDE_KW_FG; end if;
+    if IdeTokEq(base, startCol, tokLen, "xor") then return IDE_KW_FG; end if;
     if IdeTokEq(base, startCol, tokLen, "return") then return IDE_KW_FG; end if;
     if IdeTokEq(base, startCol, tokLen, "and") then return IDE_KW_FG; end if;
     if IdeTokEq(base, startCol, tokLen, "or") then return IDE_KW_FG; end if;
@@ -647,10 +665,49 @@ begin
     if IdeTokEq(base, startCol, tokLen, "false") then return IDE_KW_FG; end if;
     if IdeTokEq(base, startCol, tokLen, "procedure") then return IDE_KW_FG; end if;
     if IdeTokEq(base, startCol, tokLen, "function") then return IDE_KW_FG; end if;
+    if IdeTokEq(base, startCol, tokLen, "extern") then return IDE_KW_FG; end if;
+    if IdeTokEq(base, startCol, tokLen, "export") then return IDE_KW_FG; end if;
+    if IdeTokEq(base, startCol, tokLen, "global") then return IDE_KW_FG; end if;
+    if IdeTokEq(base, startCol, tokLen, "Main") then return IDE_KW_FG; end if;
+    if IdeTokEq(base, startCol, tokLen, "mov") then return IDE_KW_FG; end if;
+    if IdeTokEq(base, startCol, tokLen, "lea") then return IDE_KW_FG; end if;
+    if IdeTokEq(base, startCol, tokLen, "call") then return IDE_KW_FG; end if;
+    if IdeTokEq(base, startCol, tokLen, "jmp") then return IDE_KW_FG; end if;
+    if IdeTokEq(base, startCol, tokLen, "ret") then return IDE_KW_FG; end if;
+    if IdeTokEq(base, startCol, tokLen, "push") then return IDE_KW_FG; end if;
+    if IdeTokEq(base, startCol, tokLen, "pop") then return IDE_KW_FG; end if;
+    if IdeTokEq(base, startCol, tokLen, "int") then return IDE_KW_FG; end if;
+    if IdeTokEq(base, startCol, tokLen, "db") then return IDE_KW_FG; end if;
+    if IdeTokEq(base, startCol, tokLen, "dq") then return IDE_KW_FG; end if;
 
     if IdeTokEq(base, startCol, tokLen, "Print") then return IDE_BUILTIN_FG; end if;
     if IdeTokEq(base, startCol, tokLen, "PrintLn") then return IDE_BUILTIN_FG; end if;
     if IdeTokEq(base, startCol, tokLen, "PrintDec") then return IDE_BUILTIN_FG; end if;
+    if IdeTokEq(base, startCol, tokLen, "PrintHex") then return IDE_BUILTIN_FG; end if;
+    if IdeTokEq(base, startCol, tokLen, "Syscall") then return IDE_BUILTIN_FG; end if;
+    if IdeTokEq(base, startCol, tokLen, "GetPid") then return IDE_BUILTIN_FG; end if;
+    if IdeTokEq(base, startCol, tokLen, "Uptime") then return IDE_BUILTIN_FG; end if;
+    if IdeTokEq(base, startCol, tokLen, "Sleep") then return IDE_BUILTIN_FG; end if;
+    if IdeTokEq(base, startCol, tokLen, "Beep") then return IDE_BUILTIN_FG; end if;
+    if IdeTokEq(base, startCol, tokLen, "Yield") then return IDE_BUILTIN_FG; end if;
+    if IdeTokEq(base, startCol, tokLen, "Rdtsc") then return IDE_BUILTIN_FG; end if;
+    if IdeTokEq(base, startCol, tokLen, "TimeYear") then return IDE_BUILTIN_FG; end if;
+    if IdeTokEq(base, startCol, tokLen, "TimeMonth") then return IDE_BUILTIN_FG; end if;
+    if IdeTokEq(base, startCol, tokLen, "TimeDay") then return IDE_BUILTIN_FG; end if;
+    if IdeTokEq(base, startCol, tokLen, "TimeHour") then return IDE_BUILTIN_FG; end if;
+    if IdeTokEq(base, startCol, tokLen, "TimeMin") then return IDE_BUILTIN_FG; end if;
+    if IdeTokEq(base, startCol, tokLen, "TimeSec") then return IDE_BUILTIN_FG; end if;
+    if IdeTokEq(base, startCol, tokLen, "FbWidth") then return IDE_BUILTIN_FG; end if;
+    if IdeTokEq(base, startCol, tokLen, "FbHeight") then return IDE_BUILTIN_FG; end if;
+    if IdeTokEq(base, startCol, tokLen, "FbPixel") then return IDE_BUILTIN_FG; end if;
+    if IdeTokEq(base, startCol, tokLen, "FbBlit") then return IDE_BUILTIN_FG; end if;
+    if IdeTokEq(base, startCol, tokLen, "AddrOf") then return IDE_BUILTIN_FG; end if;
+    if IdeTokEq(base, startCol, tokLen, "Peek8") then return IDE_BUILTIN_FG; end if;
+    if IdeTokEq(base, startCol, tokLen, "Poke8") then return IDE_BUILTIN_FG; end if;
+    if IdeTokEq(base, startCol, tokLen, "Peek32") then return IDE_BUILTIN_FG; end if;
+    if IdeTokEq(base, startCol, tokLen, "Poke32") then return IDE_BUILTIN_FG; end if;
+    if IdeTokEq(base, startCol, tokLen, "Peek64") then return IDE_BUILTIN_FG; end if;
+    if IdeTokEq(base, startCol, tokLen, "Poke64") then return IDE_BUILTIN_FG; end if;
     if IdeTokEq(base, startCol, tokLen, "Exit") then return IDE_BUILTIN_FG; end if;
     return IDE_TEXT_FG;
 end IdeClassifyIdent;
@@ -966,6 +1023,92 @@ begin
     return IDE_ACT_NONE;
 end IdeHandleClick;
 
+procedure IdeCopyLine is
+var
+    base: Int32;
+    len: Int32;
+begin
+    if (IdeCurLine < 0) or (IdeCurLine >= IdeLineCount) then
+        return;
+    end if;
+    base := IdeCurLine * IDE_LINE_COLS;
+    len := IdeLineLen[IdeCurLine];
+    unsafe
+        ClipboardSet(AddrOf(@IdeLines[base]), len);
+    end unsafe;
+    IdeSetStatus("Line copied.");
+end IdeCopyLine;
+
+procedure IdeCutLine is
+var
+    r: Int32;
+    i: Int32;
+    dstBase: Int32;
+    srcBase: Int32;
+begin
+    IdeCopyLine();
+    if IdeLineCount <= 1 then
+        IdeClearLineSlot(0);
+        IdeCurCol := 0;
+    else
+        r := IdeCurLine;
+        while r < (IdeLineCount - 1) do
+            dstBase := r * IDE_LINE_COLS;
+            srcBase := (r + 1) * IDE_LINE_COLS;
+            for i := 0 to IDE_LINE_COLS - 1 do
+                IdeLines[dstBase + i] := IdeLines[srcBase + i];
+            end for;
+            IdeLineLen[r] := IdeLineLen[r + 1];
+            r := r + 1;
+        end while;
+        IdeLineCount := IdeLineCount - 1;
+        IdeClearLineSlot(IdeLineCount);
+        if IdeCurLine >= IdeLineCount then
+            IdeCurLine := IdeLineCount - 1;
+        end if;
+        if IdeCurCol > IdeLineLen[IdeCurLine] then
+            IdeCurCol := IdeLineLen[IdeCurLine];
+        end if;
+    end if;
+    IdeDirty := true;
+    IdeSetStatus("Line cut.");
+end IdeCutLine;
+
+procedure IdePaste is
+var
+    pasteBuf: array[64] of UInt8 := Default(array[64] of UInt8);
+    pLen: Int32;
+    i: Int32;
+    b: UInt8;
+    base: Int32;
+    len: Int32;
+    k: Int32;
+begin
+    pLen := ClipboardGet(SpanFromArray(pasteBuf));
+    if pLen <= 0 then
+        return;
+    end if;
+    base := IdeCurLine * IDE_LINE_COLS;
+    i := 0;
+    while i < pLen do
+        b := pasteBuf[i];
+        len := IdeLineLen[IdeCurLine];
+        if (b >= 32) and (b <= 126) and (len < (IDE_LINE_COLS - 1)) then
+            k := len;
+            while k > IdeCurCol do
+                IdeLines[base + k] := IdeLines[base + k - 1];
+                k := k - 1;
+            end while;
+            IdeLines[base + IdeCurCol] := b;
+            IdeLineLen[IdeCurLine] := len + 1;
+            IdeCurCol := IdeCurCol + 1;
+            IdeDirty := true;
+        end if;
+        i := i + 1;
+    end while;
+    IdeSetStatus("Pasted from clipboard.");
+end IdePaste;
+
 function IdeHandleKey(ch: Char) return Int32 is
 var
     code: UInt8;
@@ -1002,9 +1145,18 @@ begin
         return IDE_ACT_NONE;
     end if;
 
-    // Ctrl+S saves current file
+    // Ctrl+S saves, Ctrl+C copies line, Ctrl+X cuts line, Ctrl+V pastes
     if code = 19 then
         IdeSaveFile();
+        return IDE_ACT_NONE;
+    else if code = 3 then
+        IdeCopyLine();
+        return IDE_ACT_NONE;
+    else if code = 24 then
+        IdeCutLine();
+        return IDE_ACT_NONE;
+    else if code = 22 then
+        IdePaste();
         return IDE_ACT_NONE;
     end if;
 

@@ -1,0 +1,6 @@
+name=crash_svc
+exec=bin/heartbeat.elf
+args=crash
+autostart=1
+restart=on-failure
+depends=heartbeat

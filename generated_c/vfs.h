@@ -17,7 +17,7 @@
 #endif
 #endif
 
-static const int32_t VFS_MAX_NODES = 64;
+static const int32_t VFS_MAX_NODES = 96;
 static const int32_t VFS_NAME_MAX = 64;
 static const int32_t VFS_TYPE_FILE = 1;
 static const int32_t VFS_TYPE_DIR = 2;

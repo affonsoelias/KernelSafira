@@ -51,7 +51,7 @@ static inline DelSafeSpan_UInt8 DelSafeSubSpan_UInt8(DelSafeSpan_UInt8 s, int64_
     return (DelSafeSpan_UInt8){ (len > 0) ? (s.ptr + (size_t)start) : NULL, (size_t)len };
 }
 
-static TTarEntry TarEntries[32];
+static TTarEntry TarEntries[64];
 static int32_t TarEntryCount;
 
 static uintptr_t TarParseOctal(TTarHeader* hdr);

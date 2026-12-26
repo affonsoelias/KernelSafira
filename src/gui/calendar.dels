@@ -1,0 +1,260 @@
+module calendar;
+
+interface
+
+import fb;
+import rtc;
+
+procedure CalendarInit;
+procedure CalendarJumpToday;
+procedure CalendarPrevMonth;
+procedure CalendarNextMonth;
+procedure CalendarRender(wx: Int32; wy: Int32; ww: Int32; wh: Int32; focused: Bool);
+procedure CalendarHandleClick(wx: Int32; wy: Int32; ww: Int32; wh: Int32; mx: Int32; my: Int32);
+function CalendarGetViewYear return Int32;
+function CalendarGetViewMonth return Int32;
+
+implementation
+
+const
+    CAL_BG        = $000F172A;
+    CAL_BAR_BG    = $00162236;
+    CAL_BTN_BG    = $001E293B;
+    CAL_BORDER    = $00334155;
+    CAL_TODAY_BG  = $001D4ED8;
+    CAL_TEXT_FG   = $00E2E8F0;
+    CAL_TEXT_DIM  = $0094A3B8;
+    CAL_ACCENT    = $0038BDF8;
+    CAL_GREEN     = $004ADE80;
+    CAL_AMBER     = $00F59E0B;
+
+var
+    CalViewYear: Int32;
+    CalViewMonth: Int32;
+
+procedure CalendarJumpToday is
+var
+    dt: RtcDateTime;
+begin
+    unsafe
+        RtcGetDateTime(@dt);
+    end unsafe;
+    CalViewYear := dt.year as Int32;
+    CalViewMonth := dt.month as Int32;
+end CalendarJumpToday;
+
+procedure CalendarInit is
+begin
+    CalendarJumpToday();
+end CalendarInit;
+
+procedure CalendarPrevMonth is
+begin
+    CalViewMonth := CalViewMonth - 1;
+    if CalViewMonth < 1 then
+        CalViewMonth := 12;
+        CalViewYear := CalViewYear - 1;
+    end if;
+end CalendarPrevMonth;
+
+procedure CalendarNextMonth is
+begin
+    CalViewMonth := CalViewMonth + 1;
+    if CalViewMonth > 12 then
+        CalViewMonth := 1;
+        CalViewYear := CalViewYear + 1;
+    end if;
+end CalendarNextMonth;
+
+function CalendarGetViewYear return Int32 is
+begin
+    return CalViewYear;
+end CalendarGetViewYear;
+
+function CalendarGetViewMonth return Int32 is
+begin
+    return CalViewMonth;
+end CalendarGetViewMonth;
+
+procedure CalDrawBtn(bx: Int32; by: Int32; bw: Int32; bh: Int32; label: CStr; borderCol: UInt32; fgCol: UInt32) is
+var
+    len: Int32;
+    tx: Int32;
+    ty: Int32;
+begin
+    FbFillRect(bx, by, bw, bh, CAL_BTN_BG);
+    FbDrawRectBorder(bx, by, bw, bh, borderCol);
+    len := 0;
+    while label[len] <> '\0' do
+        len := len + 1;
+    end while;
+    tx := bx + ((bw - (len * 8)) div 2);
+    ty := by + ((bh - 16) div 2);
+    FbDrawText(tx, ty, label, fgCol, CAL_BTN_BG);
+end CalDrawBtn;
+
+procedure CalDrawDec2(px: Int32; py: Int32; val: Int32; fg: UInt32; bg: UInt32) is
+begin
+    FbDrawChar(px, py, (48 + ((val div 10) mod 10)) as Char, fg, bg);
+    FbDrawChar(px + 8, py, (48 + (val mod 10)) as Char, fg, bg);
+end CalDrawDec2;
+
+procedure CalDrawYear4(px: Int32; py: Int32; val: Int32; fg: UInt32; bg: UInt32) is
+begin
+    FbDrawChar(px, py, (48 + ((val div 1000) mod 10)) as Char, fg, bg);
+    FbDrawChar(px + 8, py, (48 + ((val div 100) mod 10)) as Char, fg, bg);
+    FbDrawChar(px + 16, py, (48 + ((val div 10) mod 10)) as Char, fg, bg);
+    FbDrawChar(px + 24, py, (48 + (val mod 10)) as Char, fg, bg);
+end CalDrawYear4;
+
+procedure CalendarRender(wx: Int32; wy: Int32; ww: Int32; wh: Int32; focused: Bool) is
+var
+    dt: RtcDateTime;
+    hy: Int32;
+    mName: CStr;
+    mLen: Int32;
+    firstDow: Int32;
+    daysInMon: Int32;
+    d: Int32;
+    col: Int32;
+    row: Int32;
+    cx: Int32;
+    cy: Int32;
+    isToday: Bool;
+    dayBg: UInt32;
+    dayFg: UInt32;
+    fy: Int32;
+    tz: Int32;
+    absTz: Int32;
+    titleCol: UInt32;
+begin
+    unsafe
+        RtcGetDateTime(@dt);
+    end unsafe;
+
+    if focused then
+        titleCol := CAL_ACCENT;
+    else
+        titleCol := CAL_TEXT_FG;
+    end if;
+
+    // Header bar with < Month YYYY Today >
+    hy := wy + 24;
+    CalDrawBtn(wx + 8, hy, 28, 20, "<", CAL_BORDER, CAL_ACCENT);
+    mName := RtcMonthName(CalViewMonth);
+    mLen := 0;
+    while mName[mLen] <> '\0' do
+        mLen := mLen + 1;
+    end while;
+    FbDrawText(wx + 44, hy + 2, mName, titleCol, CAL_BG);
+    CalDrawYear4(wx + 44 + (mLen * 8) + 8, hy + 2, CalViewYear, CAL_TEXT_FG, CAL_BG);
+    CalDrawBtn(wx + ww - 88, hy, 48, 20, "Today", CAL_BORDER, CAL_GREEN);
+    CalDrawBtn(wx + ww - 36, hy, 28, 20, ">", CAL_BORDER, CAL_ACCENT);
+
+    // Weekday header row
+    FbFillRect(wx + 4, wy + 48, ww - 8, 18, CAL_BAR_BG);
+    FbDrawText(wx + 16, wy + 49, "Su   Mo   Tu   We   Th   Fr   Sa", CAL_AMBER, CAL_BAR_BG);
+
+    // 6x7 day grid
+    firstDow := RtcDayOfWeek(CalViewYear, CalViewMonth, 1);
+    daysInMon := RtcDaysInMonth(CalViewYear, CalViewMonth);
+    d := 1;
+    row := 0;
+    col := firstDow;
+    while d <= daysInMon do
+        cx := wx + 10 + (col * 40);
+        cy := wy + 72 + (row * 24);
+        isToday := (CalViewYear = (dt.year as Int32)) and
+                   (CalViewMonth = (dt.month as Int32)) and
+                   (d = (dt.day as Int32));
+        if isToday then
+            dayBg := CAL_TODAY_BG;
+            dayFg := $00FFFFFF;
+            FbFillRect(cx - 2, cy - 2, 26, 20, dayBg);
+            FbDrawRectBorder(cx - 2, cy - 2, 26, 20, CAL_ACCENT);
+        else
+            dayBg := CAL_BG;
+            if (col = 0) or (col = 6) then
+                dayFg := CAL_TEXT_DIM;
+            else
+                dayFg := CAL_TEXT_FG;
+            end if;
+        end if;
+        if d < 10 then
+            FbDrawChar(cx + 8, cy, (48 + d) as Char, dayFg, dayBg);
+        else
+            CalDrawDec2(cx + 2, cy, d, dayFg, dayBg);
+        end if;
+
+        col := col + 1;
+        if col >= 7 then
+            col := 0;
+            row := row + 1;
+        end if;
+        d := d + 1;
+    end while;
+
+    // Footer bar: digital clock, date, timezone and -1h/+1h buttons
+    fy := wy + wh - 46;
+    FbFillRect(wx + 2, fy, ww - 4, 44, CAL_BAR_BG);
+    FbDrawRectBorder(wx + 2, fy, ww - 4, 1, CAL_BORDER);
+
+    CalDrawDec2(wx + 10, fy + 4, dt.hour as Int32, CAL_GREEN, CAL_BAR_BG);
+    FbDrawChar(wx + 26, fy + 4, ':', CAL_TEXT_DIM, CAL_BAR_BG);
+    CalDrawDec2(wx + 34, fy + 4, dt.minute as Int32, CAL_GREEN, CAL_BAR_BG);
+    FbDrawChar(wx + 50, fy + 4, ':', CAL_TEXT_DIM, CAL_BAR_BG);
+    CalDrawDec2(wx + 58, fy + 4, dt.second as Int32, CAL_GREEN, CAL_BAR_BG);
+
+    CalDrawYear4(wx + 92, fy + 4, dt.year as Int32, CAL_TEXT_FG, CAL_BAR_BG);
+    FbDrawChar(wx + 124, fy + 4, '-', CAL_TEXT_DIM, CAL_BAR_BG);
+    CalDrawDec2(wx + 132, fy + 4, dt.month as Int32, CAL_TEXT_FG, CAL_BAR_BG);
+    FbDrawChar(wx + 148, fy + 4, '-', CAL_TEXT_DIM, CAL_BAR_BG);
+    CalDrawDec2(wx + 156, fy + 4, dt.day as Int32, CAL_TEXT_FG, CAL_BAR_BG);
+
+    tz := RtcGetTzOffset();
+    FbDrawText(wx + 10, fy + 24, "UTC", CAL_TEXT_DIM, CAL_BAR_BG);
+    if tz >= 0 then
+        FbDrawChar(wx + 34, fy + 24, '+', CAL_ACCENT, CAL_BAR_BG);
+        absTz := tz;
+    else
+        FbDrawChar(wx + 34, fy + 24, '-', CAL_ACCENT, CAL_BAR_BG);
+        absTz := -tz;
+    end if;
+    CalDrawDec2(wx + 42, fy + 24, absTz, CAL_ACCENT, CAL_BAR_BG);
+
+    CalDrawBtn(wx + ww - 84, wy + wh - 24, 36, 18, "-1h", CAL_BORDER, CAL_TEXT_FG);
+    CalDrawBtn(wx + ww - 44, wy + wh - 24, 36, 18, "+1h", CAL_BORDER, CAL_TEXT_FG);
+end CalendarRender;
+
+procedure CalendarHandleClick(wx: Int32; wy: Int32; ww: Int32; wh: Int32; mx: Int32; my: Int32) is
+var
+    hy: Int32;
+    by: Int32;
+begin
+    hy := wy + 24;
+    if (my >= hy) and (my < (hy + 20)) then
+        if (mx >= (wx + 8)) and (mx < (wx + 36)) then
+            CalendarPrevMonth();
+            return;
+        else if (mx >= (wx + ww - 88)) and (mx < (wx + ww - 40)) then
+            CalendarJumpToday();
+            return;
+        else if (mx >= (wx + ww - 36)) and (mx < (wx + ww - 8)) then
+            CalendarNextMonth();
+            return;
+        end if;
+    end if;
+
+    by := wy + wh - 24;
+    if (my >= by) and (my < (by + 18)) then
+        if (mx >= (wx + ww - 84)) and (mx < (wx + ww - 48)) then
+            RtcSetTzOffset(RtcGetTzOffset() - 1);
+            CalendarJumpToday();
+        else if (mx >= (wx + ww - 44)) and (mx < (wx + ww - 8)) then
+            RtcSetTzOffset(RtcGetTzOffset() + 1);
+            CalendarJumpToday();
+        end if;
+    end if;
+end CalendarHandleClick;
+
+end calendar.

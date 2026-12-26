@@ -19,7 +19,7 @@
 #endif
 
 static const int32_t HEAP_MAGIC = 0x53414648;
-static const int32_t HEAP_INITIAL_PAGES = 16;
+static const int32_t HEAP_INITIAL_PAGES = 48;
 
 typedef struct THeapBlock THeapBlock;
 typedef THeapBlock* PTHeapBlock;

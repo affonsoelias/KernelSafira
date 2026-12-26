@@ -8,10 +8,13 @@ import console;
 import gdt;
 import pic;
 import pit;
+import speaker;
+import rtc;
 import keyboard;
 import mouse;
 import pci;
 import virtio;
+import ac97;
 import ata;
 import idt;
 import multiboot;
@@ -23,9 +26,18 @@ import apic;
 import fb;
 import wm;
 import files;
+import clipboard;
 import ide;
 import settings;
+import calendar;
+import calc;
+import taskmgr;
+import notes;
+import browser;
+import imgview;
+import player;
 import e1000;
+import firewall;
 import net;
 import dns;
 import tcp;
@@ -44,6 +56,9 @@ export extern c procedure DelSafePanic(msg: CStr; fileName: CStr; line: Int32);
 export extern c procedure kmain(mbMagic: UInt32; mbInfoAddr: USize);
 
 implementation
+
+var
+    KernelWavTestBuf: array[32768] of UInt8;
 
 @cfg(freestanding)
 function KernelProfileName return CStr is
@@ -860,11 +875,11 @@ begin
 
     srcLen := 0;
     unsafe
-        WriteSrcChunk(SpanFromArray(srcBuf), @srcLen, "program jit;\nvar i, sum: Int64;\nbegin\n");
+        WriteSrcChunk(SpanFromArray(srcBuf), @srcLen, "module jit;\nvar i, sum: Int64;\nprogram Main;\nbegin\n");
         WriteSrcChunk(SpanFromArray(srcBuf), @srcLen, "  i := 1; sum := 0;\n");
         WriteSrcChunk(SpanFromArray(srcBuf), @srcLen, "  while i <= 10 do sum := sum + i; i := i + 1; end while;\n");
         WriteSrcChunk(SpanFromArray(srcBuf), @srcLen, "  if sum = 55 then Print(\"[JIT] sum=\"); PrintDec(sum); PrintLn(\" OK!\"); end if;\n");
-        WriteSrcChunk(SpanFromArray(srcBuf), @srcLen, "  Exit(sum);\nend.\n");
+        WriteSrcChunk(SpanFromArray(srcBuf), @srcLen, "  Exit(sum);\nend jit.\n");
     end unsafe;
 
     VfsFillTestName(SpanFromArray(srcName), "jit.dels");
@@ -1811,6 +1826,1227 @@ begin
     ConsoleClear();
 end RunPhase27SelfTests;
 
+function StrBufContainsCStr(buf: Span<UInt8>; bufLen: Int32; needle: CStr) return Bool is
+var
+    nLen: Int32;
+    pos: Int32;
+    j: Int32;
+    ok: Bool;
+begin
+    nLen := 0;
+    while needle[nLen] <> '\0' do
+        nLen := nLen + 1;
+    end while;
+    if (nLen = 0) or (bufLen < nLen) then
+        return false;
+    end if;
+    pos := 0;
+    while pos <= (bufLen - nLen) do
+        ok := true;
+        j := 0;
+        while j < nLen do
+            if buf[pos + j] <> (needle[j] as UInt8) then
+                ok := false;
+                break;
+            end if;
+            j := j + 1;
+        end while;
+        if ok then
+            return true;
+        end if;
+        pos := pos + 1;
+    end while;
+    return false;
+end StrBufContainsCStr;
+
+procedure RunPhase28SelfTests is
+var
+    dt: RtcDateTime;
+    cmdBuf: array[24] of UInt8 := Default(array[24] of UInt8);
+    outBuf: array[512] of UInt8 := Default(array[512] of UInt8);
+    cmdLen: Int32;
+    outLen: Int32;
+    expNextMon: Int32;
+begin
+    // 1. CMOS RTC struct layout, live read sanity & Gregorian math
+    Assert(RtcVerifyLayout(), "Invalid RtcDateTime layout");
+    unsafe
+        RtcGetDateTime(@dt);
+    end unsafe;
+    Assert((dt.year >= 2020) and (dt.year <= 2099), "RTC year out of expected range");
+    Assert((dt.month >= 1) and (dt.month <= 12), "RTC month out of range");
+    Assert((dt.day >= 1) and (dt.day <= 31), "RTC day out of range");
+    Assert((dt.hour <= 23) and (dt.minute <= 59) and (dt.second <= 59), "RTC time out of range");
+    Assert(dt.weekday <= 6, "RTC weekday out of range");
+
+    Assert(RtcIsLeapYear(2024) and (not RtcIsLeapYear(2025)) and RtcIsLeapYear(2000) and (not RtcIsLeapYear(1900)),
+           "RtcIsLeapYear check failed");
+    Assert((RtcDaysInMonth(2024, 2) = 29) and (RtcDaysInMonth(2025, 2) = 28),
+           "RtcDaysInMonth February check failed");
+    Assert((RtcDayOfWeek(2026, 12, 25) = 5) and (RtcDayOfWeek(2000, 1, 1) = 6),
+           "RtcDayOfWeek check failed");
+
+    // Timezone offset roundtrip
+    RtcSetTzOffset(-3);
+    Assert(RtcGetTzOffset() = -3, "RtcSetTzOffset(-3) failed");
+    RtcSetTzOffset(0);
+    Assert(RtcGetTzOffset() = 0, "RtcSetTzOffset(0) failed");
+
+    // 2. Shell 'cal 2 2024' leap-year rendering check
+    cmdLen := 0;
+    VfsFillTestName(SpanFromArray(cmdBuf), "cal 2 2024");
+    cmdLen := 10;
+    unsafe
+        outLen := ShellExecCaptured(AddrOf(@cmdBuf[0]), cmdLen, AddrOf(@outBuf[0]), 512);
+    end unsafe;
+    Assert(StrBufContainsCStr(SpanFromArray(outBuf), outLen, "February 2024") and
+           StrBufContainsCStr(SpanFromArray(outBuf), outLen, "29"),
+           "Shell 'cal 2 2024' output mismatch");
+
+    // 3. Taskbar clickable clock toggles GUI Calendar, month nav, and TZ +/-1h
+    FbSetDoubleBuffer(true);
+    WmInit();
+    unsafe
+        RtcGetDateTime(@dt);
+    end unsafe;
+
+    WmHandleMouseEvent(612, 466, MOUSE_BTN_LEFT);
+    WmHandleMouseEvent(612, 466, 0);
+    Assert((WmGetWindowCount() = 1) and
+           (CalendarGetViewYear() = (dt.year as Int32)) and
+           (CalendarGetViewMonth() = (dt.month as Int32)),
+           "Taskbar clock did not open GUI Calendar on current month");
+
+    expNextMon := (dt.month as Int32) + 1;
+    if expNextMon > 12 then expNextMon := 1; end if;
+
+    WmHandleMouseEvent(598, 184, MOUSE_BTN_LEFT);
+    WmHandleMouseEvent(598, 184, 0);
+    Assert(CalendarGetViewMonth() = expNextMon, "Calendar [>] next month button failed");
+
+    WmHandleMouseEvent(344, 184, MOUSE_BTN_LEFT);
+    WmHandleMouseEvent(344, 184, 0);
+    Assert(CalendarGetViewMonth() = (dt.month as Int32), "Calendar [<] prev month button failed");
+
+    WmHandleMouseEvent(594, 414, MOUSE_BTN_LEFT);
+    WmHandleMouseEvent(594, 414, 0);
+    Assert(RtcGetTzOffset() = 1, "Calendar [+1h] button failed");
+
+    WmHandleMouseEvent(554, 414, MOUSE_BTN_LEFT);
+    WmHandleMouseEvent(554, 414, 0);
+    Assert(RtcGetTzOffset() = 0, "Calendar [-1h] button failed");
+
+    WmRenderFrame();
+    Assert(WmGetFrameCount() >= 1, "Phase 28 Calendar frame render failed");
+
+    // Clicking taskbar clock again closes Calendar
+    WmHandleMouseEvent(612, 466, MOUSE_BTN_LEFT);
+    WmHandleMouseEvent(612, 466, 0);
+    Assert(WmGetWindowCount() = 0, "Taskbar clock did not close GUI Calendar");
+
+    RtcSetTzOffset(0);
+    FbSetDoubleBuffer(false);
+    ConsoleClear();
+end RunPhase28SelfTests;
+
+procedure RunPhase29SelfTests is
+var
+    cfgPath: array[24] of UInt8 := Default(array[24] of UInt8);
+    sysDir: array[8] of UInt8 := Default(array[8] of UInt8);
+    clipBuf: array[64] of UInt8 := Default(array[64] of UInt8);
+    cLen: Int32;
+    wTerm: Int32;
+    linesBeforeCut: Int32;
+begin
+    // 1. Persistent sys/config.ini save and load roundtrip
+    SettingsInit();
+    SettingsSetTheme(THEME_EMERALD);
+    SettingsSetGridEnabled(false);
+    RtcSetTzOffset(-3);
+    Assert(SettingsSaveConfig(), "SettingsSaveConfig failed");
+
+    VfsFillTestName(SpanFromArray(cfgPath), "sys/config.ini");
+    Assert(VfsFindBySpan(SubSpan(SpanFromArray(cfgPath), 0, 14)) >= 0,
+           "sys/config.ini not created on SafiraFS v2");
+
+    // Reset state in RAM and verify SettingsLoadConfig restores persisted values
+    SettingsInit();
+    RtcSetTzOffset(0);
+    Assert((SettingsGetThemeId() = THEME_SAPPHIRE) and SettingsIsGridEnabled() and (RtcGetTzOffset() = 0),
+           "Failed to reset defaults before load");
+    Assert(SettingsLoadConfig(), "SettingsLoadConfig failed");
+    Assert((SettingsGetThemeId() = THEME_EMERALD) and (not SettingsIsGridEnabled()) and (RtcGetTzOffset() = -3),
+           "SettingsLoadConfig did not restore saved values");
+
+    // Clean up temporary config files so disk.img stays spotless for Boot #2
+    VfsFillTestName(SpanFromArray(sysDir), "sys");
+    Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(cfgPath), 0, 14)), "Failed to remove sys/config.ini");
+    Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(sysDir), 0, 3)), "Failed to remove empty sys dir");
+    SettingsInit();
+    RtcSetTzOffset(0);
+
+    // 2. Shared system clipboard (Ctrl+C / Ctrl+X / Ctrl+V) across IDE & Terminal
+    FbSetDoubleBuffer(true);
+    WmInit();
+    WmOpenApp(WM_APP_IDE);
+    IdeNewTemplate();
+    WmHandleKey(3 as Char); // Ctrl+C copies line 0 ("module ide_app;")
+    cLen := ClipboardGet(SpanFromArray(clipBuf));
+    Assert((cLen = 15) and (clipBuf[0] = 109) and (clipBuf[14] = 59),
+           "IDE Ctrl+C clipboard copy mismatch");
+
+    linesBeforeCut := IdeGetLineCount();
+    WmHandleKey(24 as Char); // Ctrl+X cuts line 0
+    Assert(IdeGetLineCount() = (linesBeforeCut - 1), "IDE Ctrl+X did not remove line");
+
+    wTerm := WmOpenApp(WM_APP_TERMINAL);
+    WmFocusWindow(wTerm);
+    WmHandleKey(22 as Char); // Ctrl+V pastes into terminal input
+    WmHandleKey(3 as Char);  // Ctrl+C copies terminal input back to clipboard
+    cLen := ClipboardGet(SpanFromArray(clipBuf));
+    Assert((cLen = 15) and (clipBuf[0] = 109), "Terminal Ctrl+V/Ctrl+C roundtrip failed");
+
+    // 3. Right-click context menus (Desktop & IDE)
+    WmInit();
+    WmHandleMouseEvent(220, 120, MOUSE_BTN_RIGHT);
+    WmHandleMouseEvent(220, 120, 0);
+    Assert(WmIsContextMenuOpen() and (WmGetContextMenuKind() = WM_CTX_DESKTOP),
+           "Right-click on desktop did not open desktop context menu");
+
+    // Click row 1 ("DelSafe IDE") at (240, 154)
+    WmHandleMouseEvent(240, 154, MOUSE_BTN_LEFT);
+    WmHandleMouseEvent(240, 154, 0);
+    Assert((not WmIsContextMenuOpen()) and (WmGetWindowCount() = 1),
+           "Desktop context menu 'DelSafe IDE' failed");
+
+    // Right-click inside IDE at (220, 140), render, and click row 0 ("Copy Line")
+    ClipboardClear();
+    WmHandleMouseEvent(220, 140, MOUSE_BTN_RIGHT);
+    WmHandleMouseEvent(220, 140, 0);
+    Assert(WmIsContextMenuOpen() and (WmGetContextMenuKind() = WM_CTX_IDE),
+           "Right-click inside IDE did not open IDE context menu");
+    WmRenderFrame();
+
+    WmHandleMouseEvent(240, 154, MOUSE_BTN_LEFT);
+    WmHandleMouseEvent(240, 154, 0);
+    Assert((not WmIsContextMenuOpen()) and (ClipboardGetLen() > 0),
+           "IDE context menu 'Copy Line' failed");
+
+    FbSetDoubleBuffer(false);
+    ConsoleClear();
+end RunPhase29SelfTests;
+
+procedure RunPhase30SelfTests is
+var
+    notePath: array[16] of UInt8 := Default(array[16] of UInt8);
+    wCalc: Int32;
+    wTm: Int32;
+    wNotes: Int32;
+begin
+    FbSetDoubleBuffer(true);
+    WmInit();
+
+    // 1. Calculator: keyboard + keypad clicks (12 * 7 + 5 = 89), HEX toggle, clipboard, div-by-zero
+    wCalc := WmOpenApp(WM_APP_CALC);
+    Assert((wCalc >= 0) and (WmGetWindowCount() = 1), "Failed to open Calculator");
+    WmTypeString("12*7=");
+    Assert((CalcGetValue() = 84) and (not CalcHasError()), "Calculator 12*7=84 failed");
+
+    // Click '+', '5', '=' on Calculator keypad (window at 150,56)
+    WmHandleMouseEvent(350, 336, MOUSE_BTN_LEFT);
+    WmHandleMouseEvent(350, 336, 0);
+    WmHandleMouseEvent(240, 250, MOUSE_BTN_LEFT);
+    WmHandleMouseEvent(240, 250, 0);
+    WmHandleMouseEvent(295, 336, MOUSE_BTN_LEFT);
+    WmHandleMouseEvent(295, 336, 0);
+    Assert((CalcGetValue() = 89) and (not CalcHasError()), "Calculator keypad +5=89 failed");
+
+    WmHandleKey('h');
+    Assert(CalcIsHexMode(), "Calculator HEX toggle failed");
+    ClipboardClear();
+    WmHandleKey(3 as Char); // Ctrl+C copies LCD value
+    Assert(ClipboardGetLen() > 0, "Calculator Ctrl+C clipboard copy failed");
+
+    WmTypeString("/0=");
+    Assert(CalcHasError(), "Calculator divide-by-zero did not set error");
+    // Click [C] button at row 0, col 0 (185, 165 for window at 150, 56)
+    WmHandleMouseEvent(185, 165, MOUSE_BTN_LEFT);
+    WmHandleMouseEvent(185, 165, 0);
+    Assert((not CalcHasError()) and (CalcGetValue() = 0), "Calculator clear failed");
+    WmRenderFrame();
+
+    // 2. Graphical Task Manager: visible task list and protected task kill guards
+    wTm := WmOpenApp(WM_APP_TASKMGR);
+    Assert(wTm >= 0, "Failed to open Task Manager");
+    WmRenderFrame();
+    Assert(TaskMgrGetVisibleCount() >= 1, "Task Manager visible count should be >= 1");
+    Assert(not SchedKillTask(0), "SchedKillTask must refuse idle task 0");
+    Assert(not SchedKillTask(SchedGetCurrentId()), "SchedKillTask must refuse current task");
+
+    // 3. Persistent Notes widget (notes.txt on SafiraFS v2)
+    wNotes := WmOpenApp(WM_APP_NOTES);
+    Assert(wNotes >= 0, "Failed to open Notes");
+    NotesClear();
+    WmTypeString("Safira Notes OK");
+    Assert(NotesIsDirty() and NotesLineStartsWith(0, "Safira Notes OK"), "Notes typing failed");
+
+    // Click [Save] at (210, 86) for window at (112, 48)
+    WmHandleMouseEvent(210, 86, MOUSE_BTN_LEFT);
+    WmHandleMouseEvent(210, 86, 0);
+    Assert(not NotesIsDirty(), "Notes [Save] button did not clear dirty flag");
+
+    VfsFillTestName(SpanFromArray(notePath), "notes.txt");
+    Assert(VfsFindBySpan(SubSpan(SpanFromArray(notePath), 0, 9)) >= 0,
+           "notes.txt not created on SafiraFS v2");
+
+    NotesClear();
+    Assert(not NotesLineStartsWith(0, "Safira Notes OK"), "NotesClear failed");
+
+    // Click [Load] at (148, 86)
+    WmHandleMouseEvent(148, 86, MOUSE_BTN_LEFT);
+    WmHandleMouseEvent(148, 86, 0);
+    Assert(NotesLineStartsWith(0, "Safira Notes OK") and (not NotesIsDirty()),
+           "Notes [Load] button failed to restore notes.txt");
+    WmRenderFrame();
+
+    // Remove temporary notes.txt so disk.img stays spotless for Boot #2
+    Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(notePath), 0, 9)),
+           "Failed to remove temporary notes.txt");
+
+    FbSetDoubleBuffer(false);
+    ConsoleClear();
+end RunPhase30SelfTests;
+
+procedure RunPhase31SelfTests is
+var
+    ccName: array[16] of UInt8 := Default(array[16] of UInt8);
+    ccArgs: array[32] of UInt8 := Default(array[32] of UInt8);
+    outName: array[16] of UInt8 := Default(array[16] of UInt8);
+    tid: Int32;
+    guard: Int32;
+    nodeIdx: Int32;
+    freeBefore: USize;
+    heapBefore: USize;
+begin
+    freeBefore := PmmGetFreeFrames();
+    heapBefore := HeapGetUsedBytes();
+
+    // 1. Compile asm_demo.dels -> asm_demo.elf using native delscc.elf v2
+    VfsFillTestName(SpanFromArray(ccName), "delscc.elf");
+    VfsFillTestName(SpanFromArray(ccArgs), "asm_demo.dels asm_demo.elf");
+    VfsFillTestName(SpanFromArray(outName), "asm_demo.elf");
+
+    SchedSetPreempt(true);
+    tid := Elf64SpawnFromVfsWithArgs(
+        SubSpan(SpanFromArray(ccName), 0, 10),
+        SubSpan(SpanFromArray(ccArgs), 0, 26)
+    );
+    Assert(tid > 0, "Failed to spawn delscc.elf v2 for asm_demo.dels");
+
+    guard := 0;
+    while (SchedGetTaskState(tid) <> TASK_FINISHED) and (guard < 1600) do
+        HaltCpu();
+        guard := guard + 1;
+    end while;
+    SchedSetPreempt(false);
+
+    Assert(SchedGetTaskState(tid) = TASK_FINISHED, "delscc.elf v2 did not finish");
+    Assert(SchedGetTaskExitCode(tid) = 0, "delscc.elf v2 failed to compile asm_demo.dels");
+    Assert(SchedReapFinished() = 1, "SchedReapFinished did not reap delscc.elf v2");
+
+    nodeIdx := VfsFindBySpan(SubSpan(SpanFromArray(outName), 0, 12));
+    Assert((nodeIdx >= 0) and (VfsGetNodeSize(nodeIdx) >= 120), "asm_demo.elf was not created");
+
+    // 2. Execute freshly compiled asm_demo.elf (funcs, arrays, for, syscalls, inline x86_64 asm)
+    SchedSetPreempt(true);
+    tid := Elf64SpawnFromVfs(SubSpan(SpanFromArray(outName), 0, 12));
+    Assert(tid > 0, "Failed to spawn asm_demo.elf");
+
+    guard := 0;
+    while (SchedGetTaskState(tid) <> TASK_FINISHED) and (guard < 800) do
+        HaltCpu();
+        guard := guard + 1;
+    end while;
+    SchedSetPreempt(false);
+
+    Assert(SchedGetTaskState(tid) = TASK_FINISHED, "asm_demo.elf did not exit cleanly");
+    Assert(SchedGetTaskExitCode(tid) = 99, "asm_demo.elf expected exit code 99");
+    Assert(SchedReapFinished() = 1, "SchedReapFinished did not reap asm_demo.elf");
+    Assert(PmmGetFreeFrames() = freeBefore, "PMM leak after Phase 31 self-test");
+    Assert(HeapGetUsedBytes() = heapBefore, "Heap leak after Phase 31 self-test");
+
+    // Clean up temporary ELF so disk.img stays spotless for Boot #2
+    Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(outName), 0, 12)), "Failed to remove asm_demo.elf");
+end RunPhase31SelfTests;
+
+procedure RunToolAndWait(exeName: CStr; exeLen: Int32; argsStr: CStr; argsLen: Int32; expectedExit: Int32) is
+var
+    exeBuf: array[16] of UInt8 := Default(array[16] of UInt8);
+    argBuf: array[48] of UInt8 := Default(array[48] of UInt8);
+    tid: Int32;
+    guard: Int32;
+begin
+    VfsFillTestName(SpanFromArray(exeBuf), exeName);
+    VfsFillTestName(SpanFromArray(argBuf), argsStr);
+    SchedSetPreempt(true);
+    tid := Elf64SpawnFromVfsWithArgs(
+        SubSpan(SpanFromArray(exeBuf), 0, exeLen),
+        SubSpan(SpanFromArray(argBuf), 0, argsLen)
+    );
+    Assert(tid > 0, "Failed to spawn toolchain binary");
+    guard := 0;
+    while (SchedGetTaskState(tid) <> TASK_FINISHED) and (guard < 1600) do
+        HaltCpu();
+        guard := guard + 1;
+    end while;
+    SchedSetPreempt(false);
+    Assert(SchedGetTaskState(tid) = TASK_FINISHED, "Toolchain binary did not finish");
+    Assert(SchedGetTaskExitCode(tid) = expectedExit, "Toolchain binary unexpected exit code");
+    Assert(SchedReapFinished() = 1, "SchedReapFinished failed for toolchain binary");
+end RunToolAndWait;
+
+procedure RunPhase32SelfTests is
+var
+    freeBefore: USize;
+    heapBefore: USize;
+    pBuf: array[16] of UInt8 := Default(array[16] of UInt8);
+begin
+    freeBefore := PmmGetFreeFrames();
+    heapBefore := HeapGetUsedBytes();
+
+    // 1. Standalone pure Intel x86_64 Assembly: sasm hello_asm.s hello_asm.elf -> exit 77
+    RunToolAndWait("sasm.elf", 8, "hello_asm.s hello_asm.elf", 25, 0);
+    RunToolAndWait("hello_asm.elf", 13, "", 0, 77);
+
+    // 2. Full DelSafe <-> Intel x86_64 ASM bidirectional link pipeline:
+    //    delscc mix.dels mix.sobj + sasm math.s math.sobj + slink mix.sobj math.sobj mix.elf -> exit 42
+    RunToolAndWait("delscc.elf", 10, "mix.dels mix.sobj", 17, 0);
+    RunToolAndWait("sasm.elf", 8, "math.s math.sobj", 16, 0);
+    RunToolAndWait("slink.elf", 9, "mix.sobj math.sobj mix.elf", 26, 0);
+    RunToolAndWait("mix.elf", 7, "", 0, 42);
+
+    Assert(PmmGetFreeFrames() = freeBefore, "PMM leak after Phase 32 self-test");
+    Assert(HeapGetUsedBytes() = heapBefore, "Heap leak after Phase 32 self-test");
+
+    // Clean up temporary artifacts so disk.img stays spotless for Boot #2
+    VfsFillTestName(SpanFromArray(pBuf), "hello_asm.elf");
+    Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 13)), "Failed to remove hello_asm.elf");
+    VfsFillTestName(SpanFromArray(pBuf), "mix.sobj");
+    Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 8)), "Failed to remove mix.sobj");
+    VfsFillTestName(SpanFromArray(pBuf), "math.sobj");
+    Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 9)), "Failed to remove math.sobj");
+    VfsFillTestName(SpanFromArray(pBuf), "mix.elf");
+    Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 7)), "Failed to remove mix.elf");
+end RunPhase32SelfTests;
+
+procedure RunPhase33SelfTests is
+var
+    freeBefore: USize;
+    heapBefore: USize;
+    guard: Int32;
+begin
+    freeBefore := PmmGetFreeFrames();
+    heapBefore := HeapGetUsedBytes();
+
+    // 1. Ring 0 timed PC Speaker beep via PIT Channel 2 + IRQ 0 auto-stop
+    SpeakerBeep(440, 20);
+    Assert((SpeakerGetLastFreq() = 440) and (SpeakerGetBeepCount() >= 1) and (not SpeakerIsActive()),
+           "SpeakerBeep 440 Hz failed");
+
+    // 2. Ring 3 graphical Snake mini-game (--demo) + non-blocking SYS_BEEP (880 Hz)
+    RunToolAndWait("snake.elf", 9, "--demo", 6, 0);
+    guard := 0;
+    while SpeakerIsActive() and (guard < 200) do
+        HaltCpu();
+        guard := guard + 1;
+    end while;
+    Assert((SpeakerGetBeepCount() >= 2) and (SpeakerGetLastFreq() = 880) and (not SpeakerIsActive()),
+           "Snake SYS_BEEP 880 Hz verification failed");
+    Assert(PmmGetFreeFrames() = freeBefore, "PMM leak after Phase 33 self-test");
+    Assert(HeapGetUsedBytes() = heapBefore, "Heap leak after Phase 33 self-test");
+
+    ConsoleClear();
+end RunPhase33SelfTests;
+
+procedure RunPhase34SelfTests is
+var
+    htmlBuf: array[192] of UInt8 := Default(array[192] of UInt8);
+    htmlLen: Int32;
+    cfgPath: array[24] of UInt8 := Default(array[24] of UInt8);
+    sysDir: array[8] of UInt8 := Default(array[8] of UInt8);
+    wWeb: Int32;
+begin
+    FbSetDoubleBuffer(true);
+    WmInit();
+
+    // 1. Graphical HTTP/Text Browser: home page, synthetic HTTP/1.0 HTML + entity decoding, [Home]
+    wWeb := WmOpenApp(WM_APP_BROWSER);
+    Assert((wWeb >= 0) and (WmGetWindowCount() = 1), "Failed to open Safira Web");
+    Assert((BrowserGetLineCount() >= 4) and BrowserGetTitleStartsWith("Safira Web"),
+           "Browser about:safira home page failed");
+
+    htmlLen := 0;
+    unsafe
+        WriteSrcChunk(SpanFromArray(htmlBuf), @htmlLen, "HTTP/1.0 200 OK\r\nContent-Type: text/html\r\n\r\n");
+        WriteSrcChunk(SpanFromArray(htmlBuf), @htmlLen, "<html><head><title>Safira Test</title></head>");
+        WriteSrcChunk(SpanFromArray(htmlBuf), @htmlLen, "<body><h1>Hello v4.0</h1><p>TCP &amp; HTTP OK</p></body></html>");
+        BrowserLoadHtmlBuffer(AddrOf(@htmlBuf[0]), htmlLen);
+    end unsafe;
+
+    Assert(BrowserGetTitleStartsWith("Safira Test"), "Browser <title> parsing failed");
+    Assert(BrowserContainsText("Hello v4.0"), "Browser <h1> text rendering failed");
+    Assert(BrowserContainsText("TCP & HTTP OK"), "Browser &amp; entity decoding failed");
+    WmRenderFrame();
+
+    // Click [Home] button (window at 72,24, w=496 -> button x=472..518, y=50..71)
+    WmHandleMouseEvent(492, 60, MOUSE_BTN_LEFT);
+    WmHandleMouseEvent(492, 60, 0);
+    Assert(BrowserGetTitleStartsWith("Safira Web"), "Browser [Home] button failed");
+
+    // 2. Optional boot_gui=1 persistence roundtrip in sys/config.ini
+    SettingsInit();
+    SettingsSetBootGui(true);
+    Assert(SettingsSaveConfig(), "Failed to save boot_gui=1");
+    SettingsInit();
+    Assert(not SettingsIsBootGuiEnabled(), "Failed to reset boot_gui default");
+    Assert(SettingsLoadConfig() and SettingsIsBootGuiEnabled(),
+           "SettingsLoadConfig did not restore boot_gui=1");
+
+    // Clean up temporary config files so disk.img stays spotless for Boot #2
+    VfsFillTestName(SpanFromArray(cfgPath), "sys/config.ini");
+    VfsFillTestName(SpanFromArray(sysDir), "sys");
+    Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(cfgPath), 0, 14)), "Failed to remove sys/config.ini");
+    Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(sysDir), 0, 3)), "Failed to remove empty sys dir");
+    SettingsInit();
+
+    FbSetDoubleBuffer(false);
+    ConsoleClear();
+end RunPhase34SelfTests;
+
+procedure RunPhase35SelfTests is
+var
+    wImg: Int32;
+    wPl: Int32;
+begin
+    FbSetDoubleBuffer(true);
+    WmInit();
+
+    // 1. Image Viewer: auto-loaded logo.bmp (32x32 BMP24), switch to pattern.ppm (16x16 PPM6), zoom 2x
+    wImg := WmOpenApp(WM_APP_IMGVIEW);
+    Assert((wImg >= 0) and (ImgViewGetWidth() = 32) and (ImgViewGetHeight() = 32) and
+           (ImgViewGetFormat() = IMG_FMT_BMP24) and (ImgViewGetPixel(16, 16) <> $000B1B34),
+           "Image Viewer failed to decode logo.bmp");
+
+    // Click [pattern.ppm] button (window at 104,40 -> x=194..292, y=66..88)
+    WmHandleMouseEvent(234, 76, MOUSE_BTN_LEFT);
+    WmHandleMouseEvent(234, 76, 0);
+    Assert((ImgViewGetWidth() = 16) and (ImgViewGetHeight() = 16) and (ImgViewGetFormat() = IMG_FMT_PPM6),
+           "Image Viewer failed to decode pattern.ppm");
+
+    // Click [2x] zoom button (x=410..442, y=66..88)
+    WmHandleMouseEvent(426, 76, MOUSE_BTN_LEFT);
+    WmHandleMouseEvent(426, 76, 0);
+    Assert(ImgViewGetZoom() = 2, "Image Viewer 2x zoom failed");
+    WmRenderFrame();
+
+    // 2. Chiptune Music Player: auto-loaded safira.mel (12 notes), Play, render, Stop, load scale.mel (8 notes)
+    wPl := WmOpenApp(WM_APP_PLAYER);
+    Assert((wPl >= 0) and (PlayerGetNoteCount() = 12), "Music Player failed to load safira.mel");
+
+    // Click [Play] button (window at 120,76 -> x=128..184, y=103..125)
+    WmHandleMouseEvent(148, 114, MOUSE_BTN_LEFT);
+    WmHandleMouseEvent(148, 114, 0);
+    Assert((PlayerGetState() = PLAYER_PLAYING) and (PlayerGetCurFreq() = 524),
+           "Music Player [Play] failed");
+    WmRenderFrame();
+
+    // Click [Stop] button (x=256..312, y=103..125)
+    WmHandleMouseEvent(276, 114, MOUSE_BTN_LEFT);
+    WmHandleMouseEvent(276, 114, 0);
+    Assert((PlayerGetState() = PLAYER_STOPPED) and (not SpeakerIsActive()),
+           "Music Player [Stop] failed");
+
+    // Click [scale.mel] button (x=418..510, y=103..125)
+    WmHandleMouseEvent(458, 114, MOUSE_BTN_LEFT);
+    WmHandleMouseEvent(458, 114, 0);
+    Assert(PlayerGetNoteCount() = 8, "Music Player failed to load scale.mel");
+
+    FbSetDoubleBuffer(false);
+    ConsoleClear();
+end RunPhase35SelfTests;
+
+procedure RunPhase36SelfTests is
+var
+    wavPath: array[16] of UInt8 := Default(array[16] of UInt8);
+    nodeIdx: Int32;
+    fSize: USize;
+    got: USize;
+    wPl: Int32;
+begin
+    // 1. Hardware PCI discovery & BDL layout
+    Assert(Ac97VerifyLayout(), "Invalid Ac97BdlEntry layout");
+    Assert(Ac97IsPresent(), "Intel AC97 PCI audio controller not detected");
+    Assert((Ac97GetNambar() <> 0) and (Ac97GetNabmbar() <> 0), "AC97 BAR0/BAR1 must be non-zero");
+
+    // 2. Direct PCM WAV playback from VFS (chime.wav: 22050 Hz, 8000 mono -> 16000 stereo samples)
+    VfsFillTestName(SpanFromArray(wavPath), "chime.wav");
+    nodeIdx := VfsFindBySpan(SubSpan(SpanFromArray(wavPath), 0, 9));
+    Assert((nodeIdx >= 0) and (not VfsIsDir(nodeIdx)), "chime.wav missing from InitRD");
+    fSize := VfsGetNodeSize(nodeIdx);
+    Assert((fSize >= 44) and (fSize <= 32768), "Unexpected chime.wav size");
+    unsafe
+        got := VfsRead(nodeIdx, 0, PtrFromAddr<UInt8>(AddrOf(@KernelWavTestBuf[0])), fSize);
+        Assert(got = fSize, "Failed to read chime.wav");
+        Assert(Ac97PlayWavBuffer(AddrOf(@KernelWavTestBuf[0]), got as Int32),
+               "Ac97PlayWavBuffer failed for chime.wav");
+    end unsafe;
+    Assert((Ac97GetPlayCount() >= 1) and (Ac97GetSampleRate() = 22050) and (Ac97GetLastSamples() = 16000),
+           "AC97 WAV playback metrics mismatch");
+    Ac97Stop();
+    Assert(not Ac97IsPlaying(), "Ac97Stop did not halt playback");
+
+    // 3. GUI Music Player .wav integration
+    FbSetDoubleBuffer(true);
+    WmInit();
+    wPl := WmOpenApp(WM_APP_PLAYER);
+    Assert(wPl >= 0, "Failed to open Music Player for WAV test");
+
+    // Click [chime.wav] button (window at 120,76 -> x=516..604, y=103..125)
+    WmHandleMouseEvent(556, 114, MOUSE_BTN_LEFT);
+    WmHandleMouseEvent(556, 114, 0);
+    Assert(PlayerGetMode() = PLAYER_MODE_WAV, "Music Player failed to switch to WAV mode");
+
+    // Click [Play] button (x=128..184, y=103..125)
+    WmHandleMouseEvent(148, 114, MOUSE_BTN_LEFT);
+    WmHandleMouseEvent(148, 114, 0);
+    Assert((PlayerGetState() = PLAYER_PLAYING) and (Ac97GetPlayCount() >= 2),
+           "Music Player WAV [Play] failed");
+    WmRenderFrame();
+
+    // Click [Stop] button (x=256..312, y=103..125)
+    WmHandleMouseEvent(276, 114, MOUSE_BTN_LEFT);
+    WmHandleMouseEvent(276, 114, 0);
+    Assert((PlayerGetState() = PLAYER_STOPPED) and (not Ac97IsPlaying()),
+           "Music Player WAV [Stop] failed");
+
+    FbSetDoubleBuffer(false);
+    ConsoleClear();
+end RunPhase36SelfTests;
+
+procedure RunPhase37SelfTests is
+var
+    ccName: array[16] of UInt8 := Default(array[16] of UInt8);
+    ccArgs: array[32] of UInt8 := Default(array[32] of UInt8);
+    outName: array[16] of UInt8 := Default(array[16] of UInt8);
+    pFile: array[16] of UInt8 := Default(array[16] of UInt8);
+    pDir: array[16] of UInt8 := Default(array[16] of UInt8);
+    tid: Int32;
+    guard: Int32;
+    nodeIdx: Int32;
+    freeBefore: USize;
+begin
+    freeBefore := PmmGetFreeFrames();
+
+    // 1. Compile vfs_demo.dels -> vfs_demo.elf with upgraded delscc.elf v3
+    VfsFillTestName(SpanFromArray(ccName), "delscc.elf");
+    VfsFillTestName(SpanFromArray(ccArgs), "vfs_demo.dels vfs_demo.elf");
+    VfsFillTestName(SpanFromArray(outName), "vfs_demo.elf");
+
+    SchedSetPreempt(true);
+    tid := Elf64SpawnFromVfsWithArgs(
+        SubSpan(SpanFromArray(ccName), 0, 10),
+        SubSpan(SpanFromArray(ccArgs), 0, 26)
+    );
+    Assert(tid > 0, "Failed to spawn delscc.elf v3 for vfs_demo.dels");
+
+    guard := 0;
+    while (SchedGetTaskState(tid) <> TASK_FINISHED) and (guard < 2400) do
+        HaltCpu();
+        guard := guard + 1;
+    end while;
+    SchedSetPreempt(false);
+
+    Assert(SchedGetTaskState(tid) = TASK_FINISHED, "delscc.elf v3 did not finish");
+    Assert(SchedGetTaskExitCode(tid) = 0, "delscc.elf v3 failed to compile vfs_demo.dels");
+    Assert(SchedReapFinished() = 1, "SchedReapFinished did not reap delscc.elf v3");
+
+    nodeIdx := VfsFindBySpan(SubSpan(SpanFromArray(outName), 0, 12));
+    Assert((nodeIdx >= 0) and (VfsGetNodeSize(nodeIdx) >= 120), "vfs_demo.elf was not created");
+
+    // 2. Execute vfs_demo.elf (const, UInt8 array, StrPtr, StrLen, BitAnd, break/continue, VFS syscalls 26..29)
+    SchedSetPreempt(true);
+    tid := Elf64SpawnFromVfs(SubSpan(SpanFromArray(outName), 0, 12));
+    Assert(tid > 0, "Failed to spawn vfs_demo.elf");
+
+    guard := 0;
+    while (SchedGetTaskState(tid) <> TASK_FINISHED) and (guard < 1200) do
+        HaltCpu();
+        guard := guard + 1;
+    end while;
+    SchedSetPreempt(false);
+
+    Assert(SchedGetTaskState(tid) = TASK_FINISHED, "vfs_demo.elf did not exit cleanly");
+    Assert(SchedGetTaskExitCode(tid) = 37, "vfs_demo.elf expected exit code 37");
+    Assert(SchedReapFinished() = 1, "SchedReapFinished did not reap vfs_demo.elf");
+
+    // 3. Verify temporary directory/file cleanup and remove generated ELF
+    VfsFillTestName(SpanFromArray(pFile), "p37lab/b.txt");
+    VfsFillTestName(SpanFromArray(pDir), "p37lab");
+    Assert(VfsFindBySpan(SubSpan(SpanFromArray(pFile), 0, 12)) < 0, "p37lab/b.txt was not unlinked");
+    Assert(VfsFindBySpan(SubSpan(SpanFromArray(pDir), 0, 6)) < 0, "p37lab was not removed");
+    Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(outName), 0, 12)), "Failed to remove vfs_demo.elf");
+    Assert(PmmGetFreeFrames() = freeBefore, "PMM leak after Phase 37 self-test");
+end RunPhase37SelfTests;
+
+procedure RunPhase38SelfTests is
+var
+    ccName: array[16] of UInt8 := Default(array[16] of UInt8);
+    ccArgs: array[32] of UInt8 := Default(array[32] of UInt8);
+    outName: array[16] of UInt8 := Default(array[16] of UInt8);
+    fwArgs: array[16] of UInt8 := Default(array[16] of UInt8);
+    tid: Int32;
+    guard: Int32;
+    nodeIdx: Int32;
+    freeBefore: USize;
+begin
+    Assert(FwVerifyLayouts(), "Invalid firewall record layouts");
+    freeBefore := PmmGetFreeFrames();
+
+    // 1. Compile safira_fw.dels -> safira_fw.elf using native delscc.elf v3
+    VfsFillTestName(SpanFromArray(ccName), "delscc.elf");
+    VfsFillTestName(SpanFromArray(ccArgs), "safira_fw.dels safira_fw.elf");
+    VfsFillTestName(SpanFromArray(outName), "safira_fw.elf");
+    VfsFillTestName(SpanFromArray(fwArgs), "--test");
+
+    SchedSetPreempt(true);
+    tid := Elf64SpawnFromVfsWithArgs(
+        SubSpan(SpanFromArray(ccName), 0, 10),
+        SubSpan(SpanFromArray(ccArgs), 0, 28)
+    );
+    Assert(tid > 0, "Failed to spawn delscc.elf for safira_fw.dels");
+
+    guard := 0;
+    while (SchedGetTaskState(tid) <> TASK_FINISHED) and (guard < 2400) do
+        HaltCpu();
+        guard := guard + 1;
+    end while;
+    SchedSetPreempt(false);
+
+    Assert(SchedGetTaskState(tid) = TASK_FINISHED, "delscc.elf did not finish compiling safira_fw.dels");
+    Assert(SchedGetTaskExitCode(tid) = 0, "delscc.elf failed to compile safira_fw.dels");
+    Assert(SchedReapFinished() = 1, "SchedReapFinished did not reap delscc.elf");
+
+    nodeIdx := VfsFindBySpan(SubSpan(SpanFromArray(outName), 0, 13));
+    Assert((nodeIdx >= 0) and (VfsGetNodeSize(nodeIdx) >= 120), "safira_fw.elf was not created");
+
+    // 2. Run safira_fw.elf --test (exercises SYS_FW_CTL, SYS_NET_DNS, SYS_NET_PING, SYS_NET_TCP)
+    SchedSetPreempt(true);
+    tid := Elf64SpawnFromVfsWithArgs(
+        SubSpan(SpanFromArray(outName), 0, 13),
+        SubSpan(SpanFromArray(fwArgs), 0, 6)
+    );
+    Assert(tid > 0, "Failed to spawn safira_fw.elf");
+
+    guard := 0;
+    while (SchedGetTaskState(tid) <> TASK_FINISHED) and (guard < 2400) do
+        HaltCpu();
+        guard := guard + 1;
+    end while;
+    SchedSetPreempt(false);
+
+    Assert(SchedGetTaskState(tid) = TASK_FINISHED, "safira_fw.elf did not exit cleanly");
+    Assert(SchedGetTaskExitCode(tid) = 38, "safira_fw.elf expected exit code 38");
+    Assert(SchedReapFinished() = 1, "SchedReapFinished did not reap safira_fw.elf");
+
+    // 3. Verify kernel firewall state & zero PMM leak
+    Assert(FwGetRuleCount() = 0, "Firewall rules were not cleared");
+    Assert(FwGetDroppedPackets() >= 2, "Firewall did not drop expected ICMP/TCP packets");
+    Assert(FwGetAllowedPackets() >= 2, "Firewall did not count allowed packets");
+    Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(outName), 0, 13)), "Failed to remove safira_fw.elf");
+    Assert(PmmGetFreeFrames() = freeBefore, "PMM leak after Phase 38 self-test");
+end RunPhase38SelfTests;
+
+procedure RunPhase39SelfTests is
+var
+    ccName: array[16] of UInt8 := Default(array[16] of UInt8);
+    ccArgs: array[32] of UInt8 := Default(array[32] of UInt8);
+    outName: array[16] of UInt8 := Default(array[16] of UInt8);
+    webArgs: array[16] of UInt8 := Default(array[16] of UInt8);
+    tid: Int32;
+    guard: Int32;
+    nodeIdx: Int32;
+    freeBefore: USize;
+    playsBefore: UInt32;
+begin
+    freeBefore := PmmGetFreeFrames();
+    playsBefore := Ac97GetPlayCount();
+
+    // 1. Compile safira_web.dels -> safira_web.elf using native delscc.elf v3
+    VfsFillTestName(SpanFromArray(ccName), "delscc.elf");
+    VfsFillTestName(SpanFromArray(ccArgs), "safira_web.dels safira_web.elf");
+    VfsFillTestName(SpanFromArray(outName), "safira_web.elf");
+    VfsFillTestName(SpanFromArray(webArgs), "--demo");
+
+    SchedSetPreempt(true);
+    tid := Elf64SpawnFromVfsWithArgs(
+        SubSpan(SpanFromArray(ccName), 0, 10),
+        SubSpan(SpanFromArray(ccArgs), 0, 30)
+    );
+    Assert(tid > 0, "Failed to spawn delscc.elf for safira_web.dels");
+
+    guard := 0;
+    while (SchedGetTaskState(tid) <> TASK_FINISHED) and (guard < 2400) do
+        HaltCpu();
+        guard := guard + 1;
+    end while;
+    SchedSetPreempt(false);
+
+    Assert(SchedGetTaskState(tid) = TASK_FINISHED, "delscc.elf did not finish compiling safira_web.dels");
+    Assert(SchedGetTaskExitCode(tid) = 0, "delscc.elf failed to compile safira_web.dels");
+    Assert(SchedReapFinished() = 1, "SchedReapFinished did not reap delscc.elf");
+
+    nodeIdx := VfsFindBySpan(SubSpan(SpanFromArray(outName), 0, 14));
+    Assert((nodeIdx >= 0) and (VfsGetNodeSize(nodeIdx) >= 120), "safira_web.elf was not created");
+
+    // 2. Run safira_web.elf --demo (exercises SYS_FB_DRAW, SYS_MOUSE_STATE, SYS_KEY_POLL, SYS_AUDIO_PLAY, SYS_NET_DNS)
+    SchedSetPreempt(true);
+    tid := Elf64SpawnFromVfsWithArgs(
+        SubSpan(SpanFromArray(outName), 0, 14),
+        SubSpan(SpanFromArray(webArgs), 0, 6)
+    );
+    Assert(tid > 0, "Failed to spawn safira_web.elf");
+
+    guard := 0;
+    while (SchedGetTaskState(tid) <> TASK_FINISHED) and (guard < 1600) do
+        HaltCpu();
+        guard := guard + 1;
+    end while;
+    SchedSetPreempt(false);
+
+    Assert(SchedGetTaskState(tid) = TASK_FINISHED, "safira_web.elf did not exit cleanly");
+    Assert(SchedGetTaskExitCode(tid) = 39, "safira_web.elf expected exit code 39");
+    Assert(SchedReapFinished() = 1, "SchedReapFinished did not reap safira_web.elf");
+
+    Assert(Ac97GetPlayCount() > playsBefore, "safira_web did not trigger AC97 audio playback");
+    Assert(not Ac97IsPlaying(), "safira_web did not stop AC97 playback");
+    Assert(not FbIsDoubleBuffered(), "safira_web did not restore framebuffer mode");
+    Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(outName), 0, 14)), "Failed to remove safira_web.elf");
+    Assert(PmmGetFreeFrames() = freeBefore, "PMM leak after Phase 39 self-test");
+end RunPhase39SelfTests;
+
+function CompileAndRunHelper(srcFile: CStr; elfFile: CStr; argsStr: CStr; expectedExit: Int32) return Bool is
+var
+    ccName: array[16] of UInt8 := Default(array[16] of UInt8);
+    ccArgs: array[48] of UInt8 := Default(array[48] of UInt8);
+    outName: array[24] of UInt8 := Default(array[24] of UInt8);
+    runArgs: array[32] of UInt8 := Default(array[32] of UInt8);
+    sLen: Int32;
+    eLen: Int32;
+    aLen: Int32;
+    cLen: Int32;
+    i: Int32;
+    tid: Int32;
+    guard: Int32;
+begin
+    sLen := 0; while srcFile[sLen] <> '\0' do sLen := sLen + 1; end while;
+    eLen := 0; while elfFile[eLen] <> '\0' do eLen := eLen + 1; end while;
+    aLen := 0; while argsStr[aLen] <> '\0' do aLen := aLen + 1; end while;
+
+    VfsFillTestName(SpanFromArray(ccName), "delscc.elf");
+    cLen := 0;
+    for i := 0 to sLen - 1 do ccArgs[cLen] := srcFile[i] as UInt8; cLen := cLen + 1; end for;
+    ccArgs[cLen] := 32; cLen := cLen + 1;
+    for i := 0 to eLen - 1 do ccArgs[cLen] := elfFile[i] as UInt8; outName[i] := elfFile[i] as UInt8; cLen := cLen + 1; end for;
+
+    SchedSetPreempt(true);
+    tid := Elf64SpawnFromVfsWithArgs(
+        SubSpan(SpanFromArray(ccName), 0, 10),
+        SubSpan(SpanFromArray(ccArgs), 0, cLen)
+    );
+    if tid <= 0 then SchedSetPreempt(false); return false; end if;
+    guard := 0;
+    while (SchedGetTaskState(tid) <> TASK_FINISHED) and (guard < 2400) do
+        HaltCpu(); guard := guard + 1;
+    end while;
+    SchedSetPreempt(false);
+    if (SchedGetTaskState(tid) <> TASK_FINISHED) or (SchedGetTaskExitCode(tid) <> 0) then
+        return false;
+    end if;
+    if SchedReapFinished() <> 1 then return false; end if;
+
+    for i := 0 to aLen - 1 do runArgs[i] := argsStr[i] as UInt8; end for;
+    SchedSetPreempt(true);
+    if aLen > 0 then
+        tid := Elf64SpawnFromVfsWithArgs(SubSpan(SpanFromArray(outName), 0, eLen), SubSpan(SpanFromArray(runArgs), 0, aLen));
+    else
+        tid := Elf64SpawnFromVfs(SubSpan(SpanFromArray(outName), 0, eLen));
+    end if;
+    if tid <= 0 then SchedSetPreempt(false); return false; end if;
+    guard := 0;
+    while (SchedGetTaskState(tid) <> TASK_FINISHED) and (guard < 1600) do
+        HaltCpu(); guard := guard + 1;
+    end while;
+    SchedSetPreempt(false);
+    if (SchedGetTaskState(tid) <> TASK_FINISHED) or (SchedGetTaskExitCode(tid) <> expectedExit) then
+        return false;
+    end if;
+    return SchedReapFinished() = 1;
+end CompileAndRunHelper;
+
+function RunElfOnlyHelper(elfFile: CStr; argsStr: CStr; expectedExit: Int32) return Bool is
+var
+    outName: array[24] of UInt8 := Default(array[24] of UInt8);
+    runArgs: array[32] of UInt8 := Default(array[32] of UInt8);
+    eLen: Int32;
+    aLen: Int32;
+    tid: Int32;
+    guard: Int32;
+begin
+    eLen := 0; while elfFile[eLen] <> '\0' do outName[eLen] := elfFile[eLen] as UInt8; eLen := eLen + 1; end while;
+    aLen := 0; while argsStr[aLen] <> '\0' do runArgs[aLen] := argsStr[aLen] as UInt8; aLen := aLen + 1; end while;
+
+    SchedSetPreempt(true);
+    if aLen > 0 then
+        tid := Elf64SpawnFromVfsWithArgs(SubSpan(SpanFromArray(outName), 0, eLen), SubSpan(SpanFromArray(runArgs), 0, aLen));
+    else
+        tid := Elf64SpawnFromVfs(SubSpan(SpanFromArray(outName), 0, eLen));
+    end if;
+    if tid <= 0 then SchedSetPreempt(false); return false; end if;
+    guard := 0;
+    while (SchedGetTaskState(tid) <> TASK_FINISHED) and (guard < 1600) do
+        HaltCpu(); guard := guard + 1;
+    end while;
+    SchedSetPreempt(false);
+    if (SchedGetTaskState(tid) <> TASK_FINISHED) or (SchedGetTaskExitCode(tid) <> expectedExit) then
+        return false;
+    end if;
+    return SchedReapFinished() = 1;
+end RunElfOnlyHelper;
+
+procedure RunPhase40SelfTests is
+var
+    pBuf: array[32] of UInt8 := Default(array[32] of UInt8);
+    dBuf: array[32] of UInt8 := Default(array[32] of UInt8);
+    freeBefore: USize;
+    nIdx: Int32;
+begin
+    freeBefore := PmmGetFreeFrames();
+
+    // 1. Seed isolated lab/ directory with two clean test documents
+    VfsFillTestName(SpanFromArray(pBuf), "lab");
+    Assert(VfsCreateDir(SubSpan(SpanFromArray(pBuf), 0, 3)) >= 0, "Failed to create lab dir");
+
+    VfsFillTestName(SpanFromArray(pBuf), "lab/doc1.txt");
+    VfsFillTestName(SpanFromArray(dBuf), "Hello Safira Kernel!");
+    unsafe
+        Assert(VfsCreateAndWrite(SubSpan(SpanFromArray(pBuf), 0, 12), PtrFromAddr<UInt8>(AddrOf(@dBuf[0])), 20) >= 0, "Failed doc1");
+    end unsafe;
+
+    VfsFillTestName(SpanFromArray(pBuf), "lab/doc2.txt");
+    VfsFillTestName(SpanFromArray(dBuf), "Safe document two.");
+    unsafe
+        Assert(VfsCreateAndWrite(SubSpan(SpanFromArray(pBuf), 0, 12), PtrFromAddr<UInt8>(AddrOf(@dBuf[0])), 18) >= 0, "Failed doc2");
+    end unsafe;
+
+    // 2. Compile & run sim_sample.elf, safira_av.elf, and safira_fw.elf --gui-demo
+    Assert(CompileAndRunHelper("safira_av.dels", "safira_av.elf", "baseline", 0), "AV baseline failed");
+    VfsFillTestName(SpanFromArray(pBuf), "sys/av_db.txt");
+    Assert(VfsFindBySpan(SubSpan(SpanFromArray(pBuf), 0, 13)) >= 0, "sys/av_db.txt missing");
+
+    Assert(CompileAndRunHelper("sim_sample.dels", "sim_sample.elf", "", 2), "sim_sample mark (2) failed");
+    Assert(RunElfOnlyHelper("safira_av.elf", "scan", 2), "AV scan expected 2 threats");
+    Assert(RunElfOnlyHelper("safira_av.elf", "--clean", 2), "AV --clean expected 2 files");
+
+    VfsFillTestName(SpanFromArray(pBuf), "lab/doc1.txt");
+    nIdx := VfsFindBySpan(SubSpan(SpanFromArray(pBuf), 0, 12));
+    Assert((nIdx >= 0) and (VfsGetNodeSize(nIdx) = 20), "doc1.txt size not restored after clean");
+
+    Assert(RunElfOnlyHelper("safira_av.elf", "--vaccinate", 2), "AV --vaccinate expected 2 files");
+    Assert(RunElfOnlyHelper("sim_sample.elf", "", 0), "sim_sample should skip vaccinated files");
+
+    // 3. Quarantine unvaccinated target
+    VfsFillTestName(SpanFromArray(pBuf), "lab/doc3.txt");
+    VfsFillTestName(SpanFromArray(dBuf), "Quarantine target.");
+    unsafe
+        Assert(VfsCreateAndWrite(SubSpan(SpanFromArray(pBuf), 0, 12), PtrFromAddr<UInt8>(AddrOf(@dBuf[0])), 18) >= 0, "Failed doc3");
+    end unsafe;
+    Assert(RunElfOnlyHelper("sim_sample.elf", "", 1), "sim_sample should mark doc3.txt");
+    Assert(RunElfOnlyHelper("safira_av.elf", "--quarantine", 1), "AV --quarantine expected 1 file");
+
+    VfsFillTestName(SpanFromArray(pBuf), "lab/doc3.txt");
+    Assert(VfsFindBySpan(SubSpan(SpanFromArray(pBuf), 0, 12)) < 0, "doc3.txt still in lab/");
+    VfsFillTestName(SpanFromArray(pBuf), "quarantine/lab_doc3.txt");
+    Assert(VfsFindBySpan(SubSpan(SpanFromArray(pBuf), 0, 23)) >= 0, "doc3.txt missing in quarantine/");
+
+    // 4. Verify GUI demo modes for AV and Firewall
+    Assert(RunElfOnlyHelper("safira_av.elf", "--gui-demo", 40), "AV --gui-demo failed");
+    Assert(CompileAndRunHelper("safira_fw.dels", "safira_fw.elf", "--gui-demo", 40), "FW --gui-demo failed");
+    Assert((not FbIsDoubleBuffered()) and (not Ac97IsPlaying()), "GUI/audio state not restored");
+
+    // 5. Clean up all temporary lab files, dirs, and ELFs
+    VfsFillTestName(SpanFromArray(pBuf), "lab/doc1.txt"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 12)), "rm doc1");
+    VfsFillTestName(SpanFromArray(pBuf), "lab/doc2.txt"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 12)), "rm doc2");
+    VfsFillTestName(SpanFromArray(pBuf), "lab"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 3)), "rm lab");
+    VfsFillTestName(SpanFromArray(pBuf), "quarantine/lab_doc3.txt"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 23)), "rm q/doc3");
+    VfsFillTestName(SpanFromArray(pBuf), "quarantine"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 10)), "rm quarantine");
+    VfsFillTestName(SpanFromArray(pBuf), "sys/av_db.txt"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 13)), "rm av_db");
+    VfsFillTestName(SpanFromArray(pBuf), "sys"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 3)), "rm sys");
+    VfsFillTestName(SpanFromArray(pBuf), "sim_sample.elf"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 14)), "rm sim_sample");
+    VfsFillTestName(SpanFromArray(pBuf), "safira_av.elf"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 13)), "rm safira_av");
+    VfsFillTestName(SpanFromArray(pBuf), "safira_fw.elf"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 13)), "rm safira_fw");
+
+    Assert(PmmGetFreeFrames() = freeBefore, "PMM leak after Phase 40 self-test");
+end RunPhase40SelfTests;
+
+procedure RunPhase41SelfTests is
+var
+    pBuf: array[32] of UInt8 := Default(array[32] of UInt8);
+    ccName: array[16] of UInt8 := Default(array[16] of UInt8);
+    ccArgs: array[48] of UInt8 := Default(array[48] of UInt8);
+    freeBefore: USize;
+    tid: Int32;
+    guard: Int32;
+    framesBefore: UInt64;
+begin
+    freeBefore := PmmGetFreeFrames();
+
+    // 1. Compile and run migrated Ring 3 apps (notes, media, taskmgr)
+    Assert(CompileAndRunHelper("notes_app.dels", "notes_app.elf", "--demo", 41), "notes_app --demo failed");
+    Assert(CompileAndRunHelper("media_app.dels", "media_app.elf", "--demo", 41), "media_app --demo failed");
+    Assert(CompileAndRunHelper("taskmgr_app.dels", "taskmgr_app.elf", "--demo", 41), "taskmgr_app --demo failed");
+
+    // 2. Compile calc_app.dels -> calc_app.elf and launch via Desktop ELF Launcher (WmLaunchElfCStr)
+    VfsFillTestName(SpanFromArray(ccName), "delscc.elf");
+    VfsFillTestName(SpanFromArray(ccArgs), "calc_app.dels calc_app.elf");
+    SchedSetPreempt(true);
+    tid := Elf64SpawnFromVfsWithArgs(
+        SubSpan(SpanFromArray(ccName), 0, 10),
+        SubSpan(SpanFromArray(ccArgs), 0, 26)
+    );
+    Assert(tid > 0, "Failed to spawn delscc.elf for calc_app.dels");
+    guard := 0;
+    while (SchedGetTaskState(tid) <> TASK_FINISHED) and (guard < 2400) do
+        HaltCpu(); guard := guard + 1;
+    end while;
+    SchedSetPreempt(false);
+    Assert((SchedGetTaskState(tid) = TASK_FINISHED) and (SchedGetTaskExitCode(tid) = 0), "calc_app compile failed");
+    Assert(SchedReapFinished() = 1, "Failed to reap delscc.elf for calc_app");
+
+    FbSetDoubleBuffer(true);
+    WmInit();
+    WmRenderFrame();
+    framesBefore := WmGetFrameCount();
+    Assert(WmLaunchElfCStr("calc_app.elf", "--demo") = 41, "WM ELF launcher calc_app failed");
+    Assert((WmGetLaunchedElfCount() >= 1) and FbIsDoubleBuffered() and (WmGetFrameCount() > framesBefore),
+           "Desktop did not restore after ELF launch");
+    FbSetDoubleBuffer(false);
+    ConsoleClear();
+
+    // 3. Remove temporary generated ELFs and verify zero PMM leak
+    VfsFillTestName(SpanFromArray(pBuf), "calc_app.elf"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 12)), "rm calc_app");
+    VfsFillTestName(SpanFromArray(pBuf), "notes_app.elf"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 13)), "rm notes_app");
+    VfsFillTestName(SpanFromArray(pBuf), "media_app.elf"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 13)), "rm media_app");
+    VfsFillTestName(SpanFromArray(pBuf), "taskmgr_app.elf"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 15)), "rm taskmgr_app");
+
+    Assert(PmmGetFreeFrames() = freeBefore, "PMM leak after Phase 41 self-test");
+end RunPhase41SelfTests;
+
+procedure RunPhase42SelfTests is
+var
+    pBuf: array[32] of UInt8 := Default(array[32] of UInt8);
+    freeBefore: USize;
+begin
+    freeBefore := PmmGetFreeFrames();
+
+    // 1. Compile spkg.dels -> spkg.elf and sync local repo.db -> sys/pkg/repo.db
+    Assert(CompileAndRunHelper("spkg.dels", "spkg.elf", "-Sy", 0), "spkg -Sy failed");
+    VfsFillTestName(SpanFromArray(pBuf), "sys/pkg/repo.db");
+    Assert(VfsFindBySpan(SubSpan(SpanFromArray(pBuf), 0, 15)) >= 0, "sys/pkg/repo.db missing");
+
+    // 2. Search repo, install demo (resolves depends=calc, compiles both via delscc.elf)
+    Assert(RunElfOnlyHelper("spkg.elf", "-Ss calc", 0), "spkg -Ss calc failed");
+    Assert(RunElfOnlyHelper("spkg.elf", "-S demo", 0), "spkg -S demo failed");
+
+    VfsFillTestName(SpanFromArray(pBuf), "bin/calc.elf");
+    Assert(VfsFindBySpan(SubSpan(SpanFromArray(pBuf), 0, 12)) >= 0, "bin/calc.elf missing");
+    VfsFillTestName(SpanFromArray(pBuf), "bin/demo.elf");
+    Assert(VfsFindBySpan(SubSpan(SpanFromArray(pBuf), 0, 12)) >= 0, "bin/demo.elf missing");
+
+    // 3. Query installed (2), metadata (-Qi), and FNV-1a integrity verification (-V)
+    Assert(RunElfOnlyHelper("spkg.elf", "-Q", 2), "spkg -Q expected 2");
+    Assert(RunElfOnlyHelper("spkg.elf", "-Qi demo", 0), "spkg -Qi demo failed");
+    Assert(RunElfOnlyHelper("spkg.elf", "-V", 0), "spkg -V integrity check failed");
+
+    // 4. Reverse-dependency guard blocks removing calc while demo is installed
+    Assert(RunElfOnlyHelper("spkg.elf", "-R calc", 2), "spkg -R calc should be blocked (exit 2)");
+    Assert(RunElfOnlyHelper("spkg.elf", "-R demo", 0), "spkg -R demo failed");
+    Assert(RunElfOnlyHelper("spkg.elf", "-R calc", 0), "spkg -R calc failed");
+    Assert(RunElfOnlyHelper("spkg.elf", "-Q", 0), "spkg -Q expected 0 after remove");
+
+    // 5. Clean up temporary dirs/files and verify zero PMM leak
+    VfsFillTestName(SpanFromArray(pBuf), "sys/pkg/repo.db"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 15)), "rm repo.db");
+    VfsFillTestName(SpanFromArray(pBuf), "sys/pkg"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 7)), "rm sys/pkg");
+    VfsFillTestName(SpanFromArray(pBuf), "sys"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 3)), "rm sys");
+    VfsFillTestName(SpanFromArray(pBuf), "bin"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 3)), "rm bin");
+    VfsFillTestName(SpanFromArray(pBuf), "spkg.elf"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 8)), "rm spkg.elf");
+
+    Assert(PmmGetFreeFrames() = freeBefore, "PMM leak after Phase 42 self-test");
+end RunPhase42SelfTests;
+
+function CompileOnlyExactHelper(srcFile: CStr; outFile: CStr) return Bool is
+var
+    ccName: array[16] of UInt8 := Default(array[16] of UInt8);
+    ccArgs: array[64] of UInt8 := Default(array[64] of UInt8);
+    pos: Int32;
+    i: Int32;
+    tid: Int32;
+    guard: Int32;
+begin
+    VfsFillTestName(SpanFromArray(ccName), "delscc.elf");
+    pos := 0;
+    i := 0;
+    while (srcFile[i] <> '\0') and (pos < 62) do
+        ccArgs[pos] := srcFile[i] as UInt8; pos := pos + 1; i := i + 1;
+    end while;
+    ccArgs[pos] := 32; pos := pos + 1;
+    i := 0;
+    while (outFile[i] <> '\0') and (pos < 63) do
+        ccArgs[pos] := outFile[i] as UInt8; pos := pos + 1; i := i + 1;
+    end while;
+
+    SchedSetPreempt(true);
+    tid := Elf64SpawnFromVfsWithArgs(
+        SubSpan(SpanFromArray(ccName), 0, 10),
+        SubSpan(SpanFromArray(ccArgs), 0, pos)
+    );
+    if tid <= 0 then SchedSetPreempt(false); return false; end if;
+    guard := 0;
+    while (SchedGetTaskState(tid) <> TASK_FINISHED) and (guard < 2400) do
+        HaltCpu(); guard := guard + 1;
+    end while;
+    SchedSetPreempt(false);
+    if (SchedGetTaskState(tid) <> TASK_FINISHED) or (SchedGetTaskExitCode(tid) <> 0) then
+        return false;
+    end if;
+    return SchedReapTask(tid);
+end CompileOnlyExactHelper;
+
+function RunElfExactHelper(elfFile: CStr; argsStr: CStr; expectedExit: Int32) return Bool is
+var
+    outName: array[24] of UInt8 := Default(array[24] of UInt8);
+    runArgs: array[48] of UInt8 := Default(array[48] of UInt8);
+    eLen: Int32;
+    aLen: Int32;
+    tid: Int32;
+    guard: Int32;
+begin
+    eLen := 0; while elfFile[eLen] <> '\0' do outName[eLen] := elfFile[eLen] as UInt8; eLen := eLen + 1; end while;
+    aLen := 0; while argsStr[aLen] <> '\0' do runArgs[aLen] := argsStr[aLen] as UInt8; aLen := aLen + 1; end while;
+
+    SchedSetPreempt(true);
+    if aLen > 0 then
+        tid := Elf64SpawnFromVfsWithArgs(SubSpan(SpanFromArray(outName), 0, eLen), SubSpan(SpanFromArray(runArgs), 0, aLen));
+    else
+        tid := Elf64SpawnFromVfs(SubSpan(SpanFromArray(outName), 0, eLen));
+    end if;
+    if tid <= 0 then SchedSetPreempt(false); return false; end if;
+    guard := 0;
+    while (SchedGetTaskState(tid) <> TASK_FINISHED) and (guard < 2400) do
+        HaltCpu(); guard := guard + 1;
+    end while;
+    SchedSetPreempt(false);
+    if (SchedGetTaskState(tid) <> TASK_FINISHED) or (SchedGetTaskExitCode(tid) <> expectedExit) then
+        return false;
+    end if;
+    return SchedReapTask(tid);
+end RunElfExactHelper;
+
+function CopyVfsFileHelper(srcName: CStr; dstName: CStr) return Bool is
+var
+    sBuf: array[48] of UInt8 := Default(array[48] of UInt8);
+    dBuf: array[48] of UInt8 := Default(array[48] of UInt8);
+    dataBuf: array[512] of UInt8 := Default(array[512] of UInt8);
+    sLen: Int32;
+    dLen: Int32;
+    nodeIdx: Int32;
+    got: USize;
+begin
+    sLen := 0; while srcName[sLen] <> '\0' do sBuf[sLen] := srcName[sLen] as UInt8; sLen := sLen + 1; end while;
+    dLen := 0; while dstName[dLen] <> '\0' do dBuf[dLen] := dstName[dLen] as UInt8; dLen := dLen + 1; end while;
+    nodeIdx := VfsFindBySpan(SubSpan(SpanFromArray(sBuf), 0, sLen));
+    if nodeIdx < 0 then return false; end if;
+    unsafe
+        got := VfsRead(nodeIdx, 0, PtrFromAddr<UInt8>(AddrOf(@dataBuf[0])), 512);
+        if got = 0 then return false; end if;
+        return VfsCreateAndWrite(SubSpan(SpanFromArray(dBuf), 0, dLen), PtrFromAddr<UInt8>(AddrOf(@dataBuf[0])), got) >= 0;
+    end unsafe;
+end CopyVfsFileHelper;
+
+procedure RunPhase43SelfTests is
+var
+    pBuf: array[48] of UInt8 := Default(array[48] of UInt8);
+    freeBefore: USize;
+    startTick: UInt64;
+begin
+    freeBefore := PmmGetFreeFrames();
+
+    // 1. Seed bin/, sys/, sys/services/ and declarative .svc unit files
+    VfsFillTestName(SpanFromArray(pBuf), "bin"); Assert(VfsCreateDir(SubSpan(SpanFromArray(pBuf), 0, 3)) >= 0, "mkdir bin");
+    VfsFillTestName(SpanFromArray(pBuf), "sys"); Assert(VfsCreateDir(SubSpan(SpanFromArray(pBuf), 0, 3)) >= 0, "mkdir sys");
+    VfsFillTestName(SpanFromArray(pBuf), "sys/services"); Assert(VfsCreateDir(SubSpan(SpanFromArray(pBuf), 0, 12)) >= 0, "mkdir sys/services");
+    Assert(CopyVfsFileHelper("heartbeat.svc", "sys/services/heartbeat.svc"), "copy heartbeat.svc");
+    Assert(CopyVfsFileHelper("crash_svc.svc", "sys/services/crash_svc.svc"), "copy crash_svc.svc");
+
+    // 2. Compile daemon, supervisor, and svcctl natively via delscc.elf
+    Assert(CompileOnlyExactHelper("heartbeat.dels", "bin/heartbeat.elf"), "compile heartbeat.dels");
+    Assert(CompileOnlyExactHelper("safirad.dels", "safirad.elf"), "compile safirad.dels");
+    Assert(CompileOnlyExactHelper("svcctl.dels", "svcctl.elf"), "compile svcctl.dels");
+
+    // 3. Boot services in dependency order (heartbeat first, crash_svc second)
+    Assert(RunElfExactHelper("safirad.elf", "--boot", 0), "safirad --boot failed");
+
+    // 4. Wait 12 PIT ticks (~120 ms) so crash_svc exits (code=1) while heartbeat stays alive
+    startTick := PitGetTicks();
+    SchedSetPreempt(true);
+    while (PitGetTicks() - startTick) < 12 do
+        HaltCpu();
+    end while;
+    SchedSetPreempt(false);
+
+    // 5. Non-blocking WNOHANG poll detects crash_svc exit and auto-restarts it
+    Assert(RunElfExactHelper("safirad.elf", "--tick", 1), "safirad --tick expected 1 restart");
+
+    // 6. Exercise svcctl CLI commands (list, status, restart, logs, stop)
+    Assert(RunElfExactHelper("svcctl.elf", "list", 2), "svcctl list expected 2 units");
+    Assert(RunElfExactHelper("svcctl.elf", "status crash_svc", 0), "svcctl status crash_svc failed");
+    Assert(RunElfExactHelper("svcctl.elf", "restart heartbeat", 0), "svcctl restart heartbeat failed");
+    Assert(RunElfExactHelper("svcctl.elf", "logs", 0), "svcctl logs failed");
+    Assert(RunElfExactHelper("svcctl.elf", "stop heartbeat", 0), "svcctl stop heartbeat failed");
+    Assert(RunElfExactHelper("svcctl.elf", "stop crash_svc", 0), "svcctl stop crash_svc failed");
+    Assert(RunElfExactHelper("safirad.elf", "--stop-all", 0), "safirad --stop-all failed");
+
+    // 7. Confirm zero residual unreaped tasks and verify state/log artifacts
+    Assert(SchedReapFinished() = 0, "Residual unreaped tasks after Phase 43");
+    VfsFillTestName(SpanFromArray(pBuf), "sys/service.log");
+    Assert(VfsFindBySpan(SubSpan(SpanFromArray(pBuf), 0, 15)) >= 0, "sys/service.log missing");
+    VfsFillTestName(SpanFromArray(pBuf), "sys/services/state.db");
+    Assert(VfsFindBySpan(SubSpan(SpanFromArray(pBuf), 0, 21)) >= 0, "state.db missing");
+
+    // 8. Clean up all temporary files/dirs and verify zero PMM leak
+    VfsFillTestName(SpanFromArray(pBuf), "sys/services/heartbeat.svc"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 26)), "rm heartbeat.svc");
+    VfsFillTestName(SpanFromArray(pBuf), "sys/services/crash_svc.svc"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 26)), "rm crash_svc.svc");
+    VfsFillTestName(SpanFromArray(pBuf), "sys/services/state.db"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 21)), "rm state.db");
+    VfsFillTestName(SpanFromArray(pBuf), "sys/services"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 12)), "rm sys/services");
+    VfsFillTestName(SpanFromArray(pBuf), "sys/service.log"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 15)), "rm sys/service.log");
+    VfsFillTestName(SpanFromArray(pBuf), "sys"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 3)), "rm sys");
+    VfsFillTestName(SpanFromArray(pBuf), "bin/heartbeat.elf"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 17)), "rm bin/heartbeat.elf");
+    VfsFillTestName(SpanFromArray(pBuf), "bin"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 3)), "rm bin");
+    VfsFillTestName(SpanFromArray(pBuf), "safirad.elf"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 11)), "rm safirad.elf");
+    VfsFillTestName(SpanFromArray(pBuf), "svcctl.elf"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 10)), "rm svcctl.elf");
+
+    Assert(PmmGetFreeFrames() = freeBefore, "PMM leak after Phase 43 self-test");
+end RunPhase43SelfTests;
+
 export extern c procedure kmain(mbMagic: UInt32; mbInfoAddr: USize) is
 var
     vgaAddr: USize;
@@ -1849,6 +3085,7 @@ begin
 
     PciInit();
     VirtioInit();
+    Ac97Init();
     AtaInit();
     DiskFsMount();
     RunPhase13SelfTests();
@@ -1856,6 +3093,8 @@ begin
 
     PicRemap($20, $28);
     PitInit(100);
+    SpeakerInit();
+    RtcInit();
     KeyboardInit();
     SchedInit();
     PipeInit();
@@ -1927,6 +3166,7 @@ begin
     SerialWriteLn("[INFO] Sleep/blocking scheduler (TASK_SLEEPING/TASK_BLOCKED) and IPC pipes verified.");
 
     E1000Init();
+    FwInit();
     NetInit();
     RunPhase14SelfTests();
     SerialWriteLn("[INFO] E1000 NIC, Ethernet/ARP/IPv4/ICMP stack, and SLIRP ping (10.0.2.2) verified.");
@@ -1979,9 +3219,57 @@ begin
     RunPhase27SelfTests();
     SerialWriteLn("[INFO] Phase 27 (Control Panel, live themes, dynamic 800x600x32 BGA) verified.");
 
+    RunPhase28SelfTests();
+    SerialWriteLn("[INFO] Phase 28 (CMOS RTC, SYS_TIME, date/cal/tz, taskbar clock & GUI Calendar) verified.");
+
+    RunPhase29SelfTests();
+    SerialWriteLn("[INFO] Phase 29 (Persistent sys/config.ini, system clipboard & right-click menus) verified.");
+
+    RunPhase30SelfTests();
+    SerialWriteLn("[INFO] Phase 30 (v3.3) GUI Utilities (Calculator, Task Manager, Notes) verified.");
+
+    RunPhase31SelfTests();
+    SerialWriteLn("[INFO] Phase 31 (v3.4) Native Compiler v2 (delscc: funcs, arrays, for, syscalls, inline asm) verified.");
+
+    RunPhase32SelfTests();
+    SerialWriteLn("[INFO] Phase 32 (v3.5) Toolchain (strict DelSafe v0.7.0, sasm.elf, slink.elf, .sobj) verified.");
+
+    RunPhase33SelfTests();
+    SerialWriteLn("[INFO] Phase 33 (v3.6) PC Speaker (PIT Ch2, SYS_BEEP, beep) & Ring 3 Snake verified.");
+
+    RunPhase34SelfTests();
+    SerialWriteLn("[INFO] Phase 34 (v4.0) Graphical HTTP/Text Browser & boot_gui=1 persistence verified.");
+
+    RunPhase35SelfTests();
+    SerialWriteLn("[INFO] Phase 35 (v4.1) Image Viewer (BMP/PPM) & Chiptune Music Player (.mel) verified.");
+
+    RunPhase36SelfTests();
+    SerialWriteLn("[INFO] Phase 36 (v4.2) Intel AC97 PCI DMA audio driver & .wav PCM player verified.");
+
+    RunPhase37SelfTests();
+    SerialWriteLn("[INFO] Phase 37 (v4.3) delscc v3 (16 KB, UInt8 arrays, const, StrPtr, break/cont) & VFS syscalls (26..29) verified.");
+
+    RunPhase38SelfTests();
+    SerialWriteLn("[INFO] Phase 38 (v4.4) Kernel Packet Firewall, Ring 3 net syscalls (30..33) & safira_fw verified.");
+
+    RunPhase39SelfTests();
+    SerialWriteLn("[INFO] Phase 39 (v4.5) Ring 3 GUI/Mouse/Audio SDK (34..37) & native safira_web browser verified.");
+
+    RunPhase40SelfTests();
+    SerialWriteLn("[INFO] Phase 40 (v4.6) Security Lab (sim_sample, safira_av + vaccine/quarantine, fw --gui) verified.");
+
+    RunPhase41SelfTests();
+    SerialWriteLn("[INFO] Phase 41 (v4.7) Process syscalls (38..39), Ring 3 apps (calc/notes/media/taskmgr) & WM ELF launcher verified.");
+
+    RunPhase42SelfTests();
+    SerialWriteLn("[INFO] Phase 42 (v4.8) pacman-style package manager spkg (-Sy/-Ss/-S/-Q/-Qi/-V/-R, depends) verified.");
+
+    RunPhase43SelfTests();
+    SerialWriteLn("[INFO] Phase 43 (v5.0) systemd-style Service Manager (safirad, svcctl, WNOHANG, .svc, auto-restart) verified.");
+
     ConsoleSetColor(COLOR_LIGHT_CYAN, COLOR_BLUE);
     ConsoleWriteLn(" ==============================================================================");
-    ConsoleWriteLn("          KERNEL SAFIRA v3.0 (x86_64 Bare-Metal DelSafe -> FPC / C99)        ");
+    ConsoleWriteLn("          KERNEL SAFIRA v5.0 (x86_64 Bare-Metal DelSafe -> FPC / C99)        ");
     ConsoleWriteLn(" ==============================================================================");
     ConsoleWriteLn("");
 
@@ -2024,7 +3312,7 @@ begin
     ConsoleSetColor(COLOR_WHITE, COLOR_BLUE);
     ConsoleWriteLn(" Kernel Safira running in Ring 0 with Interactive Shell (type 'help').");
 
-    SerialWriteLn("[INFO] Phase 27 (v3.0) initialization complete. Interactive shell running in dedicated task.");
+    SerialWriteLn("[INFO] Phase 43 (v5.0) initialization complete. Interactive shell running in dedicated task.");
 
     SchedSetPreempt(true);
     shellTid := TaskSpawn(ShellTaskMain, 0);

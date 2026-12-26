@@ -8,6 +8,8 @@
 #include <stddef.h>
 #include "fb.h"
 #include "mouse.h"
+#include "vfs.h"
+#include "rtc.h"
 #include "pmm.h"
 #include "pit.h"
 #include "acpi.h"
@@ -50,6 +52,10 @@ void SettingsSetTheme(int32_t themeId);
 int32_t SettingsGetThemeId(void);
 bool SettingsIsGridEnabled(void);
 void SettingsSetGridEnabled(bool enabled);
+bool SettingsIsBootGuiEnabled(void);
+void SettingsSetBootGui(bool enabled);
+bool SettingsSaveConfig(void);
+bool SettingsLoadConfig(void);
 int32_t SettingsGetActiveTab(void);
 uint32_t SettingsGetDesktopBg(void);
 uint32_t SettingsGetGridDot(void);
