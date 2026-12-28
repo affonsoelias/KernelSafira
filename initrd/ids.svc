@@ -1,0 +1,6 @@
+name=ids
+exec=bin/safira_ids.elf
+args=--daemon --ban
+autostart=1
+restart=always
+depends=

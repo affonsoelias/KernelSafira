@@ -43,6 +43,12 @@ type
     flags: UInt16;
   end;
 
+  PDelSafeSpanElem_UInt8 = ^UInt8;
+  TDelSafeSpan_UInt8 = record
+    ptr: PDelSafeSpanElem_UInt8;
+    len: PtrUInt;
+  end;
+
 
 function Ac97BdlEntry(const A_bufPhysAddr: UInt32; const A_sampleCount: UInt16; const A_flags: UInt16): TAc97BdlEntry;
 
@@ -75,6 +81,8 @@ var
   Ac97LastBits: UInt16;
   Ac97PlayCount: UInt32;
 
+procedure DelSafePanic(const msg: PChar; const file_name: PChar; const line: Int32); cdecl; external name 'DelSafePanic';
+
 function Ac97ReadU8(const baseAddr: PtrUInt; const offset: Int32): UInt8; forward;
 function Ac97ReadU16LE(const baseAddr: PtrUInt; const offset: Int32): UInt16; forward;
 function Ac97ReadU32LE(const baseAddr: PtrUInt; const offset: Int32): UInt32; forward;
@@ -86,6 +94,30 @@ begin
   Result.bufPhysAddr := A_bufPhysAddr;
   Result.sampleCount := A_sampleCount;
   Result.flags := A_flags;
+end;
+
+function DelSafeMakeSpan_UInt8(const p: PDelSafeSpanElem_UInt8; const n: PtrUInt): TDelSafeSpan_UInt8;
+begin
+  Result.ptr := p;
+  Result.len := n;
+end;
+
+function DelSafeSpanAt_UInt8(const s: TDelSafeSpan_UInt8; const idx: PtrUInt; const f: PChar; const ln: Int32): PDelSafeSpanElem_UInt8;
+begin
+  if idx >= s.len then
+    DelSafePanic(PChar('Span index out of bounds'#0), f, ln);
+  Result := PDelSafeSpanElem_UInt8(PtrUInt(s.ptr) + idx * SizeOf(UInt8));
+end;
+
+function DelSafeSubSpan_UInt8(const s: TDelSafeSpan_UInt8; const startIdx: Int64; const subLen: Int64; const f: PChar; const ln: Int32): TDelSafeSpan_UInt8;
+begin
+  if (startIdx < 0) or (subLen < 0) or (PtrUInt(startIdx) > s.len) or (PtrUInt(subLen) > (s.len - PtrUInt(startIdx))) then
+    DelSafePanic(PChar('SubSpan out of bounds'#0), f, ln);
+  if subLen > 0 then
+    Result.ptr := PDelSafeSpanElem_UInt8(PtrUInt(s.ptr) + PtrUInt(startIdx) * SizeOf(UInt8))
+  else
+    Result.ptr := nil;
+  Result.len := PtrUInt(subLen);
 end;
 
 function Ac97VerifyLayout(): Boolean;

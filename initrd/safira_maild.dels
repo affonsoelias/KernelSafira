@@ -1,0 +1,291 @@
+module safira_maild;
+
+// Minimalist cleartext SMTP (port 25) + POP3 (port 110) daemon backed by sys/db/messages.db.
+// SMTP commands: HELO <host> | SEND <from> <to> <subject> <body>
+// POP3 commands: STAT <user> | RETR <user>
+
+const
+    DB_CAP  = 1024;
+    LOG_CAP = 512;
+    TX_CAP  = 512;
+
+var
+    rxBuf: array[256] of UInt8;
+    txBuf: array[512] of UInt8;
+    dbBuf: array[1024] of UInt8;
+    logBuf: array[512] of UInt8;
+    t1: array[16] of UInt8;
+    t2: array[24] of UInt8;
+    t3: array[24] of UInt8;
+    t4: array[32] of UInt8;
+    t5: array[64] of UInt8;
+    numBuf: array[16] of UInt8;
+    lsSmtp: Int64;
+    lsPop: Int64;
+    cs: Int64;
+    got: Int64;
+    txLen: Int64;
+    dbLen: Int64;
+    logLen: Int64;
+    t1Len: Int64;
+    t2Len: Int64;
+    t3Len: Int64;
+    t4Len: Int64;
+    t5Len: Int64;
+    lnStart: Int64;
+    lnEnd: Int64;
+    fldStart: Int64;
+    fldLen: Int64;
+
+function MemEq(a: Int64; aLen: Int64; b: Int64; bLen: Int64) return Int64 is
+var j: Int64;
+begin
+    if aLen <> bLen then return 0; end if;
+    for j := 0 to bLen - 1 do
+        if Peek8(a + j) <> Peek8(b + j) then return 0; end if;
+    end for;
+    return 1;
+end MemEq;
+
+function ReadRxTok(posAddr: Int64; maxLen: Int64; dstAddr: Int64; rxLen: Int64) return Int64 is
+var
+    p: Int64;
+    n: Int64;
+begin
+    p := Peek64(posAddr);
+    while (p < rxLen) and ((rxBuf[p] = ' ') or (rxBuf[p] = 13) or (rxBuf[p] = 10)) do p := p + 1; end while;
+    n := 0;
+    while (p < rxLen) and (rxBuf[p] <> ' ') and (rxBuf[p] <> 13) and (rxBuf[p] <> 10) and (n < (maxLen - 1)) do
+        Poke8(dstAddr + n, rxBuf[p]);
+        n := n + 1; p := p + 1;
+    end while;
+    Poke8(dstAddr + n, 0);
+    Poke64(posAddr, p);
+    return n;
+end ReadRxTok;
+
+procedure TxAdd(srcAddr: Int64; len: Int64) is
+var j: Int64;
+begin
+    for j := 0 to len - 1 do
+        if txLen < (TX_CAP - 1) then txBuf[txLen] := Peek8(srcAddr + j); txLen := txLen + 1; end if;
+    end for;
+end TxAdd;
+
+procedure TxAddDec(val: Int64) is
+var
+    v: Int64;
+    n: Int64;
+    i: Int64;
+begin
+    v := val;
+    if v = 0 then txBuf[txLen] := '0'; txLen := txLen + 1; return; end if;
+    n := 0;
+    while v > 0 do numBuf[n] := '0' + (v mod 10); n := n + 1; v := v div 10; end while;
+    for i := n - 1 downto 0 do
+        if txLen < (TX_CAP - 1) then txBuf[txLen] := numBuf[i]; txLen := txLen + 1; end if;
+    end for;
+end TxAddDec;
+
+procedure DbAdd(srcAddr: Int64; len: Int64) is
+var j: Int64;
+begin
+    for j := 0 to len - 1 do
+        if dbLen < (DB_CAP - 1) then dbBuf[dbLen] := Peek8(srcAddr + j); dbLen := dbLen + 1; end if;
+    end for;
+end DbAdd;
+
+procedure DbAddByte(b: Int64) is
+begin
+    if dbLen < (DB_CAP - 1) then dbBuf[dbLen] := BitAnd(b, $FF); dbLen := dbLen + 1; end if;
+end DbAddByte;
+
+procedure DbAddDec(val: Int64) is
+var
+    v: Int64;
+    n: Int64;
+    i: Int64;
+begin
+    v := val;
+    if v = 0 then DbAddByte('0'); return; end if;
+    n := 0;
+    while v > 0 do numBuf[n] := '0' + (v mod 10); n := n + 1; v := v div 10; end while;
+    for i := n - 1 downto 0 do DbAddByte(numBuf[i]); end for;
+end DbAddDec;
+
+procedure LogAdd(srcAddr: Int64; len: Int64) is
+var j: Int64;
+begin
+    for j := 0 to len - 1 do
+        if logLen < (LOG_CAP - 1) then logBuf[logLen] := Peek8(srcAddr + j); logLen := logLen + 1; end if;
+    end for;
+end LogAdd;
+
+procedure AppendLog(pAddr: Int64; pLen: Int64; aAddr: Int64; aLen: Int64) is
+begin
+    logLen := FileRead(StrPtr("sys/mail.log"), 12, AddrOf(logBuf), LOG_CAP - 1);
+    if logLen < 0 then logLen := 0; end if;
+    if (logLen + pLen + aLen + 4) >= LOG_CAP then logLen := 0; end if;
+    LogAdd(pAddr, pLen);
+    LogAdd(aAddr, aLen);
+    if logLen < (LOG_CAP - 1) then logBuf[logLen] := 10; logLen := logLen + 1; end if;
+    FileWrite(StrPtr("sys/mail.log"), 12, AddrOf(logBuf), logLen);
+end AppendLog;
+
+procedure GetField(fieldIdx: Int64) is
+var
+    p: Int64;
+    cur: Int64;
+begin
+    p := lnStart; cur := 0; fldStart := p;
+    while (p < lnEnd) and (cur < fieldIdx) do
+        if dbBuf[p] = '|' then cur := cur + 1; fldStart := p + 1; end if;
+        p := p + 1;
+    end while;
+    if cur < fieldIdx then fldStart := lnEnd; fldLen := 0; return; end if;
+    p := fldStart;
+    while (p < lnEnd) and (dbBuf[p] <> '|') do p := p + 1; end while;
+    fldLen := p - fldStart;
+end GetField;
+
+procedure HandleSmtp(rxLen: Int64) is
+var
+    pos: Int64;
+    cnt: Int64;
+begin
+    pos := 0;
+    t1Len := ReadRxTok(AddrOf(pos), 16, AddrOf(t1), rxLen);
+    t2Len := ReadRxTok(AddrOf(pos), 24, AddrOf(t2), rxLen);
+    t3Len := ReadRxTok(AddrOf(pos), 24, AddrOf(t3), rxLen);
+    t4Len := ReadRxTok(AddrOf(pos), 32, AddrOf(t4), rxLen);
+    t5Len := ReadRxTok(AddrOf(pos), 64, AddrOf(t5), rxLen);
+    txLen := 0;
+
+    if MemEq(AddrOf(t1), t1Len, StrPtr("HELO"), 4) = 1 then
+        TxAdd(StrPtr("250 safira.local"), 16);
+        TcpSock(2, cs, AddrOf(txBuf), txLen);
+        return;
+    end if;
+
+    if (MemEq(AddrOf(t1), t1Len, StrPtr("SEND"), 4) = 1) and (t2Len > 0) and (t3Len > 0) and (t4Len > 0) and (t5Len > 0) then
+        MkDir(StrPtr("sys"), 3);
+        MkDir(StrPtr("sys/db"), 6);
+        dbLen := FileRead(StrPtr("sys/db/messages.db"), 18, AddrOf(dbBuf), DB_CAP - 1);
+        if dbLen < 0 then dbLen := 0; end if;
+        cnt := 0; lnStart := 0;
+        while lnStart < dbLen do
+            lnEnd := lnStart;
+            while (lnEnd < dbLen) and (dbBuf[lnEnd] <> 10) do lnEnd := lnEnd + 1; end while;
+            if lnEnd > lnStart then cnt := cnt + 1; end if;
+            lnStart := lnEnd + 1;
+        end while;
+        cnt := cnt + 1;
+        DbAddDec(cnt); DbAddByte('|');
+        DbAdd(AddrOf(t2), t2Len); DbAddByte('|');
+        DbAdd(AddrOf(t3), t3Len); DbAddByte('|');
+        DbAdd(AddrOf(t4), t4Len); DbAddByte('|');
+        DbAdd(AddrOf(t5), t5Len); DbAddByte(10);
+        FileWrite(StrPtr("sys/db/messages.db"), 18, AddrOf(dbBuf), dbLen);
+        AppendLog(StrPtr("SMTP SEND to="), 13, AddrOf(t3), t3Len);
+        TxAdd(StrPtr("250 OK QUEUED id="), 17);
+        TxAddDec(cnt);
+        TcpSock(2, cs, AddrOf(txBuf), txLen);
+        return;
+    end if;
+
+    TxAdd(StrPtr("500 ERR"), 7);
+    TcpSock(2, cs, AddrOf(txBuf), txLen);
+end HandleSmtp;
+
+procedure HandlePop3(rxLen: Int64) is
+var
+    pos: Int64;
+    cnt: Int64;
+begin
+    pos := 0;
+    t1Len := ReadRxTok(AddrOf(pos), 16, AddrOf(t1), rxLen);
+    t2Len := ReadRxTok(AddrOf(pos), 24, AddrOf(t2), rxLen);
+    txLen := 0;
+
+    if ((MemEq(AddrOf(t1), t1Len, StrPtr("RETR"), 4) = 1) or (MemEq(AddrOf(t1), t1Len, StrPtr("STAT"), 4) = 1)) and (t2Len > 0) then
+        dbLen := FileRead(StrPtr("sys/db/messages.db"), 18, AddrOf(dbBuf), DB_CAP - 1);
+        if dbLen < 0 then dbLen := 0; end if;
+        cnt := 0; lnStart := 0;
+        while lnStart < dbLen do
+            lnEnd := lnStart;
+            while (lnEnd < dbLen) and (dbBuf[lnEnd] <> 10) do lnEnd := lnEnd + 1; end while;
+            if lnEnd > lnStart then
+                GetField(2);
+                if MemEq(AddrOf(dbBuf) + fldStart, fldLen, AddrOf(t2), t2Len) = 1 then
+                    cnt := cnt + 1;
+                end if;
+            end if;
+            lnStart := lnEnd + 1;
+        end while;
+        TxAdd(StrPtr("+OK "), 4); TxAddDec(cnt); TxAdd(StrPtr(" msgs"), 5);
+        if MemEq(AddrOf(t1), t1Len, StrPtr("RETR"), 4) = 1 then
+            lnStart := 0;
+            while lnStart < dbLen do
+                lnEnd := lnStart;
+                while (lnEnd < dbLen) and (dbBuf[lnEnd] <> 10) do lnEnd := lnEnd + 1; end while;
+                if lnEnd > lnStart then
+                    GetField(2);
+                    if MemEq(AddrOf(dbBuf) + fldStart, fldLen, AddrOf(t2), t2Len) = 1 then
+                        TxAdd(StrPtr(" | "), 3);
+                        TxAdd(AddrOf(dbBuf) + lnStart, lnEnd - lnStart);
+                    end if;
+                end if;
+                lnStart := lnEnd + 1;
+            end while;
+            AppendLog(StrPtr("POP3 RETR user="), 15, AddrOf(t2), t2Len);
+        end if;
+        TcpSock(2, cs, AddrOf(txBuf), txLen);
+        return;
+    end if;
+
+    TxAdd(StrPtr("-ERR"), 4);
+    TcpSock(2, cs, AddrOf(txBuf), txLen);
+end HandlePop3;
+
+program Main;
+var
+    g2: Int64;
+    didWork: Int64;
+begin
+    lsSmtp := TcpListen(25);
+    lsPop := TcpListen(110);
+    if (lsSmtp <= 0) or (lsPop <= 0) then
+        Exit(1);
+    end if;
+
+    while true do
+        didWork := 0;
+        cs := TcpSock(0, lsSmtp, 0, 0);
+        if cs > 0 then
+            didWork := 1;
+            g2 := 0;
+            while g2 < 30 do
+                got := TcpSock(3, cs, AddrOf(rxBuf), 255);
+                if got > 0 then HandleSmtp(got); break;
+                else if got = -2 then break; end if;
+                Sleep(10); g2 := g2 + 1;
+            end while;
+            TcpSock(4, cs, 0, 0);
+        end if;
+
+        cs := TcpSock(0, lsPop, 0, 0);
+        if cs > 0 then
+            didWork := 1;
+            g2 := 0;
+            while g2 < 30 do
+                got := TcpSock(3, cs, AddrOf(rxBuf), 255);
+                if got > 0 then HandlePop3(got); break;
+                else if got = -2 then break; end if;
+                Sleep(10); g2 := g2 + 1;
+            end while;
+            TcpSock(4, cs, 0, 0);
+        end if;
+
+        if didWork = 0 then Sleep(10); end if;
+    end while;
+end safira_maild.

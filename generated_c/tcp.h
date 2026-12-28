@@ -28,7 +28,7 @@ static const int32_t TCP_SYN = 0x02;
 static const int32_t TCP_RST = 0x04;
 static const int32_t TCP_PSH = 0x08;
 static const int32_t TCP_ACK = 0x10;
-static const int32_t TCP_MAX_SOCKS = 8;
+static const int32_t TCP_MAX_SOCKS = 12;
 static const int32_t TCP_RX_CAP = 1024;
 static const int32_t SOCK_FREE = 0;
 static const int32_t SOCK_LISTEN = 1;
@@ -56,6 +56,7 @@ static inline TTcpHeader TcpHeader(uint16_t a_srcPort, uint16_t a_dstPort, uint3
 struct __attribute__((packed)) TTcpSocket {
     uint8_t state;
     uint8_t isLoopback;
+    int32_t ownerTid;
     int32_t peerSock;
     int32_t pendingChild;
     uint16_t localPort;
@@ -69,10 +70,11 @@ struct __attribute__((packed)) TTcpSocket {
     uint8_t rxBuf[1024];
 };
 
-static inline TTcpSocket TcpSocket(uint8_t a_state, uint8_t a_isLoopback, int32_t a_peerSock, int32_t a_pendingChild, uint16_t a_localPort, uint16_t a_remotePort, const void* a_remoteIp, uint32_t a_sndSeq, uint32_t a_rcvNext, int32_t a_rxHead, int32_t a_rxTail, int32_t a_rxCount, const void* a_rxBuf) {
+static inline TTcpSocket TcpSocket(uint8_t a_state, uint8_t a_isLoopback, int32_t a_ownerTid, int32_t a_peerSock, int32_t a_pendingChild, uint16_t a_localPort, uint16_t a_remotePort, const void* a_remoteIp, uint32_t a_sndSeq, uint32_t a_rcvNext, int32_t a_rxHead, int32_t a_rxTail, int32_t a_rxCount, const void* a_rxBuf) {
     TTcpSocket _r = {0};
     _r.state = a_state;
     _r.isLoopback = a_isLoopback;
+    _r.ownerTid = a_ownerTid;
     _r.peerSock = a_peerSock;
     _r.pendingChild = a_pendingChild;
     _r.localPort = a_localPort;
@@ -108,5 +110,7 @@ int32_t TcpSockSend(int32_t sockId, uintptr_t srcAddr, int32_t len);
 int32_t TcpSockRecv(int32_t sockId, uintptr_t dstAddr, int32_t maxLen);
 bool TcpSockClose(int32_t sockId);
 int32_t TcpProbePort(uint8_t ip0, uint8_t ip1, uint8_t ip2, uint8_t ip3, uint16_t port);
+void TcpSetSockOwner(int32_t sockId, int32_t tid);
+void TcpCloseByOwner(int32_t tid);
 
 #endif // DELSAFE_TCP_H

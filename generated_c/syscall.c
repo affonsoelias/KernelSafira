@@ -220,6 +220,7 @@ uintptr_t SyscallDispatch(uintptr_t frameAddr) {
             if ((sysNum == SYS_EXIT)) {
                 SyscallExitCount = (SyscallExitCount + 1);
                 LastUserExitCode = ((int32_t)(arg0));
+                TcpCloseByOwner(SchedGetCurrentId());
                 SchedMarkCurrentFinished(LastUserExitCode);
                 return SchedOnYield(frameAddr);
             } else {
@@ -1770,6 +1771,7 @@ static uint64_t SyscallHandleKill(uint64_t taskId) {
         return 0xFFFFFFFFFFFFFFFF;
     }
     if (SchedKillTask(tid)) {
+        TcpCloseByOwner(tid);
         return 0;
     }
     return 0xFFFFFFFFFFFFFFFF;
@@ -1807,7 +1809,7 @@ static uint64_t SyscallHandleDebug(uint64_t op, uint64_t a1, uint64_t a2, uint64
         }
         wasPreempt = SchedIsPreemptEnabled();
         SchedSetPreempt(false);
-        tid = Elf64SpawnFromVfsWithArgs(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((elfBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(((int32_t)(a2))), "syscall", 1055), DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((argsBuf)[0]), (size_t)128 }), (int64_t)(0), (int64_t)(argsLen), "syscall", 1056));
+        tid = Elf64SpawnFromVfsWithArgs(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((elfBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(((int32_t)(a2))), "syscall", 1056), DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((argsBuf)[0]), (size_t)128 }), (int64_t)(0), (int64_t)(argsLen), "syscall", 1057));
         if ((tid <= 0)) {
             SchedSetPreempt(wasPreempt);
             return 0xFFFFFFFFFFFFFFFF;
@@ -1911,6 +1913,7 @@ static uint64_t SyscallHandleTcpListen(uint64_t port) {
     if ((sid < 0)) {
         return 0xFFFFFFFFFFFFFFFF;
     }
+    TcpSetSockOwner(sid, SchedGetCurrentId());
     return ((uint64_t)(sid));
     return result;
 }
@@ -1931,6 +1934,9 @@ static uint64_t SyscallHandleTcpSock(uint64_t op, uint64_t a1, uint64_t a2, uint
         if ((res < 0)) {
             return 0xFFFFFFFFFFFFFFFF;
         }
+        if ((res > 0)) {
+            TcpSetSockOwner(res, SchedGetCurrentId());
+        }
         return ((uint64_t)(res));
     } else {
         if ((op == 1)) {
@@ -1946,6 +1952,9 @@ static uint64_t SyscallHandleTcpSock(uint64_t op, uint64_t a1, uint64_t a2, uint
             SchedSetPreempt(wasPreempt);
             if ((res < 0)) {
                 return 0xFFFFFFFFFFFFFFFF;
+            }
+            if ((res > 0)) {
+                TcpSetSockOwner(res, SchedGetCurrentId());
             }
             return ((uint64_t)(res));
         } else {
@@ -2089,7 +2098,7 @@ static uint64_t SyscallHandleMkDir(uintptr_t pathAddr, uintptr_t pathLen) {
             return 0xFFFFFFFFFFFFFFFF;
         }
     }
-    if ((VfsCreateDir(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pathBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(((int32_t)(pathLen))), "syscall", 1280)) < 0)) {
+    if ((VfsCreateDir(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pathBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(((int32_t)(pathLen))), "syscall", 1284)) < 0)) {
         return 0xFFFFFFFFFFFFFFFF;
     }
     SyscallPosixCount = (SyscallPosixCount + 1);
@@ -2113,7 +2122,7 @@ static uint64_t SyscallHandleOpen(uintptr_t pathAddr, uintptr_t pathLen, uint64_
             return 0xFFFFFFFFFFFFFFFF;
         }
     }
-    pathSpan = DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pathBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(((int32_t)(pathLen))), "syscall", 1303);
+    pathSpan = DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pathBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(((int32_t)(pathLen))), "syscall", 1307);
     nodeIdx = VfsFindBySpan(pathSpan);
     if (((nodeIdx < 0) && ((flags & 4) != 0))) {
         emptyByte = 0;
@@ -2150,7 +2159,7 @@ static uint64_t SyscallHandleStat(uintptr_t pathAddr, uintptr_t pathLen, uintptr
             return 0xFFFFFFFFFFFFFFFF;
         }
     }
-    nodeIdx = VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pathBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(((int32_t)(pathLen))), "syscall", 1338));
+    nodeIdx = VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pathBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(((int32_t)(pathLen))), "syscall", 1342));
     if ((nodeIdx < 0)) {
         return 0xFFFFFFFFFFFFFFFF;
     }
@@ -2192,7 +2201,7 @@ static uint64_t SyscallHandleSpawn(uintptr_t elfAddr, uintptr_t elfLen, uintptr_
             }
         }
     }
-    tid = Elf64SpawnFromVfsWithArgs(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((elfBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(((int32_t)(elfLen))), "syscall", 1379), DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((argsBuf)[0]), (size_t)128 }), (int64_t)(0), (int64_t)(((int32_t)(argsLen))), "syscall", 1380));
+    tid = Elf64SpawnFromVfsWithArgs(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((elfBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(((int32_t)(elfLen))), "syscall", 1383), DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((argsBuf)[0]), (size_t)128 }), (int64_t)(0), (int64_t)(((int32_t)(argsLen))), "syscall", 1384));
     if ((tid <= 0)) {
         return 0xFFFFFFFFFFFFFFFF;
     }

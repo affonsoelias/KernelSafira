@@ -3,10 +3,32 @@ module vfs;
 interface
 
 const
-    VFS_MAX_NODES = 96;
+    VFS_MAX_NODES = 128;
     VFS_NAME_MAX  = 64;
     VFS_TYPE_FILE = 1;
     VFS_TYPE_DIR  = 2;
+
+    VFS_MAX_ASSOC     = 24;
+    VFS_ASSOC_NONE    = 0;
+    VFS_ASSOC_EXEC    = 1;
+    VFS_ASSOC_IDE     = 2;
+    VFS_ASSOC_IMG     = 3;
+    VFS_ASSOC_PLAYER  = 4;
+    VFS_ASSOC_BROWSER = 5;
+    VFS_ASSOC_NOTES   = 6;
+    VFS_ASSOC_CUTTER  = 7;
+    VFS_ASSOC_DB      = 8;
+
+    VFS_MAGIC_UNKNOWN = 0;
+    VFS_MAGIC_DIR     = 1;
+    VFS_MAGIC_EMPTY   = 2;
+    VFS_MAGIC_ELF64   = 3;
+    VFS_MAGIC_SOBJ    = 4;
+    VFS_MAGIC_BMP     = 5;
+    VFS_MAGIC_PPM     = 6;
+    VFS_MAGIC_WAV     = 7;
+    VFS_MAGIC_HTML    = 8;
+    VFS_MAGIC_ASCII   = 9;
 
 type
     VfsOps = packed record
@@ -66,12 +88,28 @@ function VfsMoveToTrash(nameSpan: Span<UInt8>) return Bool;
 function VfsRestoreFromTrash(trashNameSpan: Span<UInt8>) return Bool;
 function VfsEmptyTrash return Int32;
 function VfsGetTrashCount return Int32;
+procedure VfsAssocInitDefaults;
+function VfsAssocLoad return Bool;
+function VfsAssocSave return Bool;
+function VfsAssocSet(extSpan: Span<UInt8>; appId: UInt8) return Bool;
+function VfsAssocLookup(pathSpan: Span<UInt8>) return UInt8;
+function VfsAssocAppName(appId: UInt8) return CStr;
+function VfsAssocParseApp(nameSpan: Span<UInt8>) return UInt8;
+function VfsAssocGetCount return Int32;
+function VfsAssocGetEntry(idx: Int32; outExt: Span<UInt8>; outAppId: ^UInt8) return Int32;
+function VfsDetectMagic(nodeIdx: Int32) return UInt8;
+function VfsMagicName(kind: UInt8) return CStr;
+function VfsIsExtMismatch(pathSpan: Span<UInt8>; magicKind: UInt8) return Bool;
 
 implementation
 
 var
-    VfsNodes: array[96] of VfsNode;
+    VfsNodes: array[128] of VfsNode;
     VfsCount: Int32;
+    VfsAssocExt: array[192] of UInt8;
+    VfsAssocExtLen: array[24] of UInt8;
+    VfsAssocApp: array[24] of UInt8;
+    VfsAssocCount: Int32;
     VfsCreateFn: extern c function(namePtr: ^UInt8; nameLen: Int32; src: ^UInt8; len: USize) return Int32;
     VfsRemoveFn: extern c function(backendId: Int32) return Bool;
     VfsBackendReadFn: extern c function(nodeId: Int32; offset: USize; dst: ^UInt8; maxLen: USize) return USize;
@@ -103,6 +141,7 @@ begin
             VfsNodes[i].name[j] := 0;
         end for;
     end for;
+    VfsAssocInitDefaults();
 end VfsInit;
 
 function VfsRegisterWritableFile(
@@ -788,5 +827,448 @@ begin
 
     return removed;
 end VfsEmptyTrash;
+
+function VfsToLower(b: UInt8) return UInt8 is
+begin
+    if (b >= 65) and (b <= 90) then
+        return (b + 32) as UInt8;
+    end if;
+    return b;
+end VfsToLower;
+
+function VfsExtSpanEqCStr(sp: Span<UInt8>; lit: CStr) return Bool is
+var
+    i: Int32;
+    lLen: Int32;
+begin
+    lLen := 0;
+    while lit[lLen] <> '\0' do lLen := lLen + 1; end while;
+    if (sp.len as Int32) <> lLen then return false; end if;
+    for i := 0 to lLen - 1 do
+        if VfsToLower(sp[i]) <> VfsToLower(lit[i] as UInt8) then return false; end if;
+    end for;
+    return true;
+end VfsExtSpanEqCStr;
+
+function VfsAssocAppName(appId: UInt8) return CStr is
+begin
+    if appId = VFS_ASSOC_EXEC then return "exec";
+    else if appId = VFS_ASSOC_IDE then return "ide";
+    else if appId = VFS_ASSOC_IMG then return "imgview";
+    else if appId = VFS_ASSOC_PLAYER then return "player";
+    else if appId = VFS_ASSOC_BROWSER then return "browser";
+    else if appId = VFS_ASSOC_NOTES then return "notes";
+    else if appId = VFS_ASSOC_CUTTER then return "cutter";
+    else if appId = VFS_ASSOC_DB then return "db";
+    end if;
+    return "none";
+end VfsAssocAppName;
+
+function VfsAssocParseApp(nameSpan: Span<UInt8>) return UInt8 is
+begin
+    if VfsExtSpanEqCStr(nameSpan, "exec") then return VFS_ASSOC_EXEC;
+    else if VfsExtSpanEqCStr(nameSpan, "ide") then return VFS_ASSOC_IDE;
+    else if VfsExtSpanEqCStr(nameSpan, "imgview") then return VFS_ASSOC_IMG;
+    else if VfsExtSpanEqCStr(nameSpan, "player") then return VFS_ASSOC_PLAYER;
+    else if VfsExtSpanEqCStr(nameSpan, "browser") then return VFS_ASSOC_BROWSER;
+    else if VfsExtSpanEqCStr(nameSpan, "notes") then return VFS_ASSOC_NOTES;
+    else if VfsExtSpanEqCStr(nameSpan, "cutter") then return VFS_ASSOC_CUTTER;
+    else if VfsExtSpanEqCStr(nameSpan, "db") then return VFS_ASSOC_DB;
+    end if;
+    return VFS_ASSOC_NONE;
+end VfsAssocParseApp;
+
+procedure VfsAssocSetCStr(extStr: CStr; appId: UInt8) is
+var
+    buf: array[8] of UInt8 := Default(array[8] of UInt8);
+    n: Int32;
+begin
+    n := 0;
+    while (extStr[n] <> '\0') and (n < 7) do
+        buf[n] := extStr[n] as UInt8;
+        n := n + 1;
+    end while;
+    VfsAssocSet(SubSpan(SpanFromArray(buf), 0, n), appId);
+end VfsAssocSetCStr;
+
+function VfsAssocSet(extSpan: Span<UInt8>; appId: UInt8) return Bool is
+var
+    startIdx: Int32;
+    extLen: Int32;
+    i: Int32;
+    j: Int32;
+    same: Bool;
+    base: Int32;
+begin
+    startIdx := 0;
+    extLen := extSpan.len as Int32;
+    if (extLen > 0) and (extSpan[0] = 46) then
+        startIdx := 1;
+        extLen := extLen - 1;
+    end if;
+    if (extLen <= 0) or (extLen > 7) or (appId = VFS_ASSOC_NONE) then
+        return false;
+    end if;
+
+    for i := 0 to VfsAssocCount - 1 do
+        if (VfsAssocExtLen[i] as Int32) = extLen then
+            base := i * 8;
+            same := true;
+            for j := 0 to extLen - 1 do
+                if VfsAssocExt[base + j] <> VfsToLower(extSpan[startIdx + j]) then
+                    same := false;
+                    break;
+                end if;
+            end for;
+            if same then
+                VfsAssocApp[i] := appId;
+                return true;
+            end if;
+        end if;
+    end for;
+
+    if VfsAssocCount >= VFS_MAX_ASSOC then
+        return false;
+    end if;
+    i := VfsAssocCount;
+    base := i * 8;
+    for j := 0 to 7 do
+        if j < extLen then
+            VfsAssocExt[base + j] := VfsToLower(extSpan[startIdx + j]);
+        else
+            VfsAssocExt[base + j] := 0;
+        end if;
+    end for;
+    VfsAssocExtLen[i] := extLen as UInt8;
+    VfsAssocApp[i] := appId;
+    VfsAssocCount := VfsAssocCount + 1;
+    return true;
+end VfsAssocSet;
+
+procedure VfsAssocInitDefaults is
+var
+    i: Int32;
+begin
+    VfsAssocCount := 0;
+    for i := 0 to VFS_MAX_ASSOC - 1 do
+        VfsAssocExtLen[i] := 0;
+        VfsAssocApp[i] := 0;
+    end for;
+    for i := 0 to 191 do VfsAssocExt[i] := 0; end for;
+
+    VfsAssocSetCStr("dels", VFS_ASSOC_IDE);
+    VfsAssocSetCStr("s", VFS_ASSOC_IDE);
+    VfsAssocSetCStr("html", VFS_ASSOC_BROWSER);
+    VfsAssocSetCStr("htm", VFS_ASSOC_BROWSER);
+    VfsAssocSetCStr("txt", VFS_ASSOC_NOTES);
+    VfsAssocSetCStr("log", VFS_ASSOC_NOTES);
+    VfsAssocSetCStr("cfg", VFS_ASSOC_NOTES);
+    VfsAssocSetCStr("ini", VFS_ASSOC_NOTES);
+    VfsAssocSetCStr("svc", VFS_ASSOC_NOTES);
+    VfsAssocSetCStr("bmp", VFS_ASSOC_IMG);
+    VfsAssocSetCStr("ppm", VFS_ASSOC_IMG);
+    VfsAssocSetCStr("wav", VFS_ASSOC_PLAYER);
+    VfsAssocSetCStr("mel", VFS_ASSOC_PLAYER);
+    VfsAssocSetCStr("elf", VFS_ASSOC_EXEC);
+    VfsAssocSetCStr("sobj", VFS_ASSOC_CUTTER);
+    VfsAssocSetCStr("db", VFS_ASSOC_DB);
+end VfsAssocInitDefaults;
+
+procedure VfsFillNameCStr(outBuf: Span<UInt8>; lit: CStr) is
+var
+    i: Int32;
+begin
+    i := 0;
+    while (lit[i] <> '\0') and (i < (outBuf.len as Int32)) do
+        outBuf[i] := lit[i] as UInt8;
+        i := i + 1;
+    end while;
+end VfsFillNameCStr;
+
+function VfsAssocLoad return Bool is
+var
+    pBuf: array[24] of UInt8 := Default(array[24] of UInt8);
+    ioBuf: array[512] of UInt8 := Default(array[512] of UInt8);
+    nodeIdx: Int32;
+    nRead: USize;
+    ls: Int32;
+    le: Int32;
+    eqPos: Int32;
+    i: Int32;
+    appId: UInt8;
+begin
+    VfsFillNameCStr(SpanFromArray(pBuf), "sys/assoc.db");
+    nodeIdx := VfsFindBySpan(SubSpan(SpanFromArray(pBuf), 0, 12));
+    if nodeIdx < 0 then
+        VfsFillNameCStr(SpanFromArray(pBuf), "assoc.db");
+        nodeIdx := VfsFindBySpan(SubSpan(SpanFromArray(pBuf), 0, 8));
+    end if;
+    if nodeIdx < 0 then
+        return false;
+    end if;
+
+    unsafe
+        nRead := VfsRead(nodeIdx, 0, PtrFromAddr<UInt8>(AddrOf(@ioBuf[0])), 511);
+    end unsafe;
+    if nRead = 0 then
+        return false;
+    end if;
+
+    ls := 0;
+    while ls < (nRead as Int32) do
+        le := ls;
+        while (le < (nRead as Int32)) and (ioBuf[le] <> 10) and (ioBuf[le] <> 13) do
+            le := le + 1;
+        end while;
+        if le > ls then
+            eqPos := -1;
+            for i := ls to le - 1 do
+                if ioBuf[i] = 61 then eqPos := i; break; end if;
+            end for;
+            if (eqPos > ls) and (eqPos < (le - 1)) then
+                appId := VfsAssocParseApp(SubSpan(SpanFromArray(ioBuf), eqPos + 1, le - eqPos - 1));
+                if appId <> VFS_ASSOC_NONE then
+                    VfsAssocSet(SubSpan(SpanFromArray(ioBuf), ls, eqPos - ls), appId);
+                end if;
+            end if;
+        end if;
+        ls := le + 1;
+    end while;
+    return true;
+end VfsAssocLoad;
+
+function VfsAssocSave return Bool is
+var
+    pBuf: array[24] of UInt8 := Default(array[24] of UInt8);
+    outBuf: array[512] of UInt8 := Default(array[512] of UInt8);
+    pos: Int32;
+    i: Int32;
+    j: Int32;
+    base: Int32;
+    appName: CStr;
+begin
+    pos := 0;
+    for i := 0 to VfsAssocCount - 1 do
+        base := i * 8;
+        for j := 0 to (VfsAssocExtLen[i] as Int32) - 1 do
+            if pos < 510 then outBuf[pos] := VfsAssocExt[base + j]; pos := pos + 1; end if;
+        end for;
+        if pos < 510 then outBuf[pos] := 61; pos := pos + 1; end if;
+        appName := VfsAssocAppName(VfsAssocApp[i]);
+        j := 0;
+        while (appName[j] <> '\0') and (pos < 510) do
+            outBuf[pos] := appName[j] as UInt8;
+            pos := pos + 1;
+            j := j + 1;
+        end while;
+        if pos < 511 then outBuf[pos] := 10; pos := pos + 1; end if;
+    end for;
+
+    VfsFillNameCStr(SpanFromArray(pBuf), "sys");
+    VfsCreateDir(SubSpan(SpanFromArray(pBuf), 0, 3));
+    VfsFillNameCStr(SpanFromArray(pBuf), "sys/assoc.db");
+    unsafe
+        return VfsCreateAndWrite(
+            SubSpan(SpanFromArray(pBuf), 0, 12),
+            PtrFromAddr<UInt8>(AddrOf(@outBuf[0])),
+            pos as USize
+        ) >= 0;
+    end unsafe;
+end VfsAssocSave;
+
+function VfsExtractExt(pathSpan: Span<UInt8>; outExt: Span<UInt8>) return Int32 is
+var
+    len: Int32;
+    lastSlash: Int32;
+    lastDot: Int32;
+    i: Int32;
+    n: Int32;
+begin
+    len := pathSpan.len as Int32;
+    lastSlash := -1;
+    lastDot := -1;
+    for i := 0 to len - 1 do
+        if pathSpan[i] = 47 then lastSlash := i;
+        else if pathSpan[i] = 46 then lastDot := i; end if;
+    end for;
+    if (lastDot <= lastSlash) or (lastDot >= (len - 1)) then
+        return 0;
+    end if;
+    n := len - lastDot - 1;
+    if n > (outExt.len as Int32) then n := outExt.len as Int32; end if;
+    for i := 0 to n - 1 do
+        outExt[i] := VfsToLower(pathSpan[lastDot + 1 + i]);
+    end for;
+    return n;
+end VfsExtractExt;
+
+function VfsAssocLookup(pathSpan: Span<UInt8>) return UInt8 is
+var
+    extBuf: array[8] of UInt8 := Default(array[8] of UInt8);
+    extLen: Int32;
+    i: Int32;
+    j: Int32;
+    base: Int32;
+    same: Bool;
+begin
+    extLen := VfsExtractExt(pathSpan, SpanFromArray(extBuf));
+    if extLen <= 0 then
+        return VFS_ASSOC_NONE;
+    end if;
+    for i := 0 to VfsAssocCount - 1 do
+        if (VfsAssocExtLen[i] as Int32) = extLen then
+            base := i * 8;
+            same := true;
+            for j := 0 to extLen - 1 do
+                if VfsAssocExt[base + j] <> extBuf[j] then
+                    same := false;
+                    break;
+                end if;
+            end for;
+            if same then
+                return VfsAssocApp[i];
+            end if;
+        end if;
+    end for;
+    return VFS_ASSOC_NONE;
+end VfsAssocLookup;
+
+function VfsAssocGetCount return Int32 is
+begin
+    return VfsAssocCount;
+end VfsAssocGetCount;
+
+function VfsAssocGetEntry(idx: Int32; outExt: Span<UInt8>; outAppId: ^UInt8) return Int32 is
+var
+    base: Int32;
+    n: Int32;
+    j: Int32;
+begin
+    if (idx < 0) or (idx >= VfsAssocCount) then
+        return 0;
+    end if;
+    base := idx * 8;
+    n := VfsAssocExtLen[idx] as Int32;
+    if n > (outExt.len as Int32) then n := outExt.len as Int32; end if;
+    for j := 0 to n - 1 do
+        outExt[j] := VfsAssocExt[base + j];
+    end for;
+    unsafe
+        if outAppId <> nil then
+            outAppId^ := VfsAssocApp[idx];
+        end if;
+    end unsafe;
+    return n;
+end VfsAssocGetEntry;
+
+function VfsDetectMagic(nodeIdx: Int32) return UInt8 is
+var
+    hdr: array[64] of UInt8 := Default(array[64] of UInt8);
+    nRead: USize;
+    i: Int32;
+    b: UInt8;
+    allAscii: Bool;
+begin
+    if (nodeIdx < 0) or (nodeIdx >= VfsCount) then
+        return VFS_MAGIC_UNKNOWN;
+    end if;
+    if VfsIsDir(nodeIdx) then
+        return VFS_MAGIC_DIR;
+    end if;
+    if VfsGetNodeSize(nodeIdx) = 0 then
+        return VFS_MAGIC_EMPTY;
+    end if;
+    unsafe
+        nRead := VfsRead(nodeIdx, 0, PtrFromAddr<UInt8>(AddrOf(@hdr[0])), 64);
+    end unsafe;
+    if nRead = 0 then
+        return VFS_MAGIC_EMPTY;
+    end if;
+    if (nRead >= 5) and (hdr[0] = $7F) and (hdr[1] = 69) and (hdr[2] = 76) and (hdr[3] = 70) and (hdr[4] = 2) then
+        return VFS_MAGIC_ELF64;
+    end if;
+    if (nRead >= 4) and (hdr[0] = 83) and (hdr[1] = 79) and (hdr[2] = 66) and (hdr[3] = 74) then
+        return VFS_MAGIC_SOBJ;
+    end if;
+    if (nRead >= 2) and (hdr[0] = 66) and (hdr[1] = 77) then
+        return VFS_MAGIC_BMP;
+    end if;
+    if (nRead >= 2) and (hdr[0] = 80) and (hdr[1] = 54) then
+        return VFS_MAGIC_PPM;
+    end if;
+    if (nRead >= 12) and (hdr[0] = 82) and (hdr[1] = 73) and (hdr[2] = 70) and (hdr[3] = 70) and
+       (hdr[8] = 87) and (hdr[9] = 65) and (hdr[10] = 86) and (hdr[11] = 69) then
+        return VFS_MAGIC_WAV;
+    end if;
+    if (nRead >= 3) and (hdr[0] = 60) and (((hdr[1] >= 65) and (hdr[1] <= 90)) or ((hdr[1] >= 97) and (hdr[1] <= 122)) or (hdr[1] = 33)) then
+        return VFS_MAGIC_HTML;
+    end if;
+
+    allAscii := true;
+    for i := 0 to (nRead as Int32) - 1 do
+        b := hdr[i];
+        if not (((b >= 32) and (b <= 126)) or (b = 9) or (b = 10) or (b = 13)) then
+            allAscii := false;
+            break;
+        end if;
+    end for;
+    if allAscii then
+        return VFS_MAGIC_ASCII;
+    end if;
+    return VFS_MAGIC_UNKNOWN;
+end VfsDetectMagic;
+
+function VfsMagicName(kind: UInt8) return CStr is
+begin
+    if kind = VFS_MAGIC_DIR then return "DIR";
+    else if kind = VFS_MAGIC_EMPTY then return "EMPTY";
+    else if kind = VFS_MAGIC_ELF64 then return "ELF64";
+    else if kind = VFS_MAGIC_SOBJ then return "SOBJ";
+    else if kind = VFS_MAGIC_BMP then return "BMP";
+    else if kind = VFS_MAGIC_PPM then return "PPM";
+    else if kind = VFS_MAGIC_WAV then return "WAV";
+    else if kind = VFS_MAGIC_HTML then return "HTML";
+    else if kind = VFS_MAGIC_ASCII then return "ASCII";
+    end if;
+    return "BINARY";
+end VfsMagicName;
+
+function VfsIsExtMismatch(pathSpan: Span<UInt8>; magicKind: UInt8) return Bool is
+var
+    extBuf: array[8] of UInt8 := Default(array[8] of UInt8);
+    extLen: Int32;
+    extSp: Span<UInt8>;
+    isBinMagic: Bool;
+begin
+    if (magicKind = VFS_MAGIC_DIR) or (magicKind = VFS_MAGIC_EMPTY) then
+        return false;
+    end if;
+    extLen := VfsExtractExt(pathSpan, SpanFromArray(extBuf));
+    if extLen <= 0 then
+        return false;
+    end if;
+    extSp := SubSpan(SpanFromArray(extBuf), 0, extLen);
+
+    if VfsExtSpanEqCStr(extSp, "elf") then return magicKind <> VFS_MAGIC_ELF64; end if;
+    if VfsExtSpanEqCStr(extSp, "sobj") then return magicKind <> VFS_MAGIC_SOBJ; end if;
+    if VfsExtSpanEqCStr(extSp, "bmp") then return magicKind <> VFS_MAGIC_BMP; end if;
+    if VfsExtSpanEqCStr(extSp, "ppm") then return magicKind <> VFS_MAGIC_PPM; end if;
+    if VfsExtSpanEqCStr(extSp, "wav") then return magicKind <> VFS_MAGIC_WAV; end if;
+
+    isBinMagic := (magicKind = VFS_MAGIC_ELF64) or (magicKind = VFS_MAGIC_SOBJ) or
+                  (magicKind = VFS_MAGIC_BMP) or (magicKind = VFS_MAGIC_PPM) or
+                  (magicKind = VFS_MAGIC_WAV);
+    if isBinMagic and (
+        VfsExtSpanEqCStr(extSp, "txt") or VfsExtSpanEqCStr(extSp, "dels") or
+        VfsExtSpanEqCStr(extSp, "s") or VfsExtSpanEqCStr(extSp, "log") or
+        VfsExtSpanEqCStr(extSp, "cfg") or VfsExtSpanEqCStr(extSp, "ini") or
+        VfsExtSpanEqCStr(extSp, "svc") or VfsExtSpanEqCStr(extSp, "html") or
+        VfsExtSpanEqCStr(extSp, "htm") or VfsExtSpanEqCStr(extSp, "db") or
+        VfsExtSpanEqCStr(extSp, "mel")
+    ) then
+        return true;
+    end if;
+    return false;
+end VfsIsExtMismatch;
 
 end vfs.

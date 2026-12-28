@@ -78,7 +78,7 @@ bool FwIsDefaultDeny(void) {
 int32_t FwAddRule(uint8_t dir, uint8_t proto, uint8_t action, uint8_t ip0, uint8_t ip1, uint8_t ip2, uint8_t ip3, uint16_t port) {
     int32_t result = {0};
     int32_t i;
-    if ((dir > FW_DIR_OUT)) {
+    if ((dir > FW_DIR_FWD)) {
         return (-1);
     }
     if ((action > FW_ACT_DENY)) {

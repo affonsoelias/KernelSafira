@@ -33,6 +33,7 @@ type
 procedure NotesInit();
 procedure NotesClear();
 function NotesLoad(): Boolean;
+function NotesLoadFile(const pathSpan: TDelSafeSpan_UInt8): Boolean;
 function NotesSave(): Boolean;
 procedure NotesRender(const wx: Int32; const wy: Int32; const ww: Int32; const wh: Int32; const focused: Boolean);
 procedure NotesHandleClick(const wx: Int32; const wy: Int32; const ww: Int32; const wh: Int32; const mx: Int32; const my: Int32);
@@ -137,6 +138,20 @@ end;
 function NotesLoad(): Boolean;
 var
   nameBuf: array[0..15] of UInt8;
+begin
+  FillChar(nameBuf, SizeOf(nameBuf), 0);
+  NotesFillFileName(DelSafeMakeSpan_UInt8(@((nameBuf)[0]), PtrUInt(Length(nameBuf))));
+  if (not NotesLoadFile(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((nameBuf)[0]), PtrUInt(Length(nameBuf))), Int64(0), Int64(9), PChar('notes'#0), 261))) then
+  begin
+    NotesSetStatus(PChar('notes.txt not found'#0), true);
+    Exit(false);
+  end;
+  NotesSetStatus(PChar('Loaded notes.txt'#0), false);
+  Exit(true);
+end;
+
+function NotesLoadFile(const pathSpan: TDelSafeSpan_UInt8): Boolean;
+var
   node: Int32;
   nRead: PtrUInt;
   i: Int32;
@@ -144,12 +159,10 @@ var
   line: Int32;
   col: Int32;
 begin
-  FillChar(nameBuf, SizeOf(nameBuf), 0);
-  NotesFillFileName(DelSafeMakeSpan_UInt8(@((nameBuf)[0]), PtrUInt(Length(nameBuf))));
-  node := VfsFindBySpan(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((nameBuf)[0]), PtrUInt(Length(nameBuf))), Int64(0), Int64(9), PChar('notes'#0), 213));
-  if (node < 0) then
+  node := VfsFindBySpan(pathSpan);
+  if ((node < 0) or VfsIsDir(node)) then
   begin
-    NotesSetStatus(PChar('notes.txt not found'#0), true);
+    NotesSetStatus(PChar('File not found'#0), true);
     Exit(false);
   end;
   // unsafe block
@@ -201,7 +214,7 @@ begin
   NotesCurCol := 0;
   NotesScroll := 0;
   NotesDirty := false;
-  NotesSetStatus(PChar('Loaded notes.txt'#0), false);
+  NotesSetStatus(PChar('Opened file.'#0), false);
   Exit(true);
 end;
 
@@ -237,7 +250,7 @@ begin
   NotesFillFileName(DelSafeMakeSpan_UInt8(@((nameBuf)[0]), PtrUInt(Length(nameBuf))));
   // unsafe block
   begin
-    res := VfsCreateAndWrite(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((nameBuf)[0]), PtrUInt(Length(nameBuf))), Int64(0), Int64(9), PChar('notes'#0), 188), PUInt8(PtrUInt(PtrUInt((@NotesIoBuf[0])))), PtrUInt(total));
+    res := VfsCreateAndWrite(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((nameBuf)[0]), PtrUInt(Length(nameBuf))), Int64(0), Int64(9), PChar('notes'#0), 189), PUInt8(PtrUInt(PtrUInt((@NotesIoBuf[0])))), PtrUInt(total));
   end;
   if (res >= 0) then
   begin
@@ -601,7 +614,7 @@ begin
   i := 0;
   while ((s[i] <> #0) and (i < Int32(outBuf.len))) do
   begin
-    DelSafeSpanAt_UInt8(outBuf, PtrUInt(i), PChar('notes'#0), 137)^ := UInt8(Ord(s[i]));
+    DelSafeSpanAt_UInt8(outBuf, PtrUInt(i), PChar('notes'#0), 138)^ := UInt8(Ord(s[i]));
     i := (i + 1);
   end;
 end;

@@ -19,7 +19,7 @@
 #endif
 #endif
 
-static const int32_t TARFS_MAX_FILES = 64;
+static const int32_t TARFS_MAX_FILES = 96;
 
 typedef struct TTarHeader TTarHeader;
 typedef TTarHeader* PTTarHeader;

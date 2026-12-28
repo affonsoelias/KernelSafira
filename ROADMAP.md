@@ -77,49 +77,45 @@ Kernel_Safira/
 │   │   ├── heap.dels            # Kernel Heap (GetMem/FreeMem with split and coalescing)
 │   │   └── vmm.dels             # 4 KB VMM, shared MMIO PD, per-process CR3 spaces
 │   ├── fs/
-│   │   ├── vfs.dels             # Hierarchical VFS (64 nodes, files/dirs, rename, C-ABI VfsOps)
-│   │   ├── tarfs.dels           # POSIX USTAR (512 B) InitRD reader via Multiboot module
+│   │   ├── vfs.dels             # Hierarchical VFS (128 nodes, sys/assoc.db, magic bytes, VfsOps)
+│   │   ├── tarfs.dels           # POSIX USTAR InitRD reader (96 entries, read-only)
 │   │   ├── diskfs.dels          # SafiraFS v2 (SAFF, 32 entries, subdirs, 32 KB/file, 8-slot cache)
-│   │   └── elf64.dels           # ELF64 loader (per-process CR3, PT_LOAD, args, 96 KB max)
+│   │   └── elf64.dels           # ELF64 loader (per-process CR3, PT_LOAD, args, 256 KB max)
 │   ├── ipc/
 │   │   └── pipe.dels            # Shared IPC pipes (8 x 256 B ring buffers + SpinLock)
-│   ├── gui/
-│   │   └── wm.dels              # Double-buffered Safira Window Compositor (drag/focus/taskbar)
+│   ├── gui/                     # 12 desktop modules (wm, files, ide, settings, browser, ...)
+│   │   ├── wm.dels              # Double-buffered Compositor, WM_CTX_FILES, WmLaunchElf
+│   │   └── files.dels           # File Manager, /trash, 5-char color badges, Open With
 │   ├── net/
-│   │   ├── net.dels             # Ethernet II, ARP cache, IPv4 routing, ICMP, UDP
+│   │   ├── firewall.dels        # 16-rule packet firewall (FW_DIR_FWD=3) + 32-slot capture ring
+│   │   ├── net.dels             # Dual-NIC ARP/IPv4/ICMP/UDP, Multiboot -append, L3 forwarding
 │   │   ├── dns.dels             # DNS client (10.0.2.3:53, CNAME + 0xC0 compression)
-│   │   └── tcp.dels             # Minimal TCP state machine + HTTP/1.0 GET client
+│   │   └── tcp.dels             # Minimal HTTP/1.0 client + 12-slot TCP socket table (ownerTid)
 │   ├── sched/
 │   │   ├── spinlock.dels        # Freestanding & SMP SpinLock (atomics + fences)
-│   │   ├── sched.dels           # SMP TCBs, FPU/SSE FXSAVE/FXRSTOR, per-process FDs, sbrk, reap
-│   │   └── syscall.dels         # int 0x80 syscall dispatcher (syscalls 1..23)
+│   │   ├── sched.dels           # SMP TCBs, FPU/SSE, FDs, sbrk, #BP/#DB TASK_STOPPED
+│   │   └── syscall.dels         # int 0x80 syscall dispatcher (syscalls 1..44, WNOHANG)
 │   ├── shell/
-│   │   └── shell.dels           # Interactive shell (33 commands, cwd, | and >)
-│   └── kernel.dels              # Kernel entry point (kmain), Phase 4–21 self-tests, DelSafePanic
-├── user/
-│   ├── hello.s                  # Real ELF64 Ring 3 assembly program (.text/.rodata/.bss)
-│   ├── crt0.s                   # Startup stub + syscalls 1..23 + SSE/Float64 helpers
-│   ├── user.ld                  # User linker script (base 0x40000000, 4 KB page alignment)
-│   ├── libuser.dels             # Ring 3 syscall wrappers + DelSafePanic
-│   ├── fib.dels                 # DelSafe Ring 3 Fibonacci demo (fib(10)=55)
-│   ├── shell_user.dels          # Mini interactive Ring 3 shell
-│   ├── pipe_prod.dels           # IPC pipe producer demo
-│   ├── pipe_cons.dels           # IPC pipe consumer demo
-│   ├── edit.dels                # Full-screen Ring 3 visual editor (Ctrl+S / Ctrl+Q)
-│   ├── delscc.dels              # Native single-pass Mini-DelSafe -> x86_64 ELF64 compiler
-│   ├── gfx_demo.dels            # Ring 3 graphics demo (SYS_FB_INFO / SYS_FB_BLIT)
-│   ├── posix_demo.dels          # Ring 3 POSIX demo (sbrk/open/read/write/stat/spawn/waitpid)
-│   ├── fpu_demo.dels            # Ring 3 SSE/Float64 + FXSAVE/FXRSTOR isolation test
-│   └── top.dels                 # Ring 3 live system monitor (SYS_SYSINFO)
-├── initrd/                      # InitRD assets (+ demo.dels + 11 user ELFs) -> build/initrd.tar
+│   │   └── shell.dels           # Interactive shell (60 commands, history, scrollback, | and >)
+│   └── kernel.dels              # kmain, Phase 4–51 self-tests, DelSafePanic
+├── user/                        # 14 built-in Ring 3 ELF64 binaries + runtime
+│   ├── hello.s · crt0.s · user.ld · libuser.dels
+│   ├── delscc.dels · sasm.dels · slink.dels        # Native DelSafe/ASM/.sobj toolchain
+│   ├── fib.dels · shell_user.dels · pipe_prod.dels · pipe_cons.dels
+│   └── edit.dels · snake.dels · gfx_demo.dels · posix_demo.dels · fpu_demo.dels · top.dels
+├── initrd/                      # Native delscc apps, .svc units, repo.db (23), assoc.db, assets
+├── docs/                        # Diataxis docs (guide/, architecture/, reference/, labs/)
 ├── generated/                   # DelSafe-generated Pascal units (.pas)
 ├── generated_c/                 # DelSafe-generated C99 sources/headers (.h/.c)
 ├── build/                       # Compiled binaries (.o, .ppu, kernel64.elf, kernel.elf)
 ├── tests/
-│   └── expected_serial.log      # Serial output baseline for QEMU regression
+│   └── expected_serial.log      # Golden COM1 serial output baseline (Phases 1–51)
 ├── scripts/
-│   ├── build.ps1                # GAS Intel + delsafec + ppcx64/clang + ld + objcopy
-│   └── run.ps1                  # QEMU runner (includes headless -Test flag)
+│   ├── build.ps1 · build.sh     # Dual-backend build pipeline (Windows / Linux / macOS)
+│   ├── run.ps1 · run.sh         # Interactive QEMU or 2-boot regression test runner
+│   └── cyberrange.ps1 · cyberrange.sh # 1-command 3-VM Red <-> Router/FW <-> Blue launcher
+├── CHANGELOG.md
+├── CONTRIBUTING.md
 ├── ROADMAP.md
 └── README.md
 ```
@@ -390,17 +386,24 @@ Kernel_Safira/
 - [x] Built **`shash.elf`** (`initrd/shash.dels`): FIPS 180-4 SHA-256 (`sha256`, `file`), salted SHA-256 (`salt`), repeating-key `xor`, and RFC 8439 `chacha20` cipher utility.
 - [x] Built structured **`SafiraFS v2`** database **`safira_db.elf`** (`initrd/safira_db.dels`, `users`/`messages` tables) supporting selectable `plain` vs. `sha256` (salted) authentication modes, added `shash`/`db` shell commands (`51` total), registered both in `initrd/repo.db` (`18` packages), and verified via `RunPhase47SelfTests` with zero PMM leaks.
 
-### Phase 48 (`v5.5`): Target Services (`.svc`) — HTTP Server, Mail Server & Honeypot
-- [ ] Build `safirad.elf`-supervised target daemons: **`safira_httpd.elf`** (port `80`, `GET`/`POST`, lab mode for path traversal & flood testing), **`safira_maild.elf`** (cleartext SMTP `25` / POP3 `110` backed by `safira_db`), and **`honeypot.elf`** (decoy Telnet `23` / fake SSH `2222`).
+### Phase 48 (`v5.5`): Target Services (`.svc`) — HTTP Server, Mail Server & Honeypot [COMPLETED]
+- [x] Built `safirad.elf`-supervised target daemons: **`safira_httpd.elf`** (`initrd/safira_httpd.dels`, port `80`, `GET`/`POST /login`, `--lab` path traversal vs. safe `403`, `index.html`), **`safira_maild.elf`** (`initrd/safira_maild.dels`, cleartext SMTP `25` / POP3 `110` backed by `safira_db`), and **`honeypot.elf`** (`initrd/honeypot.dels`, decoy Telnet `23` / fake SSH `2222`).
+- [x] Added TCP socket owner tracking (`ownerTid` + `TcpCloseByOwner` on `SYS_EXIT`/`SYS_KILL`), raised `TARFS_MAX_FILES=96`/`VFS_MAX_NODES=128`/`TCP_MAX_SOCKS=12`, widened `snc.elf` client payloads, added `httpd`/`maild`/`honeypot` shell commands (`54` total) and `repo.db` packages (`21` total), and verified via `RunPhase48SelfTests` with zero PMM leaks.
 
-### Phase 49 (`v5.6`): Blue Team SOC — Mini IDS / Fail2Ban (`safira_ids.elf`) & Log Aggregator (`safira_audit.elf`)
-- [ ] Build **`safira_ids.elf`** (`.svc` daemon detecting port scans and floods from firewall ring logs, logging to `sys/ids.log`, playing AC97 alert chime, and optionally injecting automatic `DENY` rules).
-- [ ] Build **`safira_audit.elf`** unifying `safirad`, `firewall`, `httpd`, `av`, and `ids` logs into one incident-response view.
+### Phase 49 (`v5.6`): Blue Team SOC — Mini IDS / Fail2Ban (`safira_ids.elf`) & Log Aggregator (`safira_audit.elf`) [COMPLETED]
+- [x] Built **`safira_ids.elf`** (`initrd/safira_ids.dels` + `initrd/ids.svc`): detects `PORTSCAN`, `FLOOD`, `HONEYPOT_HIT`, and `WEB_ATTACK`, logs to `sys/ids.log`, plays AC97 alert chime, and supports `--ban` Fail2Ban auto-injection into the kernel firewall (with loopback TCP SYN capture in `src/net/tcp.dels`).
+- [x] Built **`safira_audit.elf`** (`initrd/safira_audit.dels`): aggregates firewall drops plus `service`, `httpd`, `mail`, `honeypot`, `av`, and `ids` logs (`summary`/`dump`/`report` -> `sys/audit_report.txt`), added `ids`/`audit` shell commands (`56` total) and `repo.db` packages (`23` total), and verified via `RunPhase49SelfTests` with zero PMM leaks.
 
-### Phase 50 (`v6.0`): Multi-VM Cyber Range & Dual-NIC L3 Router/Firewall
-- [ ] Parse Multiboot `-append` (`ip=`, `mask=`, `gw=`, `role=red|blue|router`) for single-binary multi-role boots.
-- [ ] Generalize `src/drivers/e1000.dels` to Dual-NIC (`eth0`/`eth1`) with per-NIC ARP and IPv4 Forwarding (`TTL` decrement + `FW_DIR_FWD` hook in `src/net/firewall.dels`).
-- [ ] Ship `scripts/cyberrange.ps1` and `scripts/cyberrange.sh` (1-command `Red <-> Router/FW <-> Blue` QEMU topology + host `hostfwd`) and a Red vs. Blue lab guide.
+### Phase 50 (`v6.0`): Multi-VM Cyber Range & Dual-NIC L3 Router/Firewall [COMPLETED]
+- [x] Parsed Multiboot `-append` (`ip=`, `mask=`, `gw=`, `dns=`, `ip1=`, `mask1=`, `role=red|blue|router`, `fwd=1|0`) in `src/mm/multiboot.dels` and `src/net/net.dels` for single-binary multi-role boots.
+- [x] Generalized `src/drivers/e1000.dels` to Dual-NIC (`eth0`/`eth1`) with per-NIC ARP cache and L3 IPv4 Forwarding (`TTL` decrement, checksum recalculation, `FW_DIR_FWD` hook in `src/net/firewall.dels`), plus the `router` shell command (`57` total).
+- [x] Shipped `scripts/cyberrange.ps1`, `scripts/cyberrange.sh` (1-command `Red <-> Router/FW <-> Blue` QEMU topology + optional `hostfwd`), and `docs/labs/cyber-range.md`, verified via `RunPhase50SelfTests` with zero PMM leaks.
+
+### Phase 51 (`v6.1`): File Extensions, Configurable Associations (`sys/assoc.db`), `open` & Magic-Byte `file` Inspector [COMPLETED]
+- [x] Added a configurable extension-to-app registry (`src/fs/vfs.dels`, default `initrd/assoc.db` / persistent `sys/assoc.db`, `assoc` shell command) mapping `.dels`/`.s` → DelSafe IDE, `.html`/`.htm` → Safira Web, `.txt`/`.log`/`.cfg`/`.ini`/`.svc` → Notes, `.bmp`/`.ppm` → Image Viewer, `.wav`/`.mel` → Music Player, `.elf` → `exec`, `.sobj` → Mini Cutter, and `.db` → `safira_db`.
+- [x] Added the `open <file>` command (shell & File Manager using `sys/assoc.db`), `BrowserLoadFile` / `NotesLoadFile`, and an **"Open With..."** right-click context menu (`WM_CTX_FILES`, 6 items) in `src/gui/wm.dels`.
+- [x] Added a magic-byte **`file <path>`** inspector (`ELF64`, `SOBJ`, `BMP`, `PPM`, `WAV`, `HTML`, `ASCII`/`BINARY`) flagging extension-vs-header mismatches for forensics and security labs.
+- [x] Added color-coded 5-char extension badges (`[DIR]`, `[ELF]`, `[OBJ]`, `[DEL]`, `[ASM]`, `[IMG]`, `[AUD]`, `[WEB]`, `[SVC]`, `[DB ]`, `[LOG]`, `[TXT]`) in `src/gui/files.dels` (`60` shell commands total).
 
 ### DelSafe Tooling Improvements (Linter Rule `L007`) [COMPLETED]
 - [x] `L007` (`ptr-from-addr-style`) checking integer-to-raw-pointer conversions (`PtrFromAddr<T>(addr)` vs `addr as ^T`) with 3-level hierarchy (`--ptr-style`, `@allow(ptr-from-addr-style)`, `lint.overrides`, global `lint.ptr_from_addr_style`) and `--fix` support.

@@ -1,0 +1,6 @@
+name=honeypot
+exec=bin/honeypot.elf
+args=
+autostart=1
+restart=always
+depends=

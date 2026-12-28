@@ -12,8 +12,10 @@ const
     FILES_ACT_OPEN_TRASH = 1;
     FILES_ACT_RUN_CMD    = 2;
     FILES_ACT_OPEN_IDE   = 3;
-    FILES_ACT_OPEN_IMG   = 4;
-    FILES_ACT_OPEN_MEL   = 5;
+    FILES_ACT_OPEN_IMG     = 4;
+    FILES_ACT_OPEN_MEL     = 5;
+    FILES_ACT_OPEN_BROWSER = 6;
+    FILES_ACT_OPEN_NOTES   = 7;
 
     FILES_MODE_BROWSE    = 0;
     FILES_MODE_NEWDIR    = 1;
@@ -35,7 +37,10 @@ function FilesGetMode return Int32;
 function FilesGetPendingCmd(outBuf: Span<UInt8>) return Int32;
 function TrashGetEntryCount return Int32;
 procedure FilesCopySelectedPath;
+procedure FilesSelectFullPath(pathSpan: Span<UInt8>);
 function FilesEnterOrOpenSelected return Int32;
+function FilesOpenSelectedWith(appId: UInt8) return Int32;
+function FilesInspectSelected return Int32;
 procedure FilesDeleteSelected;
 
 implementation
@@ -625,12 +630,84 @@ begin
     FilesPendingCmdLen := pos;
 end FilesSetPendingCmd;
 
+function FilesOpenSelectedWith(appId: UInt8) return Int32 is
+var
+    nodeIdx: Int32;
+    nameBuf: array[64] of UInt8 := Default(array[64] of UInt8);
+    nLen: Int32;
+begin
+    if (FilesEntryCount <= 0) or (FilesSelected < 0) or (FilesSelected >= FilesEntryCount) then
+        return FILES_ACT_NONE;
+    end if;
+    nodeIdx := FilesEntryIdx[FilesSelected];
+    if VfsIsDir(nodeIdx) then
+        return FILES_ACT_NONE;
+    end if;
+    nLen := VfsGetNodeName(nodeIdx, SpanFromArray(nameBuf));
+    if nLen <= 0 then
+        return FILES_ACT_NONE;
+    end if;
+
+    if appId = VFS_ASSOC_EXEC then
+        FilesSetPendingCmd("exec ", SpanFromArray(nameBuf), nLen);
+        FilesSetStatus("Running ELF in Terminal.");
+        return FILES_ACT_RUN_CMD;
+    else if appId = VFS_ASSOC_CUTTER then
+        FilesSetPendingCmd("cutter info ", SpanFromArray(nameBuf), nLen);
+        FilesSetStatus("Inspecting in Mini Cutter.");
+        return FILES_ACT_RUN_CMD;
+    else if appId = VFS_ASSOC_IMG then
+        FilesSetPendingCmd("", SpanFromArray(nameBuf), nLen);
+        FilesSetStatus("Opened in Image Viewer.");
+        return FILES_ACT_OPEN_IMG;
+    else if appId = VFS_ASSOC_PLAYER then
+        FilesSetPendingCmd("", SpanFromArray(nameBuf), nLen);
+        FilesSetStatus("Playing in Music Player.");
+        return FILES_ACT_OPEN_MEL;
+    else if appId = VFS_ASSOC_BROWSER then
+        FilesSetPendingCmd("", SpanFromArray(nameBuf), nLen);
+        FilesSetStatus("Opened in Safira Web.");
+        return FILES_ACT_OPEN_BROWSER;
+    else if appId = VFS_ASSOC_NOTES then
+        FilesSetPendingCmd("", SpanFromArray(nameBuf), nLen);
+        FilesSetStatus("Opened in Notes.");
+        return FILES_ACT_OPEN_NOTES;
+    else if appId = VFS_ASSOC_DB then
+        FilesSetPendingCmd("cat ", SpanFromArray(nameBuf), nLen);
+        FilesSetStatus("Viewing DB in Terminal.");
+        return FILES_ACT_RUN_CMD;
+    end if;
+    FilesSetPendingCmd("", SpanFromArray(nameBuf), nLen);
+    FilesSetStatus("Opened in DelSafe IDE.");
+    return FILES_ACT_OPEN_IDE;
+end FilesOpenSelectedWith;
+
+function FilesInspectSelected return Int32 is
+var
+    nodeIdx: Int32;
+    nameBuf: array[64] of UInt8 := Default(array[64] of UInt8);
+    nLen: Int32;
+begin
+    if (FilesEntryCount <= 0) or (FilesSelected < 0) or (FilesSelected >= FilesEntryCount) then
+        return FILES_ACT_NONE;
+    end if;
+    nodeIdx := FilesEntryIdx[FilesSelected];
+    nLen := VfsGetNodeName(nodeIdx, SpanFromArray(nameBuf));
+    if nLen <= 0 then
+        return FILES_ACT_NONE;
+    end if;
+    FilesSetPendingCmd("file ", SpanFromArray(nameBuf), nLen);
+    FilesSetStatus("Inspecting file header.");
+    return FILES_ACT_RUN_CMD;
+end FilesInspectSelected;
+
 function FilesEnterOrOpenSelected return Int32 is
 var
     nodeIdx: Int32;
     nameBuf: array[64] of UInt8 := Default(array[64] of UInt8);
     nLen: Int32;
     i: Int32;
+    appId: UInt8;
 begin
     if (FilesEntryCount <= 0) or (FilesSelected < 0) or (FilesSelected >= FilesEntryCount) then
         return FILES_ACT_NONE;
@@ -655,22 +732,8 @@ begin
         return FILES_ACT_NONE;
     end if;
 
-    if FilesEndsWithElf(SpanFromArray(nameBuf), nLen) then
-        FilesSetPendingCmd("exec ", SpanFromArray(nameBuf), nLen);
-        FilesSetStatus("Running ELF in Terminal.");
-        return FILES_ACT_RUN_CMD;
-    else if FilesEndsWithImg(SpanFromArray(nameBuf), nLen) then
-        FilesSetPendingCmd("", SpanFromArray(nameBuf), nLen);
-        FilesSetStatus("Opened in Image Viewer.");
-        return FILES_ACT_OPEN_IMG;
-    else if FilesEndsWithMel(SpanFromArray(nameBuf), nLen) then
-        FilesSetPendingCmd("", SpanFromArray(nameBuf), nLen);
-        FilesSetStatus("Playing in Music Player.");
-        return FILES_ACT_OPEN_MEL;
-    end if;
-    FilesSetPendingCmd("", SpanFromArray(nameBuf), nLen);
-    FilesSetStatus("Opened in DelSafe IDE.");
-    return FILES_ACT_OPEN_IDE;
+    appId := VfsAssocLookup(SubSpan(SpanFromArray(nameBuf), 0, nLen));
+    return FilesOpenSelectedWith(appId);
 end FilesEnterOrOpenSelected;
 
 procedure FilesCommitInput is
@@ -879,9 +942,32 @@ begin
             end if;
             FbFillRect(wx + 2, rowY, ww - FM_SB_W - 6, FM_ROW_H, rowBg);
 
+            nLen := VfsGetNodeName(nodeIdx, SpanFromArray(nameBuf));
             if VfsIsDir(nodeIdx) then
                 tagCol := FM_AMBER;
                 FbDrawText(wx + 8, rowY, "[DIR]", tagCol, rowBg);
+            else if FilesEndsWithElf(SpanFromArray(nameBuf), nLen) then
+                FbDrawText(wx + 8, rowY, "[ELF]", $00F87171, rowBg);
+            else if (nLen >= 5) and (nameBuf[nLen - 5] = 46) and (nameBuf[nLen - 4] = 100) and (nameBuf[nLen - 3] = 101) and (nameBuf[nLen - 2] = 108) and (nameBuf[nLen - 1] = 115) then
+                FbDrawText(wx + 8, rowY, "[DEL]", FM_CYAN, rowBg);
+            else if (nLen >= 5) and (nameBuf[nLen - 5] = 46) and (nameBuf[nLen - 4] = 115) and (nameBuf[nLen - 3] = 111) and (nameBuf[nLen - 2] = 98) and (nameBuf[nLen - 1] = 106) then
+                FbDrawText(wx + 8, rowY, "[OBJ]", $00FB923C, rowBg);
+            else if (nLen >= 2) and (nameBuf[nLen - 2] = 46) and (nameBuf[nLen - 1] = 115) then
+                FbDrawText(wx + 8, rowY, "[ASM]", $00C084FC, rowBg);
+            else if FilesEndsWithImg(SpanFromArray(nameBuf), nLen) then
+                FbDrawText(wx + 8, rowY, "[IMG]", $00F472B6, rowBg);
+            else if FilesEndsWithMel(SpanFromArray(nameBuf), nLen) then
+                FbDrawText(wx + 8, rowY, "[AUD]", $002DD4BF, rowBg);
+            else if (nLen >= 5) and (nameBuf[nLen - 5] = 46) and (nameBuf[nLen - 4] = 104) and (nameBuf[nLen - 3] = 116) and (nameBuf[nLen - 2] = 109) and (nameBuf[nLen - 1] = 108) then
+                FbDrawText(wx + 8, rowY, "[WEB]", $0060A5FA, rowBg);
+            else if (nLen >= 4) and (nameBuf[nLen - 4] = 46) and (nameBuf[nLen - 3] = 115) and (nameBuf[nLen - 2] = 118) and (nameBuf[nLen - 1] = 99) then
+                FbDrawText(wx + 8, rowY, "[SVC]", FM_GREEN, rowBg);
+            else if (nLen >= 3) and (nameBuf[nLen - 3] = 46) and (nameBuf[nLen - 2] = 100) and (nameBuf[nLen - 1] = 98) then
+                FbDrawText(wx + 8, rowY, "[DB ]", FM_AMBER, rowBg);
+            else if (nLen >= 4) and (nameBuf[nLen - 4] = 46) and (nameBuf[nLen - 3] = 108) and (nameBuf[nLen - 2] = 111) and (nameBuf[nLen - 1] = 103) then
+                FbDrawText(wx + 8, rowY, "[LOG]", $00FACC15, rowBg);
+            else if (nLen >= 4) and (nameBuf[nLen - 4] = 46) and (nameBuf[nLen - 3] = 116) and (nameBuf[nLen - 2] = 120) and (nameBuf[nLen - 1] = 116) then
+                FbDrawText(wx + 8, rowY, "[TXT]", FM_TEXT_FG, rowBg);
             else if VfsIsWritable(nodeIdx) then
                 tagCol := FM_GREEN;
                 FbDrawText(wx + 8, rowY, "[RW ]", tagCol, rowBg);
@@ -889,8 +975,6 @@ begin
                 tagCol := FM_TEXT_DIM;
                 FbDrawText(wx + 8, rowY, "[RO ]", tagCol, rowBg);
             end if;
-
-            nLen := VfsGetNodeName(nodeIdx, SpanFromArray(nameBuf));
             if FilesCwdLen > 0 then
                 dispStart := FilesCwdLen + 1;
             else

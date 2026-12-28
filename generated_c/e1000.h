@@ -21,6 +21,7 @@
 #endif
 #endif
 
+static const int32_t E1000_MAX_NICS = 2;
 static const int32_t E1000_NUM_RX_DESC = 32;
 static const int32_t E1000_NUM_TX_DESC = 8;
 static const int32_t E1000_BUF_SIZE = 2048;
@@ -58,6 +59,13 @@ typedef struct { uint8_t* ptr; size_t len; } DelSafeSpan_UInt8;
 #endif
 bool E1000VerifyLayout(void);
 void E1000Init(void);
+int32_t E1000GetNicCount(void);
+bool E1000IsNicPresent(int32_t nicIdx);
+void E1000GetNicMac(int32_t nicIdx, DelSafeSpan_UInt8 outMac);
+bool E1000SendPacketOn(int32_t nicIdx, uintptr_t srcAddr, uintptr_t len);
+uintptr_t E1000PollRxOn(int32_t nicIdx, uintptr_t dstAddr, uintptr_t maxLen);
+uint64_t E1000GetNicTxCount(int32_t nicIdx);
+uint64_t E1000GetNicRxCount(int32_t nicIdx);
 bool E1000IsPresent(void);
 void E1000GetMac(DelSafeSpan_UInt8 outMac);
 bool E1000SendPacket(uintptr_t srcAddr, uintptr_t len);

@@ -24,6 +24,12 @@ type
     prevAddr: PtrUInt;
   end;
 
+  PDelSafeSpanElem_UInt8 = ^UInt8;
+  TDelSafeSpan_UInt8 = record
+    ptr: PDelSafeSpanElem_UInt8;
+    len: PtrUInt;
+  end;
+
 
 function HeapBlock(const A_magic: UInt32; const A_isFree: UInt32; const A_size: PtrUInt; const A_nextAddr: PtrUInt; const A_prevAddr: PtrUInt): THeapBlock;
 
@@ -40,6 +46,8 @@ implementation
 var
   HeapHeadAddr: PtrUInt;
 
+procedure DelSafePanic(const msg: PChar; const file_name: PChar; const line: Int32); cdecl; external name 'DelSafePanic';
+
 function HeapHeaderSize(): PtrUInt; forward;
 function HeapAlign16(const n: PtrUInt): PtrUInt; forward;
 function HeapExpand(const minPayload: PtrUInt): PtrUInt; forward;
@@ -51,6 +59,30 @@ begin
   Result.size := A_size;
   Result.nextAddr := A_nextAddr;
   Result.prevAddr := A_prevAddr;
+end;
+
+function DelSafeMakeSpan_UInt8(const p: PDelSafeSpanElem_UInt8; const n: PtrUInt): TDelSafeSpan_UInt8;
+begin
+  Result.ptr := p;
+  Result.len := n;
+end;
+
+function DelSafeSpanAt_UInt8(const s: TDelSafeSpan_UInt8; const idx: PtrUInt; const f: PChar; const ln: Int32): PDelSafeSpanElem_UInt8;
+begin
+  if idx >= s.len then
+    DelSafePanic(PChar('Span index out of bounds'#0), f, ln);
+  Result := PDelSafeSpanElem_UInt8(PtrUInt(s.ptr) + idx * SizeOf(UInt8));
+end;
+
+function DelSafeSubSpan_UInt8(const s: TDelSafeSpan_UInt8; const startIdx: Int64; const subLen: Int64; const f: PChar; const ln: Int32): TDelSafeSpan_UInt8;
+begin
+  if (startIdx < 0) or (subLen < 0) or (PtrUInt(startIdx) > s.len) or (PtrUInt(subLen) > (s.len - PtrUInt(startIdx))) then
+    DelSafePanic(PChar('SubSpan out of bounds'#0), f, ln);
+  if subLen > 0 then
+    Result.ptr := PDelSafeSpanElem_UInt8(PtrUInt(s.ptr) + PtrUInt(startIdx) * SizeOf(UInt8))
+  else
+    Result.ptr := nil;
+  Result.len := PtrUInt(subLen);
 end;
 
 procedure HeapInit();

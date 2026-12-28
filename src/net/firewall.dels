@@ -12,6 +12,7 @@ const
     FW_DIR_ANY        = 0;
     FW_DIR_IN         = 1;
     FW_DIR_OUT        = 2;
+    FW_DIR_FWD        = 3;
 
     FW_PROTO_ANY      = 0;
     FW_PROTO_ICMP     = 1;
@@ -214,7 +215,7 @@ function FwAddRule(dir: UInt8; proto: UInt8; action: UInt8; ip0: UInt8; ip1: UIn
 var
     i: Int32;
 begin
-    if dir > FW_DIR_OUT then
+    if dir > FW_DIR_FWD then
         return -1;
     end if;
     if action > FW_ACT_DENY then

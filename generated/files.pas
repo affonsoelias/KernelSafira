@@ -16,6 +16,8 @@ const
   FILES_ACT_OPEN_IDE = 3;
   FILES_ACT_OPEN_IMG = 4;
   FILES_ACT_OPEN_MEL = 5;
+  FILES_ACT_OPEN_BROWSER = 6;
+  FILES_ACT_OPEN_NOTES = 7;
   FILES_MODE_BROWSE = 0;
   FILES_MODE_NEWDIR = 1;
   FILES_MODE_NEWFILE = 2;
@@ -52,7 +54,10 @@ function FilesGetMode(): Int32;
 function FilesGetPendingCmd(const outBuf: TDelSafeSpan_UInt8): Int32;
 function TrashGetEntryCount(): Int32;
 procedure FilesCopySelectedPath();
+procedure FilesSelectFullPath(const pathSpan: TDelSafeSpan_UInt8);
 function FilesEnterOrOpenSelected(): Int32;
+function FilesOpenSelectedWith(const appId: UInt8): Int32;
+function FilesInspectSelected(): Int32;
 procedure FilesDeleteSelected();
 
 implementation
@@ -112,7 +117,6 @@ procedure FilesDrawBtn(const bx: Int32; const by: Int32; const bw: Int32; const 
 function FilesIsTrashRoot(const nameBuf: TDelSafeSpan_UInt8; const nLen: Int32): Boolean; forward;
 function FilesIsDirectChild(const nameBuf: TDelSafeSpan_UInt8; const nLen: Int32): Boolean; forward;
 function FilesBuildPathInCwd(const nameBuf: TDelSafeSpan_UInt8; const nameLen: Int32; const outBuf: TDelSafeSpan_UInt8): Int32; forward;
-procedure FilesSelectFullPath(const pathSpan: TDelSafeSpan_UInt8); forward;
 procedure FilesGoUp(); forward;
 function FilesEndsWithElf(const nameBuf: TDelSafeSpan_UInt8; const nLen: Int32): Boolean; forward;
 function FilesEndsWithImg(const nameBuf: TDelSafeSpan_UInt8; const nLen: Int32): Boolean; forward;
@@ -338,6 +342,7 @@ begin
         rowBg := FM_BG;
       end;
       FbFillRect((wx + 2), rowY, ((ww - FM_SB_W) - 6), FM_ROW_H, rowBg);
+      nLen := VfsGetNodeName(nodeIdx, DelSafeMakeSpan_UInt8(@((nameBuf)[0]), PtrUInt(Length(nameBuf))));
       if VfsIsDir(nodeIdx) then
       begin
         tagCol := FM_AMBER;
@@ -345,18 +350,94 @@ begin
       end
       else
       begin
-        if VfsIsWritable(nodeIdx) then
+        if FilesEndsWithElf(DelSafeMakeSpan_UInt8(@((nameBuf)[0]), PtrUInt(Length(nameBuf))), nLen) then
         begin
-          tagCol := FM_GREEN;
-          FbDrawText((wx + 8), rowY, PChar('[RW ]'#0), tagCol, rowBg);
+          FbDrawText((wx + 8), rowY, PChar('[ELF]'#0), $00F87171, rowBg);
         end
         else
         begin
-          tagCol := FM_TEXT_DIM;
-          FbDrawText((wx + 8), rowY, PChar('[RO ]'#0), tagCol, rowBg);
+          if ((((((nLen >= 5) and (nameBuf[(nLen - 5)] = 46)) and (nameBuf[(nLen - 4)] = 100)) and (nameBuf[(nLen - 3)] = 101)) and (nameBuf[(nLen - 2)] = 108)) and (nameBuf[(nLen - 1)] = 115)) then
+          begin
+            FbDrawText((wx + 8), rowY, PChar('[DEL]'#0), FM_CYAN, rowBg);
+          end
+          else
+          begin
+            if ((((((nLen >= 5) and (nameBuf[(nLen - 5)] = 46)) and (nameBuf[(nLen - 4)] = 115)) and (nameBuf[(nLen - 3)] = 111)) and (nameBuf[(nLen - 2)] = 98)) and (nameBuf[(nLen - 1)] = 106)) then
+            begin
+              FbDrawText((wx + 8), rowY, PChar('[OBJ]'#0), $00FB923C, rowBg);
+            end
+            else
+            begin
+              if (((nLen >= 2) and (nameBuf[(nLen - 2)] = 46)) and (nameBuf[(nLen - 1)] = 115)) then
+              begin
+                FbDrawText((wx + 8), rowY, PChar('[ASM]'#0), $00C084FC, rowBg);
+              end
+              else
+              begin
+                if FilesEndsWithImg(DelSafeMakeSpan_UInt8(@((nameBuf)[0]), PtrUInt(Length(nameBuf))), nLen) then
+                begin
+                  FbDrawText((wx + 8), rowY, PChar('[IMG]'#0), $00F472B6, rowBg);
+                end
+                else
+                begin
+                  if FilesEndsWithMel(DelSafeMakeSpan_UInt8(@((nameBuf)[0]), PtrUInt(Length(nameBuf))), nLen) then
+                  begin
+                    FbDrawText((wx + 8), rowY, PChar('[AUD]'#0), $002DD4BF, rowBg);
+                  end
+                  else
+                  begin
+                    if ((((((nLen >= 5) and (nameBuf[(nLen - 5)] = 46)) and (nameBuf[(nLen - 4)] = 104)) and (nameBuf[(nLen - 3)] = 116)) and (nameBuf[(nLen - 2)] = 109)) and (nameBuf[(nLen - 1)] = 108)) then
+                    begin
+                      FbDrawText((wx + 8), rowY, PChar('[WEB]'#0), $0060A5FA, rowBg);
+                    end
+                    else
+                    begin
+                      if (((((nLen >= 4) and (nameBuf[(nLen - 4)] = 46)) and (nameBuf[(nLen - 3)] = 115)) and (nameBuf[(nLen - 2)] = 118)) and (nameBuf[(nLen - 1)] = 99)) then
+                      begin
+                        FbDrawText((wx + 8), rowY, PChar('[SVC]'#0), FM_GREEN, rowBg);
+                      end
+                      else
+                      begin
+                        if ((((nLen >= 3) and (nameBuf[(nLen - 3)] = 46)) and (nameBuf[(nLen - 2)] = 100)) and (nameBuf[(nLen - 1)] = 98)) then
+                        begin
+                          FbDrawText((wx + 8), rowY, PChar('[DB ]'#0), FM_AMBER, rowBg);
+                        end
+                        else
+                        begin
+                          if (((((nLen >= 4) and (nameBuf[(nLen - 4)] = 46)) and (nameBuf[(nLen - 3)] = 108)) and (nameBuf[(nLen - 2)] = 111)) and (nameBuf[(nLen - 1)] = 103)) then
+                          begin
+                            FbDrawText((wx + 8), rowY, PChar('[LOG]'#0), $00FACC15, rowBg);
+                          end
+                          else
+                          begin
+                            if (((((nLen >= 4) and (nameBuf[(nLen - 4)] = 46)) and (nameBuf[(nLen - 3)] = 116)) and (nameBuf[(nLen - 2)] = 120)) and (nameBuf[(nLen - 1)] = 116)) then
+                            begin
+                              FbDrawText((wx + 8), rowY, PChar('[TXT]'#0), FM_TEXT_FG, rowBg);
+                            end
+                            else
+                            begin
+                              if VfsIsWritable(nodeIdx) then
+                              begin
+                                tagCol := FM_GREEN;
+                                FbDrawText((wx + 8), rowY, PChar('[RW ]'#0), tagCol, rowBg);
+                              end
+                              else
+                              begin
+                                tagCol := FM_TEXT_DIM;
+                                FbDrawText((wx + 8), rowY, PChar('[RO ]'#0), tagCol, rowBg);
+                              end;
+                            end;
+                          end;
+                        end;
+                      end;
+                    end;
+                  end;
+                end;
+              end;
+            end;
+          end;
         end;
       end;
-      nLen := VfsGetNodeName(nodeIdx, DelSafeMakeSpan_UInt8(@((nameBuf)[0]), PtrUInt(Length(nameBuf))));
       if (FilesCwdLen > 0) then
       begin
         dispStart := (FilesCwdLen + 1);
@@ -972,7 +1053,7 @@ begin
   end;
   for i := 0 to (n - 1) do
   begin
-    DelSafeSpanAt_UInt8(outBuf, PtrUInt(i), PChar('files'#0), 449)^ := FilesCwd[i];
+    DelSafeSpanAt_UInt8(outBuf, PtrUInt(i), PChar('files'#0), 454)^ := FilesCwd[i];
   end;
   Exit(n);
 end;
@@ -1004,7 +1085,7 @@ begin
   end;
   for i := 0 to (n - 1) do
   begin
-    DelSafeSpanAt_UInt8(outBuf, PtrUInt(i), PChar('files'#0), 479)^ := FilesPendingCmd[i];
+    DelSafeSpanAt_UInt8(outBuf, PtrUInt(i), PChar('files'#0), 484)^ := FilesPendingCmd[i];
   end;
   Exit(n);
 end;
@@ -1037,12 +1118,46 @@ begin
   end;
 end;
 
+procedure FilesSelectFullPath(const pathSpan: TDelSafeSpan_UInt8);
+var
+  i: Int32;
+  j: Int32;
+  nameBuf: array[0..63] of UInt8;
+  nLen: Int32;
+  same: Boolean;
+begin
+  FillChar(nameBuf, SizeOf(nameBuf), 0);
+  for i := 0 to (FilesEntryCount - 1) do
+  begin
+    nLen := VfsGetNodeName(FilesEntryIdx[i], DelSafeMakeSpan_UInt8(@((nameBuf)[0]), PtrUInt(Length(nameBuf))));
+    if (nLen = Int32(pathSpan.len)) then
+    begin
+      same := true;
+      for j := 0 to (nLen - 1) do
+      begin
+        if (nameBuf[j] <> DelSafeSpanAt_UInt8(pathSpan, PtrUInt(j), PChar('files'#0), 534)^) then
+        begin
+          same := false;
+          break;
+        end;
+      end;
+      if same then
+      begin
+        FilesSelected := i;
+        FilesEnsureSelectedVisible();
+        Exit;
+      end;
+    end;
+  end;
+end;
+
 function FilesEnterOrOpenSelected(): Int32;
 var
   nodeIdx: Int32;
   nameBuf: array[0..63] of UInt8;
   nLen: Int32;
   i: Int32;
+  appId: UInt8;
 begin
   FillChar(nameBuf, SizeOf(nameBuf), 0);
   if (((FilesEntryCount <= 0) or (FilesSelected < 0)) or (FilesSelected >= FilesEntryCount)) then
@@ -1071,7 +1186,32 @@ begin
     end;
     Exit(FILES_ACT_NONE);
   end;
-  if FilesEndsWithElf(DelSafeMakeSpan_UInt8(@((nameBuf)[0]), PtrUInt(Length(nameBuf))), nLen) then
+  appId := VfsAssocLookup(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((nameBuf)[0]), PtrUInt(Length(nameBuf))), Int64(0), Int64(nLen), PChar('files'#0), 735));
+  Exit(FilesOpenSelectedWith(appId));
+end;
+
+function FilesOpenSelectedWith(const appId: UInt8): Int32;
+var
+  nodeIdx: Int32;
+  nameBuf: array[0..63] of UInt8;
+  nLen: Int32;
+begin
+  FillChar(nameBuf, SizeOf(nameBuf), 0);
+  if (((FilesEntryCount <= 0) or (FilesSelected < 0)) or (FilesSelected >= FilesEntryCount)) then
+  begin
+    Exit(FILES_ACT_NONE);
+  end;
+  nodeIdx := FilesEntryIdx[FilesSelected];
+  if VfsIsDir(nodeIdx) then
+  begin
+    Exit(FILES_ACT_NONE);
+  end;
+  nLen := VfsGetNodeName(nodeIdx, DelSafeMakeSpan_UInt8(@((nameBuf)[0]), PtrUInt(Length(nameBuf))));
+  if (nLen <= 0) then
+  begin
+    Exit(FILES_ACT_NONE);
+  end;
+  if (appId = VFS_ASSOC_EXEC) then
   begin
     FilesSetPendingCmd(PChar('exec '#0), DelSafeMakeSpan_UInt8(@((nameBuf)[0]), PtrUInt(Length(nameBuf))), nLen);
     FilesSetStatus(PChar('Running ELF in Terminal.'#0));
@@ -1079,25 +1219,83 @@ begin
   end
   else
   begin
-    if FilesEndsWithImg(DelSafeMakeSpan_UInt8(@((nameBuf)[0]), PtrUInt(Length(nameBuf))), nLen) then
+    if (appId = VFS_ASSOC_CUTTER) then
     begin
-      FilesSetPendingCmd(PChar(#0), DelSafeMakeSpan_UInt8(@((nameBuf)[0]), PtrUInt(Length(nameBuf))), nLen);
-      FilesSetStatus(PChar('Opened in Image Viewer.'#0));
-      Exit(FILES_ACT_OPEN_IMG);
+      FilesSetPendingCmd(PChar('cutter info '#0), DelSafeMakeSpan_UInt8(@((nameBuf)[0]), PtrUInt(Length(nameBuf))), nLen);
+      FilesSetStatus(PChar('Inspecting in Mini Cutter.'#0));
+      Exit(FILES_ACT_RUN_CMD);
     end
     else
     begin
-      if FilesEndsWithMel(DelSafeMakeSpan_UInt8(@((nameBuf)[0]), PtrUInt(Length(nameBuf))), nLen) then
+      if (appId = VFS_ASSOC_IMG) then
       begin
         FilesSetPendingCmd(PChar(#0), DelSafeMakeSpan_UInt8(@((nameBuf)[0]), PtrUInt(Length(nameBuf))), nLen);
-        FilesSetStatus(PChar('Playing in Music Player.'#0));
-        Exit(FILES_ACT_OPEN_MEL);
+        FilesSetStatus(PChar('Opened in Image Viewer.'#0));
+        Exit(FILES_ACT_OPEN_IMG);
+      end
+      else
+      begin
+        if (appId = VFS_ASSOC_PLAYER) then
+        begin
+          FilesSetPendingCmd(PChar(#0), DelSafeMakeSpan_UInt8(@((nameBuf)[0]), PtrUInt(Length(nameBuf))), nLen);
+          FilesSetStatus(PChar('Playing in Music Player.'#0));
+          Exit(FILES_ACT_OPEN_MEL);
+        end
+        else
+        begin
+          if (appId = VFS_ASSOC_BROWSER) then
+          begin
+            FilesSetPendingCmd(PChar(#0), DelSafeMakeSpan_UInt8(@((nameBuf)[0]), PtrUInt(Length(nameBuf))), nLen);
+            FilesSetStatus(PChar('Opened in Safira Web.'#0));
+            Exit(FILES_ACT_OPEN_BROWSER);
+          end
+          else
+          begin
+            if (appId = VFS_ASSOC_NOTES) then
+            begin
+              FilesSetPendingCmd(PChar(#0), DelSafeMakeSpan_UInt8(@((nameBuf)[0]), PtrUInt(Length(nameBuf))), nLen);
+              FilesSetStatus(PChar('Opened in Notes.'#0));
+              Exit(FILES_ACT_OPEN_NOTES);
+            end
+            else
+            begin
+              if (appId = VFS_ASSOC_DB) then
+              begin
+                FilesSetPendingCmd(PChar('cat '#0), DelSafeMakeSpan_UInt8(@((nameBuf)[0]), PtrUInt(Length(nameBuf))), nLen);
+                FilesSetStatus(PChar('Viewing DB in Terminal.'#0));
+                Exit(FILES_ACT_RUN_CMD);
+              end;
+            end;
+          end;
+        end;
       end;
     end;
   end;
   FilesSetPendingCmd(PChar(#0), DelSafeMakeSpan_UInt8(@((nameBuf)[0]), PtrUInt(Length(nameBuf))), nLen);
   FilesSetStatus(PChar('Opened in DelSafe IDE.'#0));
   Exit(FILES_ACT_OPEN_IDE);
+end;
+
+function FilesInspectSelected(): Int32;
+var
+  nodeIdx: Int32;
+  nameBuf: array[0..63] of UInt8;
+  nLen: Int32;
+begin
+  FillChar(nameBuf, SizeOf(nameBuf), 0);
+  if (((FilesEntryCount <= 0) or (FilesSelected < 0)) or (FilesSelected >= FilesEntryCount)) then
+  begin
+    Exit(FILES_ACT_NONE);
+  end;
+  nodeIdx := FilesEntryIdx[FilesSelected];
+  nLen := VfsGetNodeName(nodeIdx, DelSafeMakeSpan_UInt8(@((nameBuf)[0]), PtrUInt(Length(nameBuf))));
+  if (nLen <= 0) then
+  begin
+    Exit(FILES_ACT_NONE);
+  end;
+  FilesSetPendingCmd(PChar('file '#0), DelSafeMakeSpan_UInt8(@((nameBuf)[0]), PtrUInt(Length(nameBuf))), nLen);
+  FilesSetStatus(PChar('Inspecting file header.'#0));
+  Exit(FILES_ACT_RUN_CMD);
 end;
 
 procedure FilesDeleteSelected();
@@ -1122,7 +1320,7 @@ begin
     FilesSetStatus(PChar('Read-only (TarFS).'#0));
     Exit;
   end;
-  if VfsMoveToTrash(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((nameBuf)[0]), PtrUInt(Length(nameBuf))), Int64(0), Int64(nLen), PChar('files'#0), 766)) then
+  if VfsMoveToTrash(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((nameBuf)[0]), PtrUInt(Length(nameBuf))), Int64(0), Int64(nLen), PChar('files'#0), 829)) then
   begin
     FilesRefresh();
     TrashRefresh();
@@ -1409,11 +1607,11 @@ end;
 
 function FilesIsTrashRoot(const nameBuf: TDelSafeSpan_UInt8; const nLen: Int32): Boolean;
 begin
-  if ((((((nLen = 5) and (DelSafeSpanAt_UInt8(nameBuf, PtrUInt(0), PChar('files'#0), 296)^ = 116)) and (DelSafeSpanAt_UInt8(nameBuf, PtrUInt(1), PChar('files'#0), 296)^ = 114)) and (DelSafeSpanAt_UInt8(nameBuf, PtrUInt(2), PChar('files'#0), 297)^ = 97)) and (DelSafeSpanAt_UInt8(nameBuf, PtrUInt(3), PChar('files'#0), 297)^ = 115)) and (DelSafeSpanAt_UInt8(nameBuf, PtrUInt(4), PChar('files'#0), 297)^ = 104)) then
+  if ((((((nLen = 5) and (DelSafeSpanAt_UInt8(nameBuf, PtrUInt(0), PChar('files'#0), 301)^ = 116)) and (DelSafeSpanAt_UInt8(nameBuf, PtrUInt(1), PChar('files'#0), 301)^ = 114)) and (DelSafeSpanAt_UInt8(nameBuf, PtrUInt(2), PChar('files'#0), 302)^ = 97)) and (DelSafeSpanAt_UInt8(nameBuf, PtrUInt(3), PChar('files'#0), 302)^ = 115)) and (DelSafeSpanAt_UInt8(nameBuf, PtrUInt(4), PChar('files'#0), 302)^ = 104)) then
   begin
     Exit(true);
   end;
-  if (((((((nLen >= 6) and (DelSafeSpanAt_UInt8(nameBuf, PtrUInt(0), PChar('files'#0), 300)^ = 116)) and (DelSafeSpanAt_UInt8(nameBuf, PtrUInt(1), PChar('files'#0), 300)^ = 114)) and (DelSafeSpanAt_UInt8(nameBuf, PtrUInt(2), PChar('files'#0), 301)^ = 97)) and (DelSafeSpanAt_UInt8(nameBuf, PtrUInt(3), PChar('files'#0), 301)^ = 115)) and (DelSafeSpanAt_UInt8(nameBuf, PtrUInt(4), PChar('files'#0), 301)^ = 104)) and (DelSafeSpanAt_UInt8(nameBuf, PtrUInt(5), PChar('files'#0), 301)^ = 47)) then
+  if (((((((nLen >= 6) and (DelSafeSpanAt_UInt8(nameBuf, PtrUInt(0), PChar('files'#0), 305)^ = 116)) and (DelSafeSpanAt_UInt8(nameBuf, PtrUInt(1), PChar('files'#0), 305)^ = 114)) and (DelSafeSpanAt_UInt8(nameBuf, PtrUInt(2), PChar('files'#0), 306)^ = 97)) and (DelSafeSpanAt_UInt8(nameBuf, PtrUInt(3), PChar('files'#0), 306)^ = 115)) and (DelSafeSpanAt_UInt8(nameBuf, PtrUInt(4), PChar('files'#0), 306)^ = 104)) and (DelSafeSpanAt_UInt8(nameBuf, PtrUInt(5), PChar('files'#0), 306)^ = 47)) then
   begin
     Exit(true);
   end;
@@ -1437,7 +1635,7 @@ begin
     end;
     for i := 0 to (nLen - 1) do
     begin
-      if (DelSafeSpanAt_UInt8(nameBuf, PtrUInt(i), PChar('files'#0), 320)^ = 47) then
+      if (DelSafeSpanAt_UInt8(nameBuf, PtrUInt(i), PChar('files'#0), 325)^ = 47) then
       begin
         Exit(false);
       end;
@@ -1450,19 +1648,19 @@ begin
   end;
   for i := 0 to (FilesCwdLen - 1) do
   begin
-    if (DelSafeSpanAt_UInt8(nameBuf, PtrUInt(i), PChar('files'#0), 331)^ <> FilesCwd[i]) then
+    if (DelSafeSpanAt_UInt8(nameBuf, PtrUInt(i), PChar('files'#0), 336)^ <> FilesCwd[i]) then
     begin
       Exit(false);
     end;
   end;
-  if (DelSafeSpanAt_UInt8(nameBuf, PtrUInt(FilesCwdLen), PChar('files'#0), 335)^ <> 47) then
+  if (DelSafeSpanAt_UInt8(nameBuf, PtrUInt(FilesCwdLen), PChar('files'#0), 340)^ <> 47) then
   begin
     Exit(false);
   end;
   startIdx := (FilesCwdLen + 1);
   for i := startIdx to (nLen - 1) do
   begin
-    if (DelSafeSpanAt_UInt8(nameBuf, PtrUInt(i), PChar('files'#0), 340)^ = 47) then
+    if (DelSafeSpanAt_UInt8(nameBuf, PtrUInt(i), PChar('files'#0), 345)^ = 47) then
     begin
       Exit(false);
     end;
@@ -1482,13 +1680,13 @@ begin
     begin
       if (pos < Int32(outBuf.len)) then
       begin
-        DelSafeSpanAt_UInt8(outBuf, PtrUInt(pos), PChar('files'#0), 498)^ := FilesCwd[i];
+        DelSafeSpanAt_UInt8(outBuf, PtrUInt(pos), PChar('files'#0), 503)^ := FilesCwd[i];
         pos := (pos + 1);
       end;
     end;
     if (pos < Int32(outBuf.len)) then
     begin
-      DelSafeSpanAt_UInt8(outBuf, PtrUInt(pos), PChar('files'#0), 503)^ := 47;
+      DelSafeSpanAt_UInt8(outBuf, PtrUInt(pos), PChar('files'#0), 508)^ := 47;
       pos := (pos + 1);
     end;
   end;
@@ -1496,44 +1694,11 @@ begin
   begin
     if (pos < Int32(outBuf.len)) then
     begin
-      DelSafeSpanAt_UInt8(outBuf, PtrUInt(pos), PChar('files'#0), 509)^ := DelSafeSpanAt_UInt8(nameBuf, PtrUInt(i), PChar('files'#0), 509)^;
+      DelSafeSpanAt_UInt8(outBuf, PtrUInt(pos), PChar('files'#0), 514)^ := DelSafeSpanAt_UInt8(nameBuf, PtrUInt(i), PChar('files'#0), 514)^;
       pos := (pos + 1);
     end;
   end;
   Exit(pos);
-end;
-
-procedure FilesSelectFullPath(const pathSpan: TDelSafeSpan_UInt8);
-var
-  i: Int32;
-  j: Int32;
-  nameBuf: array[0..63] of UInt8;
-  nLen: Int32;
-  same: Boolean;
-begin
-  FillChar(nameBuf, SizeOf(nameBuf), 0);
-  for i := 0 to (FilesEntryCount - 1) do
-  begin
-    nLen := VfsGetNodeName(FilesEntryIdx[i], DelSafeMakeSpan_UInt8(@((nameBuf)[0]), PtrUInt(Length(nameBuf))));
-    if (nLen = Int32(pathSpan.len)) then
-    begin
-      same := true;
-      for j := 0 to (nLen - 1) do
-      begin
-        if (nameBuf[j] <> DelSafeSpanAt_UInt8(pathSpan, PtrUInt(j), PChar('files'#0), 529)^) then
-        begin
-          same := false;
-          break;
-        end;
-      end;
-      if same then
-      begin
-        FilesSelected := i;
-        FilesEnsureSelectedVisible();
-        Exit;
-      end;
-    end;
-  end;
 end;
 
 procedure FilesGoUp();
@@ -1569,7 +1734,7 @@ end;
 
 function FilesEndsWithElf(const nameBuf: TDelSafeSpan_UInt8; const nLen: Int32): Boolean;
 begin
-  Exit((((((nLen >= 4) and (DelSafeSpanAt_UInt8(nameBuf, PtrUInt((nLen - 4)), PChar('files'#0), 571)^ = 46)) and (DelSafeSpanAt_UInt8(nameBuf, PtrUInt((nLen - 3)), PChar('files'#0), 572)^ = 101)) and (DelSafeSpanAt_UInt8(nameBuf, PtrUInt((nLen - 2)), PChar('files'#0), 573)^ = 108)) and (DelSafeSpanAt_UInt8(nameBuf, PtrUInt((nLen - 1)), PChar('files'#0), 574)^ = 102)));
+  Exit((((((nLen >= 4) and (DelSafeSpanAt_UInt8(nameBuf, PtrUInt((nLen - 4)), PChar('files'#0), 576)^ = 46)) and (DelSafeSpanAt_UInt8(nameBuf, PtrUInt((nLen - 3)), PChar('files'#0), 577)^ = 101)) and (DelSafeSpanAt_UInt8(nameBuf, PtrUInt((nLen - 2)), PChar('files'#0), 578)^ = 108)) and (DelSafeSpanAt_UInt8(nameBuf, PtrUInt((nLen - 1)), PChar('files'#0), 579)^ = 102)));
 end;
 
 function FilesEndsWithImg(const nameBuf: TDelSafeSpan_UInt8; const nLen: Int32): Boolean;
@@ -1578,11 +1743,11 @@ begin
   begin
     Exit(false);
   end;
-  if ((((DelSafeSpanAt_UInt8(nameBuf, PtrUInt((nLen - 4)), PChar('files'#0), 580)^ = 46) and (DelSafeSpanAt_UInt8(nameBuf, PtrUInt((nLen - 3)), PChar('files'#0), 580)^ = 98)) and (DelSafeSpanAt_UInt8(nameBuf, PtrUInt((nLen - 2)), PChar('files'#0), 580)^ = 109)) and (DelSafeSpanAt_UInt8(nameBuf, PtrUInt((nLen - 1)), PChar('files'#0), 580)^ = 112)) then
+  if ((((DelSafeSpanAt_UInt8(nameBuf, PtrUInt((nLen - 4)), PChar('files'#0), 585)^ = 46) and (DelSafeSpanAt_UInt8(nameBuf, PtrUInt((nLen - 3)), PChar('files'#0), 585)^ = 98)) and (DelSafeSpanAt_UInt8(nameBuf, PtrUInt((nLen - 2)), PChar('files'#0), 585)^ = 109)) and (DelSafeSpanAt_UInt8(nameBuf, PtrUInt((nLen - 1)), PChar('files'#0), 585)^ = 112)) then
   begin
     Exit(true);
   end;
-  if ((((DelSafeSpanAt_UInt8(nameBuf, PtrUInt((nLen - 4)), PChar('files'#0), 583)^ = 46) and (DelSafeSpanAt_UInt8(nameBuf, PtrUInt((nLen - 3)), PChar('files'#0), 583)^ = 112)) and (DelSafeSpanAt_UInt8(nameBuf, PtrUInt((nLen - 2)), PChar('files'#0), 583)^ = 112)) and (DelSafeSpanAt_UInt8(nameBuf, PtrUInt((nLen - 1)), PChar('files'#0), 583)^ = 109)) then
+  if ((((DelSafeSpanAt_UInt8(nameBuf, PtrUInt((nLen - 4)), PChar('files'#0), 588)^ = 46) and (DelSafeSpanAt_UInt8(nameBuf, PtrUInt((nLen - 3)), PChar('files'#0), 588)^ = 112)) and (DelSafeSpanAt_UInt8(nameBuf, PtrUInt((nLen - 2)), PChar('files'#0), 588)^ = 112)) and (DelSafeSpanAt_UInt8(nameBuf, PtrUInt((nLen - 1)), PChar('files'#0), 588)^ = 109)) then
   begin
     Exit(true);
   end;
@@ -1599,13 +1764,13 @@ begin
   begin
     Exit(false);
   end;
-  if (DelSafeSpanAt_UInt8(nameBuf, PtrUInt((nLen - 4)), PChar('files'#0), 596)^ <> 46) then
+  if (DelSafeSpanAt_UInt8(nameBuf, PtrUInt((nLen - 4)), PChar('files'#0), 601)^ <> 46) then
   begin
     Exit(false);
   end;
-  c1 := DelSafeSpanAt_UInt8(nameBuf, PtrUInt((nLen - 3)), PChar('files'#0), 597)^;
-  c2 := DelSafeSpanAt_UInt8(nameBuf, PtrUInt((nLen - 2)), PChar('files'#0), 598)^;
-  c3 := DelSafeSpanAt_UInt8(nameBuf, PtrUInt((nLen - 1)), PChar('files'#0), 599)^;
+  c1 := DelSafeSpanAt_UInt8(nameBuf, PtrUInt((nLen - 3)), PChar('files'#0), 602)^;
+  c2 := DelSafeSpanAt_UInt8(nameBuf, PtrUInt((nLen - 2)), PChar('files'#0), 603)^;
+  c3 := DelSafeSpanAt_UInt8(nameBuf, PtrUInt((nLen - 1)), PChar('files'#0), 604)^;
   if ((c1 >= 97) and (c1 <= 122)) then
   begin
     c1 := UInt8((c1 - 32));
@@ -1635,7 +1800,7 @@ begin
   i := 0;
   while ((i < pathLen) and (pos < 79)) do
   begin
-    FilesPendingCmd[pos] := DelSafeSpanAt_UInt8(pathBuf, PtrUInt(i), PChar('files'#0), 620)^;
+    FilesPendingCmd[pos] := DelSafeSpanAt_UInt8(pathBuf, PtrUInt(i), PChar('files'#0), 625)^;
     pos := (pos + 1);
     i := (i + 1);
   end;
@@ -1666,11 +1831,11 @@ begin
   end;
   if (FilesMode = FILES_MODE_NEWDIR) then
   begin
-    res := VfsCreateDir(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pathBuf)[0]), PtrUInt(Length(pathBuf))), Int64(0), Int64(pathLen), PChar('files'#0), 697));
+    res := VfsCreateDir(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pathBuf)[0]), PtrUInt(Length(pathBuf))), Int64(0), Int64(pathLen), PChar('files'#0), 760));
     if (res >= 0) then
     begin
       FilesRefresh();
-      FilesSelectFullPath(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pathBuf)[0]), PtrUInt(Length(pathBuf))), Int64(0), Int64(pathLen), PChar('files'#0), 700));
+      FilesSelectFullPath(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pathBuf)[0]), PtrUInt(Length(pathBuf))), Int64(0), Int64(pathLen), PChar('files'#0), 763));
       FilesSetStatus(PChar('Folder created.'#0));
     end
     else
@@ -1685,12 +1850,12 @@ begin
       emptyByte := 0;
       // unsafe block
       begin
-        res := VfsCreateAndWrite(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pathBuf)[0]), PtrUInt(Length(pathBuf))), Int64(0), Int64(pathLen), PChar('files'#0), 709), PUInt8(PtrUInt(PtrUInt((@emptyByte)))), 0);
+        res := VfsCreateAndWrite(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pathBuf)[0]), PtrUInt(Length(pathBuf))), Int64(0), Int64(pathLen), PChar('files'#0), 772), PUInt8(PtrUInt(PtrUInt((@emptyByte)))), 0);
       end;
       if (res >= 0) then
       begin
         FilesRefresh();
-        FilesSelectFullPath(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pathBuf)[0]), PtrUInt(Length(pathBuf))), Int64(0), Int64(pathLen), PChar('files'#0), 716));
+        FilesSelectFullPath(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pathBuf)[0]), PtrUInt(Length(pathBuf))), Int64(0), Int64(pathLen), PChar('files'#0), 779));
         FilesSetStatus(PChar('File created.'#0));
       end
       else
@@ -1716,7 +1881,7 @@ begin
   end;
   nodeIdx := TrashEntryIdx[TrashSelected];
   nLen := VfsGetNodeName(nodeIdx, DelSafeMakeSpan_UInt8(@((nameBuf)[0]), PtrUInt(Length(nameBuf))));
-  if ((nLen > 6) and VfsRestoreFromTrash(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((nameBuf)[0]), PtrUInt(Length(nameBuf))), Int64(0), Int64(nLen), PChar('files'#0), 786))) then
+  if ((nLen > 6) and VfsRestoreFromTrash(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((nameBuf)[0]), PtrUInt(Length(nameBuf))), Int64(0), Int64(nLen), PChar('files'#0), 849))) then
   begin
     TrashRefresh();
     FilesRefresh();

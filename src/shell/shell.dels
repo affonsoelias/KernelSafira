@@ -104,6 +104,15 @@ const
     CMD_PKTCRAFT = 49;
     CMD_SHASH    = 50;
     CMD_DB       = 51;
+    CMD_HTTPD    = 52;
+    CMD_MAILD    = 53;
+    CMD_HONEYPOT = 54;
+    CMD_IDS      = 55;
+    CMD_AUDIT    = 56;
+    CMD_ROUTER   = 57;
+    CMD_ASSOC    = 58;
+    CMD_OPEN     = 59;
+    CMD_FILE     = 60;
     CMD_UNKNOWN  = -1;
     SHELL_HEX_DIGITS: CStr = "0123456789ABCDEF";
 
@@ -413,6 +422,24 @@ begin
         return CMD_SHASH;
     else if ShellSpanEqualsCStr(cmdTok, "db") then
         return CMD_DB;
+    else if ShellSpanEqualsCStr(cmdTok, "httpd") then
+        return CMD_HTTPD;
+    else if ShellSpanEqualsCStr(cmdTok, "maild") then
+        return CMD_MAILD;
+    else if ShellSpanEqualsCStr(cmdTok, "honeypot") then
+        return CMD_HONEYPOT;
+    else if ShellSpanEqualsCStr(cmdTok, "ids") then
+        return CMD_IDS;
+    else if ShellSpanEqualsCStr(cmdTok, "audit") then
+        return CMD_AUDIT;
+    else if ShellSpanEqualsCStr(cmdTok, "router") then
+        return CMD_ROUTER;
+    else if ShellSpanEqualsCStr(cmdTok, "assoc") then
+        return CMD_ASSOC;
+    else if ShellSpanEqualsCStr(cmdTok, "open") then
+        return CMD_OPEN;
+    else if ShellSpanEqualsCStr(cmdTok, "file") then
+        return CMD_FILE;
     else if ShellSpanEqualsCStr(cmdTok, "nslookup") then
         return CMD_NSLOOKUP;
     else if ShellSpanEqualsCStr(cmdTok, "httpget") then
@@ -481,6 +508,15 @@ begin
     ShellWriteBothLn("  pktcraft <ip> ttl - Custom-TTL ICMP Echo packet crafter");
     ShellWriteBothLn("  shash <cmd> ...   - Applied crypto (sha256/file/salt/xor/chacha20)");
     ShellWriteBothLn("  db <cmd> ...      - SafiraFS v2 database (users & messages, plain|sha256)");
+    ShellWriteBothLn("  httpd [--lab]     - Target HTTP/1.0 server daemon (port 80)");
+    ShellWriteBothLn("  maild             - Cleartext SMTP (25) / POP3 (110) mail daemon");
+    ShellWriteBothLn("  honeypot          - Decoy Telnet (23) / fake SSH (2222) honeypot");
+    ShellWriteBothLn("  ids [--scan|--ban]- Blue Team Mini IDS / Fail2Ban (AC97 + firewall ban)");
+    ShellWriteBothLn("  audit [mode]      - SOC log aggregator (summary | dump | report)");
+    ShellWriteBothLn("  router [cmd]      - Dual-NIC L3 IPv4 router (status | on | off | run)");
+    ShellWriteBothLn("  assoc [cmd]       - File extension registry (list|set <ext> <app>|save|reset)");
+    ShellWriteBothLn("  open <file>       - Open file using its default association in sys/assoc.db");
+    ShellWriteBothLn("  file <path>       - Inspect real magic bytes and flag extension mismatches");
     ShellWriteBothLn("  write <f> <txt> - Create or overwrite a file on persistent DiskFS");
     ShellWriteBothLn("  rm <file>  - Remove a file from persistent DiskFS");
     ShellWriteBothLn("  lspci      - List enumerated PCI devices (Bus 0)");
@@ -492,7 +528,7 @@ begin
     ShellWriteBothLn("  cpuinfo    - Display ACPI, Local APIC/IOAPIC, and SMP status");
     ShellWriteBothLn("  stress     - Run 2 SMP worker tasks across online CPU cores");
     ShellWriteBothLn("  fbinfo     - Display BGA linear framebuffer and font status");
-    ShellWriteBothLn("  gui        - Launch Safira v5.4 Desktop (Crypto, DB, NetTools, Debugger, Cutter)");
+    ShellWriteBothLn("  gui        - Launch Safira v6.1 Desktop (Assoc, Cyber Range, SOC, Cutter)");
     ShellWriteBothLn("  date       - Show current CMOS RTC date and time (UTC offset)");
     ShellWriteBothLn("  cal [m] [y]- Print a Gregorian calendar month (default: current month)");
     ShellWriteBothLn("  tz [off]   - View or set UTC timezone offset (-12..+14)");
@@ -1916,12 +1952,246 @@ begin
     ShellWriteIpv4(SpanFromArray(dnsIp));
     ShellWriteBothNewLine();
 
+    ShellWriteBothStr("Role      : ");
+    ShellWriteBothStr(NetGetRoleName());
+    ShellWriteBothStr(" | Forward=");
+    if NetIsForwarding() then ShellWriteBothStr("ON"); else ShellWriteBothStr("OFF"); end if;
+    ShellWriteBothStr(" | fwd=");
+    ShellWriteBothDec(NetGetFwdCount());
+    ShellWriteBothStr(" drop=");
+    ShellWriteBothDec(NetGetFwdDropped());
+    ShellWriteBothNewLine();
+
+    if E1000IsNicPresent(1) then
+        E1000GetNicMac(1, SpanFromArray(mac));
+        NetGetNicIp(1, SpanFromArray(ip));
+        ShellWriteBothStr("NIC eth1  : IP=");
+        ShellWriteIpv4(SpanFromArray(ip));
+        ShellWriteBothStr(" | tx=");
+        ShellWriteBothDec(E1000GetNicTxCount(1));
+        ShellWriteBothStr(" rx=");
+        ShellWriteBothDec(E1000GetNicRxCount(1));
+        ShellWriteBothNewLine();
+    end if;
+
     ShellWriteBothStr("Packets   : tx=");
     ShellWriteBothDec(E1000GetTxCount());
     ShellWriteBothStr(" | rx=");
     ShellWriteBothDec(E1000GetRxCount());
     ShellWriteBothNewLine();
 end ShellCmdNetInfo;
+
+procedure ShellCmdRouter(argSpan: Span<UInt8>) is
+var
+    ip0: array[4] of UInt8 := Default(array[4] of UInt8);
+    ip1: array[4] of UInt8 := Default(array[4] of UInt8);
+    m0: array[4] of UInt8 := Default(array[4] of UInt8);
+    m1: array[4] of UInt8 := Default(array[4] of UInt8);
+    ch: Char;
+    tot: Int32;
+begin
+    if ShellSpanEqualsCStr(argSpan, "on") then
+        NetSetForwarding(true);
+        ShellWriteBothLn("[ROUTER] IPv4 forwarding enabled.");
+        return;
+    else if ShellSpanEqualsCStr(argSpan, "off") then
+        NetSetForwarding(false);
+        ShellWriteBothLn("[ROUTER] IPv4 forwarding disabled.");
+        return;
+    else if ShellSpanEqualsCStr(argSpan, "run") then
+        NetSetForwarding(true);
+        ShellWriteBothLn("[ROUTER] Live L3 forwarding active (press any key to stop)...");
+        tot := 0;
+        ch := '\0';
+        while true do
+            tot := tot + NetRouterPollOnce();
+            if KeyboardTryReadChar(@ch) or SerialTryReadChar(@ch) then
+                break;
+            end if;
+            HaltCpu();
+        end while;
+        ShellWriteBothStr("[ROUTER] Stopped. forwarded=");
+        ShellWriteBothDec(tot as UInt64);
+        ShellWriteBothNewLine();
+        return;
+    end if;
+
+    NetGetNicIp(0, SpanFromArray(ip0));
+    NetGetNicMask(0, SpanFromArray(m0));
+    NetGetNicIp(1, SpanFromArray(ip1));
+    NetGetNicMask(1, SpanFromArray(m1));
+    ShellWriteBothStr("[ROUTER] role="); ShellWriteBothStr(NetGetRoleName());
+    ShellWriteBothStr(" fwd=");
+    if NetIsForwarding() then ShellWriteBothStr("ON"); else ShellWriteBothStr("OFF"); end if;
+    ShellWriteBothStr(" nics="); ShellWriteBothDec(E1000GetNicCount() as UInt64);
+    ShellWriteBothStr(" pkts="); ShellWriteBothDec(NetGetFwdCount());
+    ShellWriteBothStr(" drops="); ShellWriteBothDec(NetGetFwdDropped());
+    ShellWriteBothNewLine();
+    ShellWriteBothStr("  eth0: "); ShellWriteIpv4(SpanFromArray(ip0));
+    ShellWriteBothStr(" / "); ShellWriteIpv4(SpanFromArray(m0)); ShellWriteBothNewLine();
+    ShellWriteBothStr("  eth1: "); ShellWriteIpv4(SpanFromArray(ip1));
+    ShellWriteBothStr(" / "); ShellWriteIpv4(SpanFromArray(m1)); ShellWriteBothNewLine();
+end ShellCmdRouter;
+
+procedure ShellCmdAssoc(argSpan: Span<UInt8>) is
+var
+    extBuf: array[16] of UInt8 := Default(array[16] of UInt8);
+    appBuf: array[16] of UInt8 := Default(array[16] of UInt8);
+    appId: UInt8;
+    tok1: Span<UInt8>;
+    rest: Span<UInt8>;
+    tok2: Span<UInt8>;
+    tok3: Span<UInt8>;
+    i: Int32;
+    n: Int32;
+    j: Int32;
+begin
+    if ((argSpan.len as Int32) = 0) or ShellSpanEqualsCStr(argSpan, "list") then
+        for i := 0 to VfsAssocGetCount() - 1 do
+            unsafe
+                n := VfsAssocGetEntry(i, SpanFromArray(extBuf), @appId);
+            end unsafe;
+            for j := 0 to n - 1 do
+                ShellWriteBothChar(extBuf[j] as Char);
+            end for;
+            ShellWriteBothStr("=");
+            ShellWriteBothLn(VfsAssocAppName(appId));
+        end for;
+        ShellWriteBothStr("[ASSOC] count=");
+        ShellWriteBothDec(VfsAssocGetCount() as UInt64);
+        ShellWriteBothNewLine();
+        return;
+    else if ShellSpanEqualsCStr(argSpan, "save") then
+        if VfsAssocSave() then
+            ShellWriteBothLn("[ASSOC] Saved sys/assoc.db");
+        else
+            ShellWriteBothLn("[ASSOC] Save failed.");
+        end if;
+        return;
+    else if ShellSpanEqualsCStr(argSpan, "reset") then
+        VfsAssocInitDefaults();
+        ShellWriteBothLn("[ASSOC] Reset defaults.");
+        return;
+    end if;
+
+    tok1 := ShellFirstToken(argSpan);
+    if ShellSpanEqualsCStr(tok1, "set") then
+        rest := ShellTrimSpan(ShellArgsAfterFirstToken(argSpan));
+        tok2 := ShellFirstToken(rest);
+        tok3 := ShellTrimSpan(ShellArgsAfterFirstToken(rest));
+        appId := VfsAssocParseApp(tok3);
+        if ((tok2.len as Int32) > 0) and (appId <> VFS_ASSOC_NONE) and VfsAssocSet(tok2, appId) then
+            ShellWriteBothStr("[ASSOC] ");
+            for j := 0 to (tok2.len as Int32) - 1 do
+                ShellWriteBothChar(tok2[j] as Char);
+            end for;
+            ShellWriteBothStr("=");
+            ShellWriteBothLn(VfsAssocAppName(appId));
+            return;
+        end if;
+        ShellWriteBothLn("Usage: assoc set <ext> <exec|ide|imgview|player|browser|notes|cutter|db>");
+        return;
+    end if;
+    ShellWriteBothLn("Usage: assoc [list | set <ext> <app> | save | reset]");
+end ShellCmdAssoc;
+
+procedure ShellCmdOpen(argSpan: Span<UInt8>) is
+var
+    pathBuf: array[64] of UInt8 := Default(array[64] of UInt8);
+    pLen: Int32;
+    nodeIdx: Int32;
+    appId: UInt8;
+    appName: CStr;
+    j: Int32;
+    cmdBuf: array[96] of UInt8 := Default(array[96] of UInt8);
+    pos: Int32;
+    pfx: CStr;
+begin
+    if (argSpan.len as Int32) = 0 then
+        ShellWriteBothLn("Usage: open <file>");
+        return;
+    end if;
+    pLen := ShellResolvePath(argSpan, SpanFromArray(pathBuf));
+    if pLen <= 0 then
+        ShellWriteBothLn("[OPEN] Invalid path.");
+        return;
+    end if;
+    nodeIdx := VfsFindBySpan(SubSpan(SpanFromArray(pathBuf), 0, pLen));
+    if (nodeIdx < 0) or VfsIsDir(nodeIdx) then
+        ShellWriteBothLn("[OPEN] File not found.");
+        return;
+    end if;
+    appId := VfsAssocLookup(SubSpan(SpanFromArray(pathBuf), 0, pLen));
+    appName := VfsAssocAppName(appId);
+    ShellWriteBothStr("[OPEN] ");
+    for j := 0 to pLen - 1 do ShellWriteBothChar(pathBuf[j] as Char); end for;
+    ShellWriteBothStr(" -> ");
+    ShellWriteBothLn(appName);
+
+    pfx := "cat ";
+    if appId = VFS_ASSOC_EXEC then
+        pfx := "exec ";
+    else if appId = VFS_ASSOC_PLAYER then
+        pfx := "play ";
+    else if appId = VFS_ASSOC_CUTTER then
+        pfx := "cutter info ";
+    end if;
+    pos := 0;
+    while pfx[pos] <> '\0' do
+        cmdBuf[pos] := pfx[pos] as UInt8;
+        pos := pos + 1;
+    end while;
+    for j := 0 to pLen - 1 do
+        if pos < 95 then
+            cmdBuf[pos] := pathBuf[j];
+            pos := pos + 1;
+        end if;
+    end for;
+    ShellExecuteSingle(SubSpan(SpanFromArray(cmdBuf), 0, pos));
+end ShellCmdOpen;
+
+procedure ShellCmdFile(argSpan: Span<UInt8>) is
+var
+    pathBuf: array[64] of UInt8 := Default(array[64] of UInt8);
+    pLen: Int32;
+    nodeIdx: Int32;
+    kind: UInt8;
+    mismatch: Bool;
+    appId: UInt8;
+    j: Int32;
+begin
+    if (argSpan.len as Int32) = 0 then
+        ShellWriteBothLn("Usage: file <path>");
+        return;
+    end if;
+    pLen := ShellResolvePath(argSpan, SpanFromArray(pathBuf));
+    if pLen <= 0 then
+        ShellWriteBothLn("[FILE] Invalid path.");
+        return;
+    end if;
+    nodeIdx := VfsFindBySpan(SubSpan(SpanFromArray(pathBuf), 0, pLen));
+    if nodeIdx < 0 then
+        ShellWriteBothLn("[FILE] Not found.");
+        return;
+    end if;
+    kind := VfsDetectMagic(nodeIdx);
+    mismatch := VfsIsExtMismatch(SubSpan(SpanFromArray(pathBuf), 0, pLen), kind);
+    appId := VfsAssocLookup(SubSpan(SpanFromArray(pathBuf), 0, pLen));
+
+    ShellWriteBothStr("[FILE] ");
+    for j := 0 to pLen - 1 do ShellWriteBothChar(pathBuf[j] as Char); end for;
+    ShellWriteBothStr(": ");
+    ShellWriteBothStr(VfsMagicName(kind));
+    ShellWriteBothStr(" (");
+    ShellWriteBothDec(VfsGetNodeSize(nodeIdx) as UInt64);
+    ShellWriteBothStr(" B, assoc=");
+    ShellWriteBothStr(VfsAssocAppName(appId));
+    ShellWriteBothStr(")");
+    if mismatch then
+        ShellWriteBothStr(" [WARNING: EXTENSION MISMATCH!]");
+    end if;
+    ShellWriteBothNewLine();
+end ShellCmdFile;
 
 procedure ShellCmdPing(argSpan: Span<UInt8>) is
 var
@@ -2462,7 +2732,7 @@ begin
         end if;
         ConsoleClear();
         ConsoleSetColor(COLOR_LIGHT_CYAN, COLOR_BLUE);
-        ConsoleWriteLn(" KERNEL SAFIRA v5.4 - Interactive Shell (Ring 0 + Ring 3 ELF64)");
+        ConsoleWriteLn(" KERNEL SAFIRA v6.1 - Interactive Shell (Ring 0 + Ring 3 ELF64)");
         ConsoleSetColor(COLOR_WHITE, COLOR_BLUE);
         return true;
     else if cmdId = CMD_TEST then
@@ -2600,6 +2870,42 @@ begin
         argSpan := ShellArgsAfterFirstToken(trimmed);
         ShellRunNativeElf("safira_db.dels", "safira_db.elf", argSpan);
         return true;
+    else if cmdId = CMD_HTTPD then
+        argSpan := ShellArgsAfterFirstToken(trimmed);
+        ShellRunNativeElf("safira_httpd.dels", "safira_httpd.elf", argSpan);
+        return true;
+    else if cmdId = CMD_MAILD then
+        argSpan := ShellArgsAfterFirstToken(trimmed);
+        ShellRunNativeElf("safira_maild.dels", "safira_maild.elf", argSpan);
+        return true;
+    else if cmdId = CMD_HONEYPOT then
+        argSpan := ShellArgsAfterFirstToken(trimmed);
+        ShellRunNativeElf("honeypot.dels", "honeypot.elf", argSpan);
+        return true;
+    else if cmdId = CMD_IDS then
+        argSpan := ShellArgsAfterFirstToken(trimmed);
+        ShellRunNativeElf("safira_ids.dels", "safira_ids.elf", argSpan);
+        return true;
+    else if cmdId = CMD_AUDIT then
+        argSpan := ShellArgsAfterFirstToken(trimmed);
+        ShellRunNativeElf("safira_audit.dels", "safira_audit.elf", argSpan);
+        return true;
+    else if cmdId = CMD_ROUTER then
+        argSpan := ShellArgsAfterFirstToken(trimmed);
+        ShellCmdRouter(argSpan);
+        return true;
+    else if cmdId = CMD_ASSOC then
+        argSpan := ShellArgsAfterFirstToken(trimmed);
+        ShellCmdAssoc(argSpan);
+        return true;
+    else if cmdId = CMD_OPEN then
+        argSpan := ShellArgsAfterFirstToken(trimmed);
+        ShellCmdOpen(argSpan);
+        return true;
+    else if cmdId = CMD_FILE then
+        argSpan := ShellArgsAfterFirstToken(trimmed);
+        ShellCmdFile(argSpan);
+        return true;
     else if cmdId = CMD_NSLOOKUP then
         argSpan := ShellArgsAfterFirstToken(trimmed);
         ShellCmdNslookup(argSpan);
@@ -2619,7 +2925,7 @@ begin
         ShellRegisterGuiHooks();
         WmRunInteractive();
         ConsoleSetColor(COLOR_LIGHT_CYAN, COLOR_BLUE);
-        ConsoleWriteLn(" KERNEL SAFIRA v5.4 - Interactive Shell (Ring 0 + Ring 3 ELF64)");
+        ConsoleWriteLn(" KERNEL SAFIRA v6.1 - Interactive Shell (Ring 0 + Ring 3 ELF64)");
         ConsoleSetColor(COLOR_WHITE, COLOR_BLUE);
         return true;
     else if cmdId = CMD_MOUSE then
@@ -2955,6 +3261,33 @@ begin
 
     testLen := ShellLoadTestSpan(SpanFromArray(testBuf), "db users");
     Assert(ShellMatchCommandId(SubSpan(SpanFromArray(testBuf), 0, testLen)) = CMD_DB, "Span match db failed");
+
+    testLen := ShellLoadTestSpan(SpanFromArray(testBuf), "httpd --lab");
+    Assert(ShellMatchCommandId(SubSpan(SpanFromArray(testBuf), 0, testLen)) = CMD_HTTPD, "Span match httpd failed");
+
+    testLen := ShellLoadTestSpan(SpanFromArray(testBuf), "maild");
+    Assert(ShellMatchCommandId(SubSpan(SpanFromArray(testBuf), 0, testLen)) = CMD_MAILD, "Span match maild failed");
+
+    testLen := ShellLoadTestSpan(SpanFromArray(testBuf), "honeypot");
+    Assert(ShellMatchCommandId(SubSpan(SpanFromArray(testBuf), 0, testLen)) = CMD_HONEYPOT, "Span match honeypot failed");
+
+    testLen := ShellLoadTestSpan(SpanFromArray(testBuf), "ids --scan --ban");
+    Assert(ShellMatchCommandId(SubSpan(SpanFromArray(testBuf), 0, testLen)) = CMD_IDS, "Span match ids failed");
+
+    testLen := ShellLoadTestSpan(SpanFromArray(testBuf), "audit report");
+    Assert(ShellMatchCommandId(SubSpan(SpanFromArray(testBuf), 0, testLen)) = CMD_AUDIT, "Span match audit failed");
+
+    testLen := ShellLoadTestSpan(SpanFromArray(testBuf), "router status");
+    Assert(ShellMatchCommandId(SubSpan(SpanFromArray(testBuf), 0, testLen)) = CMD_ROUTER, "Span match router failed");
+
+    testLen := ShellLoadTestSpan(SpanFromArray(testBuf), "assoc");
+    Assert(ShellMatchCommandId(SubSpan(SpanFromArray(testBuf), 0, testLen)) = CMD_ASSOC, "Span match assoc failed");
+
+    testLen := ShellLoadTestSpan(SpanFromArray(testBuf), "open index.html");
+    Assert(ShellMatchCommandId(SubSpan(SpanFromArray(testBuf), 0, testLen)) = CMD_OPEN, "Span match open failed");
+
+    testLen := ShellLoadTestSpan(SpanFromArray(testBuf), "file hello.elf");
+    Assert(ShellMatchCommandId(SubSpan(SpanFromArray(testBuf), 0, testLen)) = CMD_FILE, "Span match file failed");
 
     testLen := ShellLoadTestSpan(SpanFromArray(testBuf), "nslookup example.com");
     Assert(ShellMatchCommandId(SubSpan(SpanFromArray(testBuf), 0, testLen)) = CMD_NSLOOKUP, "Span match nslookup failed");

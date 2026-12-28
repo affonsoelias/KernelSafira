@@ -16,7 +16,7 @@ const
     TCP_PSH = $08;
     TCP_ACK = $10;
 
-    TCP_MAX_SOCKS    = 8;
+    TCP_MAX_SOCKS    = 12;
     TCP_RX_CAP       = 1024;
     SOCK_FREE        = 0;
     SOCK_LISTEN      = 1;
@@ -39,6 +39,7 @@ type
     TcpSocket = packed record
         state: UInt8;
         isLoopback: UInt8;
+        ownerTid: Int32;
         peerSock: Int32;
         pendingChild: Int32;
         localPort: UInt16;
@@ -66,6 +67,8 @@ function TcpSockSend(sockId: Int32; srcAddr: USize; len: Int32) return Int32;
 function TcpSockRecv(sockId: Int32; dstAddr: USize; maxLen: Int32) return Int32;
 function TcpSockClose(sockId: Int32) return Bool;
 function TcpProbePort(ip0: UInt8; ip1: UInt8; ip2: UInt8; ip3: UInt8; port: UInt16) return Int32;
+procedure TcpSetSockOwner(sockId: Int32; tid: Int32);
+procedure TcpCloseByOwner(tid: Int32);
 
 implementation
 
@@ -74,7 +77,7 @@ var
     TcpRxBuf: array[1480] of UInt8;
     TcpReqBuf: array[512] of UInt8;
     TcpNextPort: UInt16;
-    TcpSocks: array[8] of TcpSocket;
+    TcpSocks: array[12] of TcpSocket;
     TcpLock: SpinLock;
     TcpInitialized: Bool;
 
@@ -92,6 +95,7 @@ procedure TcpClearSock(idx: Int32) is
 begin
     TcpSocks[idx].state := SOCK_FREE;
     TcpSocks[idx].isLoopback := 0;
+    TcpSocks[idx].ownerTid := -1;
     TcpSocks[idx].peerSock := -1;
     TcpSocks[idx].pendingChild := -1;
     TcpSocks[idx].localPort := 0;
@@ -599,6 +603,8 @@ begin
     srcPort := 52000 + (TcpNextPort and $0FFF);
 
     if isLocal then
+        // Record every loopback TCP SYN probe (including closed ports) for sniffer/IDS visibility.
+        FwRecordCapture(FW_DIR_OUT, IP_PROTO_TCP, TCP_SYN, 64, ip0, ip1, ip2, ip3, ip0, ip1, ip2, ip3, srcPort, port, 0, 0);
         flags := SpinLockAcquireIrqSave(TcpLockPtr());
         lIdx := -1;
         for i := 0 to TCP_MAX_SOCKS - 1 do
@@ -643,7 +649,6 @@ begin
         TcpSocks[lIdx].pendingChild := sIdx;
         SpinLockReleaseIrqRestore(TcpLockPtr(), flags);
 
-        FwRecordCapture(FW_DIR_OUT, IP_PROTO_TCP, TCP_SYN, 64, ip0, ip1, ip2, ip3, ip0, ip1, ip2, ip3, srcPort, port, 0, 0);
         return cIdx + 1;
     end if;
 
@@ -858,5 +863,52 @@ begin
     end if;
     return 0;
 end TcpProbePort;
+
+procedure TcpSetSockOwner(sockId: Int32; tid: Int32) is
+var
+    idx: Int32;
+    flags: USize;
+begin
+    idx := sockId - 1;
+    if (not TcpInitialized) or (idx < 0) or (idx >= TCP_MAX_SOCKS) then
+        return;
+    end if;
+    flags := SpinLockAcquireIrqSave(TcpLockPtr());
+    if TcpSocks[idx].state <> SOCK_FREE then
+        TcpSocks[idx].ownerTid := tid;
+    end if;
+    SpinLockReleaseIrqRestore(TcpLockPtr(), flags);
+end TcpSetSockOwner;
+
+procedure TcpCloseByOwner(tid: Int32) is
+var
+    i: Int32;
+    j: Int32;
+    peer: Int32;
+    flags: USize;
+begin
+    if (not TcpInitialized) or (tid < 0) then
+        return;
+    end if;
+    flags := SpinLockAcquireIrqSave(TcpLockPtr());
+    for i := 0 to TCP_MAX_SOCKS - 1 do
+        if (TcpSocks[i].state <> SOCK_FREE) and (TcpSocks[i].ownerTid = tid) then
+            peer := TcpSocks[i].peerSock;
+            if (TcpSocks[i].isLoopback <> 0) and (peer >= 0) and (peer < TCP_MAX_SOCKS) then
+                TcpSocks[peer].peerSock := -1;
+                if TcpSocks[peer].state = SOCK_ESTABLISHED then
+                    TcpSocks[peer].state := SOCK_CLOSED;
+                end if;
+            end if;
+            for j := 0 to TCP_MAX_SOCKS - 1 do
+                if (TcpSocks[j].state = SOCK_LISTEN) and (TcpSocks[j].pendingChild = i) then
+                    TcpSocks[j].pendingChild := -1;
+                end if;
+            end for;
+            TcpClearSock(i);
+        end if;
+    end for;
+    SpinLockReleaseIrqRestore(TcpLockPtr(), flags);
+end TcpCloseByOwner;
 
 end tcp.

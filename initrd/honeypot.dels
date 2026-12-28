@@ -1,0 +1,90 @@
+module honeypot;
+
+// Decoy Telnet (port 23) + fake SSH (port 2222) honeypot daemon compiled by delscc.elf v3.
+// Logs every probe and captured payload to sys/honeypot.log.
+
+const
+    LOG_CAP = 512;
+
+var
+    rxBuf: array[128] of UInt8;
+    logBuf: array[512] of UInt8;
+    lsTelnet: Int64;
+    lsSsh: Int64;
+    cs: Int64;
+    got: Int64;
+    logLen: Int64;
+
+procedure LogAdd(srcAddr: Int64; len: Int64) is
+var j: Int64;
+begin
+    for j := 0 to len - 1 do
+        if logLen < (LOG_CAP - 1) then logBuf[logLen] := Peek8(srcAddr + j); logLen := logLen + 1; end if;
+    end for;
+end LogAdd;
+
+procedure LogTrap(hdrAddr: Int64; hdrLen: Int64; dataLen: Int64) is
+begin
+    logLen := FileRead(StrPtr("sys/honeypot.log"), 16, AddrOf(logBuf), LOG_CAP - 1);
+    if logLen < 0 then logLen := 0; end if;
+    if (logLen + hdrLen + dataLen + 4) >= LOG_CAP then logLen := 0; end if;
+    LogAdd(hdrAddr, hdrLen);
+    if dataLen > 0 then LogAdd(AddrOf(rxBuf), dataLen); end if;
+    if logLen < (LOG_CAP - 1) then logBuf[logLen] := 10; logLen := logLen + 1; end if;
+    FileWrite(StrPtr("sys/honeypot.log"), 16, AddrOf(logBuf), logLen);
+end LogTrap;
+
+program Main;
+var
+    g2: Int64;
+    didWork: Int64;
+begin
+    lsTelnet := TcpListen(23);
+    lsSsh := TcpListen(2222);
+    if (lsTelnet <= 0) or (lsSsh <= 0) then
+        Exit(1);
+    end if;
+
+    while true do
+        didWork := 0;
+        cs := TcpSock(0, lsTelnet, 0, 0);
+        if cs > 0 then
+            didWork := 1;
+            g2 := 0;
+            while g2 < 25 do
+                got := TcpSock(3, cs, AddrOf(rxBuf), 127);
+                if got > 0 then
+                    LogTrap(StrPtr("[HONEYPOT] TRAP port=23 data="), 29, got);
+                    TcpSock(2, cs, StrPtr("Safira-Telnetd 1.0: Login incorrect"), 35);
+                    break;
+                else if got = -2 then
+                    LogTrap(StrPtr("[HONEYPOT] PROBE port=23"), 24, 0);
+                    break;
+                end if;
+                Sleep(10); g2 := g2 + 1;
+            end while;
+            TcpSock(4, cs, 0, 0);
+        end if;
+
+        cs := TcpSock(0, lsSsh, 0, 0);
+        if cs > 0 then
+            didWork := 1;
+            g2 := 0;
+            while g2 < 25 do
+                got := TcpSock(3, cs, AddrOf(rxBuf), 127);
+                if got > 0 then
+                    LogTrap(StrPtr("[HONEYPOT] TRAP port=2222 data="), 31, got);
+                    TcpSock(2, cs, StrPtr("SSH-2.0-OpenSSH_Safira_Decoy"), 28);
+                    break;
+                else if got = -2 then
+                    LogTrap(StrPtr("[HONEYPOT] PROBE port=2222"), 26, 0);
+                    break;
+                end if;
+                Sleep(10); g2 := g2 + 1;
+            end while;
+            TcpSock(4, cs, 0, 0);
+        end if;
+
+        if didWork = 0 then Sleep(10); end if;
+    end while;
+end honeypot.

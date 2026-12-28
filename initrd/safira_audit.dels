@@ -1,0 +1,171 @@
+module safira_audit;
+
+// Blue Team SOC log aggregator and incident-response report tool (delscc.elf v3).
+// Usage: safira_audit [summary|dump|report]
+
+const
+    FILE_CAP = 512;
+    OUT_CAP  = 1024;
+
+var
+    argsBuf: array[64] of UInt8;
+    stBuf: array[32] of UInt8;
+    fileBuf: array[512] of UInt8;
+    outBuf: array[1024] of UInt8;
+    numBuf: array[16] of UInt8;
+    argLen: Int64;
+    outLen: Int64;
+    fwDrops: Int64;
+    cSvc: Int64;
+    cHttp: Int64;
+    cMail: Int64;
+    cHoney: Int64;
+    cAv: Int64;
+    cIds: Int64;
+    total: Int64;
+
+function MemEq(a: Int64; aLen: Int64; b: Int64; bLen: Int64) return Int64 is
+var j: Int64;
+begin
+    if aLen <> bLen then return 0; end if;
+    for j := 0 to bLen - 1 do
+        if Peek8(a + j) <> Peek8(b + j) then return 0; end if;
+    end for;
+    return 1;
+end MemEq;
+
+function CountFileLines(pathAddr: Int64; pathLen: Int64) return Int64 is
+var
+    fLen: Int64;
+    ls: Int64;
+    le: Int64;
+    cnt: Int64;
+begin
+    fLen := FileRead(pathAddr, pathLen, AddrOf(fileBuf), FILE_CAP - 1);
+    if fLen <= 0 then return 0; end if;
+    cnt := 0; ls := 0;
+    while ls < fLen do
+        le := ls;
+        while (le < fLen) and (fileBuf[le] <> 10) do le := le + 1; end while;
+        if le > ls then cnt := cnt + 1; end if;
+        ls := le + 1;
+    end while;
+    return cnt;
+end CountFileLines;
+
+procedure DumpSection(tagAddr: Int64; tagLen: Int64; pathAddr: Int64; pathLen: Int64) is
+var fLen: Int64;
+begin
+    fLen := FileRead(pathAddr, pathLen, AddrOf(fileBuf), FILE_CAP - 1);
+    if fLen <= 0 then return; end if;
+    PrintBuf(tagAddr, tagLen); PrintLn("");
+    PrintBuf(AddrOf(fileBuf), fLen);
+    if fileBuf[fLen - 1] <> 10 then PrintLn(""); end if;
+end DumpSection;
+
+procedure OutAdd(srcAddr: Int64; len: Int64) is
+var j: Int64;
+begin
+    for j := 0 to len - 1 do
+        if outLen < (OUT_CAP - 1) then outBuf[outLen] := Peek8(srcAddr + j); outLen := outLen + 1; end if;
+    end for;
+end OutAdd;
+
+procedure OutAddDec(val: Int64) is
+var
+    v: Int64;
+    n: Int64;
+    i: Int64;
+begin
+    v := val;
+    if v = 0 then
+        if outLen < (OUT_CAP - 1) then outBuf[outLen] := '0'; outLen := outLen + 1; end if;
+        return;
+    end if;
+    n := 0;
+    while v > 0 do numBuf[n] := '0' + (v mod 10); n := n + 1; v := v div 10; end while;
+    for i := n - 1 downto 0 do
+        if outLen < (OUT_CAP - 1) then outBuf[outLen] := numBuf[i]; outLen := outLen + 1; end if;
+    end for;
+end OutAddDec;
+
+procedure OutAppendFile(tagAddr: Int64; tagLen: Int64; pathAddr: Int64; pathLen: Int64) is
+var fLen: Int64;
+begin
+    fLen := FileRead(pathAddr, pathLen, AddrOf(fileBuf), 240);
+    if fLen <= 0 then return; end if;
+    OutAdd(tagAddr, tagLen);
+    if outLen < (OUT_CAP - 1) then outBuf[outLen] := 10; outLen := outLen + 1; end if;
+    OutAdd(AddrOf(fileBuf), fLen);
+    if (fileBuf[fLen - 1] <> 10) and (outLen < (OUT_CAP - 1)) then
+        outBuf[outLen] := 10; outLen := outLen + 1;
+    end if;
+end OutAppendFile;
+
+procedure PrintSummary is
+begin
+    Print("[AUDIT] fw_drops="); PrintDec(fwDrops);
+    Print(" svc="); PrintDec(cSvc);
+    Print(" httpd="); PrintDec(cHttp);
+    Print(" mail="); PrintDec(cMail);
+    Print(" honey="); PrintDec(cHoney);
+    Print(" av="); PrintDec(cAv);
+    Print(" ids="); PrintDec(cIds);
+    Print(" total="); PrintDec(total);
+    PrintLn("");
+end PrintSummary;
+
+program Main;
+begin
+    argLen := GetArgs(AddrOf(argsBuf), 64);
+    if argLen < 0 then argLen := 0; end if;
+
+    fwDrops := 0;
+    if FwCtl(0, AddrOf(stBuf), 0) = 0 then
+        fwDrops := Peek64(AddrOf(stBuf) + 24);
+    end if;
+    cSvc   := CountFileLines(StrPtr("sys/service.log"), 15);
+    cHttp  := CountFileLines(StrPtr("sys/httpd.log"), 13);
+    cMail  := CountFileLines(StrPtr("sys/mail.log"), 12);
+    cHoney := CountFileLines(StrPtr("sys/honeypot.log"), 16);
+    cAv    := CountFileLines(StrPtr("sys/av_db.txt"), 13);
+    cIds   := CountFileLines(StrPtr("sys/ids.log"), 11);
+    total  := fwDrops + cSvc + cHttp + cMail + cHoney + cAv + cIds;
+
+    if MemEq(AddrOf(argsBuf), argLen, StrPtr("dump"), 4) = 1 then
+        DumpSection(StrPtr("=== [SVC] ==="), 13, StrPtr("sys/service.log"), 15);
+        DumpSection(StrPtr("=== [HTTPD] ==="), 15, StrPtr("sys/httpd.log"), 13);
+        DumpSection(StrPtr("=== [MAIL] ==="), 14, StrPtr("sys/mail.log"), 12);
+        DumpSection(StrPtr("=== [HONEYPOT] ==="), 18, StrPtr("sys/honeypot.log"), 16);
+        DumpSection(StrPtr("=== [IDS] ==="), 13, StrPtr("sys/ids.log"), 11);
+        PrintSummary();
+        Exit(0);
+    end if;
+
+    if MemEq(AddrOf(argsBuf), argLen, StrPtr("report"), 6) = 1 then
+        outLen := 0;
+        OutAdd(StrPtr("SAFIRA SOC AUDIT REPORT"), 23);
+        OutAdd(StrPtr(" fw_drops="), 10); OutAddDec(fwDrops);
+        OutAdd(StrPtr(" svc="), 5); OutAddDec(cSvc);
+        OutAdd(StrPtr(" httpd="), 7); OutAddDec(cHttp);
+        OutAdd(StrPtr(" mail="), 6); OutAddDec(cMail);
+        OutAdd(StrPtr(" honey="), 7); OutAddDec(cHoney);
+        OutAdd(StrPtr(" av="), 4); OutAddDec(cAv);
+        OutAdd(StrPtr(" ids="), 5); OutAddDec(cIds);
+        OutAdd(StrPtr(" total="), 7); OutAddDec(total);
+        outBuf[outLen] := 10; outLen := outLen + 1;
+        OutAppendFile(StrPtr("[IDS]"), 5, StrPtr("sys/ids.log"), 11);
+        OutAppendFile(StrPtr("[HONEYPOT]"), 10, StrPtr("sys/honeypot.log"), 16);
+        OutAppendFile(StrPtr("[HTTPD]"), 7, StrPtr("sys/httpd.log"), 13);
+        MkDir(StrPtr("sys"), 3);
+        if FileWrite(StrPtr("sys/audit_report.txt"), 20, AddrOf(outBuf), outLen) < 0 then
+            PrintLn("[AUDIT] Write failed.");
+            Exit(1);
+        end if;
+        Print("[AUDIT] Saved sys/audit_report.txt ("); PrintDec(outLen); PrintLn(" B)");
+        Exit(0);
+    end if;
+
+    PrintSummary();
+    Exit(0);
+end safira_audit.

@@ -16,6 +16,7 @@
 #include "serial.h"
 #include "mouse.h"
 #include "fb.h"
+#include "vfs.h"
 #include "console.h"
 #include "sched.h"
 #include "elf64.h"

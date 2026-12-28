@@ -60,7 +60,7 @@ begin
 
     found := 0;
     idx := 0;
-    while idx < 64 do
+    while idx < 128 do
         r := ReadDir(idx, AddrOf(entBuf));
         idx := idx + 1;
         if r = 0 then

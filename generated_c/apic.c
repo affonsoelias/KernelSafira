@@ -12,6 +12,24 @@
 #endif
 #endif
 
+extern void DelSafePanic(const char* msg, const char* fileName, int32_t line);
+
+#ifndef DELSAFE_SPAN_UInt8_DEFINED
+#define DELSAFE_SPAN_UInt8_DEFINED
+typedef struct { uint8_t* ptr; size_t len; } DelSafeSpan_UInt8;
+#endif
+static inline uint8_t* DelSafeSpanAt_UInt8(DelSafeSpan_UInt8 s, size_t idx, const char* file, int32_t line) {
+    if (idx >= s.len) {
+        DelSafePanic("Span index out of bounds", file, line);
+    }
+    return &s.ptr[idx];
+}
+static inline DelSafeSpan_UInt8 DelSafeSubSpan_UInt8(DelSafeSpan_UInt8 s, int64_t start, int64_t len, const char* file, int32_t line) {
+    if (start < 0 || len < 0 || (size_t)start > s.len || (size_t)len > (s.len - (size_t)start)) {
+        DelSafePanic("SubSpan out of bounds", file, line);
+    }
+    return (DelSafeSpan_UInt8){ (len > 0) ? (s.ptr + (size_t)start) : NULL, (size_t)len };
+}
 static inline uint32_t DelSafeAtomicLoad_UInt32(void* p) { return __atomic_load_n((uint32_t*)p, __ATOMIC_SEQ_CST); }
 static inline void DelSafeAtomicStore_UInt32(void* p, uint32_t v) { __atomic_store_n((uint32_t*)p, v, __ATOMIC_SEQ_CST); }
 static inline uint32_t DelSafeAtomicFetchAdd_UInt32(void* p, uint32_t d) { return __atomic_fetch_add((uint32_t*)p, d, __ATOMIC_SEQ_CST); }

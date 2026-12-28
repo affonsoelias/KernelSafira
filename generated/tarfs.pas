@@ -10,7 +10,7 @@ uses
   multiboot, vfs;
 
 const
-  TARFS_MAX_FILES = 64;
+  TARFS_MAX_FILES = 96;
 
 type
   PTarHeader = ^TTarHeader;
@@ -52,8 +52,8 @@ type
 
   TDelSafeCFn_P3_94CB94FC = vfs.TDelSafeCFn_P3_94CB94FC;
 
-  PDelSafeSpanElem_UInt8 = vfs.PDelSafeSpanElem_UInt8;
-  TDelSafeSpan_UInt8 = vfs.TDelSafeSpan_UInt8;
+  PDelSafeSpanElem_UInt8 = multiboot.PDelSafeSpanElem_UInt8;
+  TDelSafeSpan_UInt8 = multiboot.TDelSafeSpan_UInt8;
 
 
 
@@ -65,7 +65,7 @@ function TarFsMountFromMultiboot(const mbMagic: UInt32; const mbInfoAddr: PtrUIn
 implementation
 
 var
-  TarEntries: array[0..63] of TTarEntry;
+  TarEntries: array[0..95] of TTarEntry;
   TarEntryCount: Int32;
 
 procedure DelSafePanic(const msg: PChar; const file_name: PChar; const line: Int32); cdecl; external name 'DelSafePanic';
@@ -230,7 +230,7 @@ begin
         TarEntries[entIdx].dataAddr := (cur + 512);
         TarEntries[entIdx].size := fileSize;
         TarEntryCount := (TarEntryCount + 1);
-        vfsIdx := VfsRegisterFile(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((tmpName)[0]), PtrUInt(Length(tmpName))), Int64(0), Int64(outLen), PChar('tarfs'#0), 245), fileSize, entIdx, TDelSafeCFn_P4_400F366A(@TarFsReadCallback));
+        vfsIdx := VfsRegisterFile(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((tmpName)[0]), PtrUInt(Length(tmpName))), Int64(0), Int64(outLen), PChar('tarfs'#0), 245)), fileSize, entIdx, TDelSafeCFn_P4_400F366A(@TarFsReadCallback));
         if (vfsIdx >= 0) then
         begin
           mounted := (mounted + 1);

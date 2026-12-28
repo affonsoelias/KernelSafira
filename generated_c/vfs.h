@@ -17,10 +17,30 @@
 #endif
 #endif
 
-static const int32_t VFS_MAX_NODES = 96;
+static const int32_t VFS_MAX_NODES = 128;
 static const int32_t VFS_NAME_MAX = 64;
 static const int32_t VFS_TYPE_FILE = 1;
 static const int32_t VFS_TYPE_DIR = 2;
+static const int32_t VFS_MAX_ASSOC = 24;
+static const int32_t VFS_ASSOC_NONE = 0;
+static const int32_t VFS_ASSOC_EXEC = 1;
+static const int32_t VFS_ASSOC_IDE = 2;
+static const int32_t VFS_ASSOC_IMG = 3;
+static const int32_t VFS_ASSOC_PLAYER = 4;
+static const int32_t VFS_ASSOC_BROWSER = 5;
+static const int32_t VFS_ASSOC_NOTES = 6;
+static const int32_t VFS_ASSOC_CUTTER = 7;
+static const int32_t VFS_ASSOC_DB = 8;
+static const int32_t VFS_MAGIC_UNKNOWN = 0;
+static const int32_t VFS_MAGIC_DIR = 1;
+static const int32_t VFS_MAGIC_EMPTY = 2;
+static const int32_t VFS_MAGIC_ELF64 = 3;
+static const int32_t VFS_MAGIC_SOBJ = 4;
+static const int32_t VFS_MAGIC_BMP = 5;
+static const int32_t VFS_MAGIC_PPM = 6;
+static const int32_t VFS_MAGIC_WAV = 7;
+static const int32_t VFS_MAGIC_HTML = 8;
+static const int32_t VFS_MAGIC_ASCII = 9;
 
 typedef struct TVfsOps TVfsOps;
 typedef TVfsOps* PTVfsOps;
@@ -105,5 +125,17 @@ bool VfsMoveToTrash(DelSafeSpan_UInt8 nameSpan);
 bool VfsRestoreFromTrash(DelSafeSpan_UInt8 trashNameSpan);
 int32_t VfsEmptyTrash(void);
 int32_t VfsGetTrashCount(void);
+void VfsAssocInitDefaults(void);
+bool VfsAssocLoad(void);
+bool VfsAssocSave(void);
+bool VfsAssocSet(DelSafeSpan_UInt8 extSpan, uint8_t appId);
+uint8_t VfsAssocLookup(DelSafeSpan_UInt8 pathSpan);
+const char* VfsAssocAppName(uint8_t appId);
+uint8_t VfsAssocParseApp(DelSafeSpan_UInt8 nameSpan);
+int32_t VfsAssocGetCount(void);
+int32_t VfsAssocGetEntry(int32_t idx, DelSafeSpan_UInt8 outExt, uint8_t* outAppId);
+uint8_t VfsDetectMagic(int32_t nodeIdx);
+const char* VfsMagicName(uint8_t kind);
+bool VfsIsExtMismatch(DelSafeSpan_UInt8 pathSpan, uint8_t magicKind);
 
 #endif // DELSAFE_VFS_H

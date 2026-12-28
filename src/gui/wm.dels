@@ -12,6 +12,7 @@ import keyboard;
 import serial;
 import mouse;
 import fb;
+import vfs;
 import console;
 import sched;
 import elf64;
@@ -186,8 +187,10 @@ const
 
     WM_CTX_W         = 144;
     WM_CTX_ITEM_H    = 20;
-    WM_CTX_ITEMS     = 4;
-    WM_CTX_H         = 88;
+    WM_CTX_ITEMS       = 4;
+    WM_CTX_H           = 88;
+    WM_CTX_FILES_ITEMS = 6;
+    WM_CTX_FILES_H     = 128;
 
 var
     WmWindows: array[15] of WmWindow;
@@ -1254,7 +1257,7 @@ begin
         slot := WmCreateWindow(140, 88, 360, 184, "About Safira", WM_ACCENT_PURPLE);
         if slot >= 0 then
             WmWindows[slot].appKind := WM_APP_ABOUT;
-            WmSetWindowLine(slot, 0, "Kernel Safira v5.4 (x86_64)");
+            WmSetWindowLine(slot, 0, "Kernel Safira v6.1 (x86_64)");
             WmSetWindowLine(slot, 1, "DelSafe v0.7.0 -> FPC / C99");
             WmSetWindowLine(slot, 2, "AC97 PCM Audio + ImgView");
             WmSetWindowLine(slot, 3, "Web Browser + Boot-GUI + Audio");
@@ -1386,6 +1389,47 @@ begin
         PlayerPlay();
     end if;
 end WmOpenFilesPendingInPlayer;
+
+procedure WmOpenFilesPendingInBrowser is
+var
+    pathBuf: array[80] of UInt8 := Default(array[80] of UInt8);
+    pathLen: Int32;
+begin
+    pathLen := FilesGetPendingCmd(SpanFromArray(pathBuf));
+    if pathLen <= 0 then return; end if;
+    WmOpenApp(WM_APP_BROWSER);
+    BrowserLoadFile(SubSpan(SpanFromArray(pathBuf), 0, pathLen));
+end WmOpenFilesPendingInBrowser;
+
+procedure WmOpenFilesPendingInNotes is
+var
+    pathBuf: array[80] of UInt8 := Default(array[80] of UInt8);
+    pathLen: Int32;
+begin
+    pathLen := FilesGetPendingCmd(SpanFromArray(pathBuf));
+    if pathLen <= 0 then return; end if;
+    WmOpenApp(WM_APP_NOTES);
+    NotesLoadFile(SubSpan(SpanFromArray(pathBuf), 0, pathLen));
+end WmOpenFilesPendingInNotes;
+
+procedure WmDispatchFilesAction(act: Int32) is
+begin
+    if act = FILES_ACT_OPEN_TRASH then
+        WmOpenApp(WM_APP_TRASH);
+    else if act = FILES_ACT_RUN_CMD then
+        WmRunFilesPendingCmd();
+    else if act = FILES_ACT_OPEN_IDE then
+        WmOpenFilesPendingInIde();
+    else if act = FILES_ACT_OPEN_IMG then
+        WmOpenFilesPendingInImgView();
+    else if act = FILES_ACT_OPEN_MEL then
+        WmOpenFilesPendingInPlayer();
+    else if act = FILES_ACT_OPEN_BROWSER then
+        WmOpenFilesPendingInBrowser();
+    else if act = FILES_ACT_OPEN_NOTES then
+        WmOpenFilesPendingInNotes();
+    end if;
+end WmDispatchFilesAction;
 
 procedure WmHandleIdeAction(act: Int32) is
 var
@@ -1566,8 +1610,6 @@ begin
 end WmDispatchStartMenuItem;
 
 procedure WmDispatchContextItem(kind: Int32; idx: Int32) is
-var
-    act: Int32;
 begin
     if kind = WM_CTX_DESKTOP then
         if idx = 0 then WmOpenApp(WM_APP_TERMINAL);
@@ -1577,25 +1619,17 @@ begin
         end if;
     else if kind = WM_CTX_FILES then
         if idx = 0 then
-            act := FilesEnterOrOpenSelected();
-            if act = FILES_ACT_OPEN_TRASH then
-                WmOpenApp(WM_APP_TRASH);
-            else if act = FILES_ACT_RUN_CMD then
-                WmRunFilesPendingCmd();
-            else if act = FILES_ACT_OPEN_IDE then
-                WmOpenFilesPendingInIde();
-            else if act = FILES_ACT_OPEN_IMG then
-                WmOpenFilesPendingInImgView();
-            else if act = FILES_ACT_OPEN_MEL then
-                WmOpenFilesPendingInPlayer();
-            end if;
+            WmDispatchFilesAction(FilesEnterOrOpenSelected());
         else if idx = 1 then
-            FilesCopySelectedPath();
+            WmDispatchFilesAction(FilesOpenSelectedWith(VFS_ASSOC_IDE));
         else if idx = 2 then
-            FilesDeleteSelected();
+            WmDispatchFilesAction(FilesOpenSelectedWith(VFS_ASSOC_CUTTER));
         else if idx = 3 then
-            FilesRefresh();
-            TrashRefresh();
+            WmDispatchFilesAction(FilesInspectSelected());
+        else if idx = 4 then
+            FilesCopySelectedPath();
+        else if idx = 5 then
+            FilesDeleteSelected();
         end if;
     else if kind = WM_CTX_IDE then
         if idx = 0 then IdeCopyLine();
@@ -1618,6 +1652,8 @@ var
     tabX: Int32;
     menuIdx: Int32;
     ctxKind: Int32;
+    ctxH: Int32;
+    ctxItems: Int32;
     iconY: Int32;
     wx: Int32;
     wy: Int32;
@@ -1653,10 +1689,12 @@ begin
             else
                 WmCtxKind := WM_CTX_DESKTOP;
             end if;
+            ctxH := WM_CTX_H;
+            if WmCtxKind = WM_CTX_FILES then ctxH := WM_CTX_FILES_H; end if;
             nx := mx;
             ny := my;
             if nx > (WmCurW() - WM_CTX_W) then nx := WmCurW() - WM_CTX_W; end if;
-            if ny > (WmCurDesktopH() - WM_CTX_H) then ny := WmCurDesktopH() - WM_CTX_H; end if;
+            if ny > (WmCurDesktopH() - ctxH) then ny := WmCurDesktopH() - ctxH; end if;
             if nx < 0 then nx := 0; end if;
             if ny < 0 then ny := 0; end if;
             WmCtxX := nx;
@@ -1666,11 +1704,17 @@ begin
         if WmCtxKind <> WM_CTX_NONE then
             ctxKind := WmCtxKind;
             WmCtxKind := WM_CTX_NONE;
+            ctxH := WM_CTX_H;
+            ctxItems := WM_CTX_ITEMS;
+            if ctxKind = WM_CTX_FILES then
+                ctxH := WM_CTX_FILES_H;
+                ctxItems := WM_CTX_FILES_ITEMS;
+            end if;
             if (mx >= WmCtxX) and (mx < (WmCtxX + WM_CTX_W)) and
-               (my >= WmCtxY) and (my < (WmCtxY + WM_CTX_H)) then
+               (my >= WmCtxY) and (my < (WmCtxY + ctxH)) then
                 if my >= (WmCtxY + 4) then
                     menuIdx := (my - (WmCtxY + 4)) div WM_CTX_ITEM_H;
-                    if (menuIdx >= 0) and (menuIdx < WM_CTX_ITEMS) then
+                    if (menuIdx >= 0) and (menuIdx < ctxItems) then
                         WmDispatchContextItem(ctxKind, menuIdx);
                     end if;
                 end if;
@@ -1761,17 +1805,7 @@ begin
                 else if WmWindows[hit].appKind = WM_APP_FILES then
                     wh := WmWindows[hit].h;
                     menuIdx := FilesHandleClick(wx, wy, ww, wh, mx, my);
-                    if menuIdx = FILES_ACT_OPEN_TRASH then
-                        WmOpenApp(WM_APP_TRASH);
-                    else if menuIdx = FILES_ACT_RUN_CMD then
-                        WmRunFilesPendingCmd();
-                    else if menuIdx = FILES_ACT_OPEN_IDE then
-                        WmOpenFilesPendingInIde();
-                    else if menuIdx = FILES_ACT_OPEN_IMG then
-                        WmOpenFilesPendingInImgView();
-                    else if menuIdx = FILES_ACT_OPEN_MEL then
-                        WmOpenFilesPendingInPlayer();
-                    end if;
+                    WmDispatchFilesAction(menuIdx);
                 else if WmWindows[hit].appKind = WM_APP_TRASH then
                     wh := WmWindows[hit].h;
                     TrashHandleClick(wx, wy, ww, wh, mx, my);
@@ -1933,17 +1967,7 @@ begin
     code := ch as UInt8;
     if WmWindows[fid].appKind = WM_APP_FILES then
         cand := FilesHandleKey(ch);
-        if cand = FILES_ACT_OPEN_TRASH then
-            WmOpenApp(WM_APP_TRASH);
-        else if cand = FILES_ACT_RUN_CMD then
-            WmRunFilesPendingCmd();
-        else if cand = FILES_ACT_OPEN_IDE then
-            WmOpenFilesPendingInIde();
-        else if cand = FILES_ACT_OPEN_IMG then
-            WmOpenFilesPendingInImgView();
-        else if cand = FILES_ACT_OPEN_MEL then
-            WmOpenFilesPendingInPlayer();
-        end if;
+        WmDispatchFilesAction(cand);
         return;
     else if WmWindows[fid].appKind = WM_APP_TRASH then
         TrashHandleKey(ch);
@@ -2531,11 +2555,14 @@ end WmRenderStartMenu;
 procedure WmRenderContextMenu is
 var
     accCol: UInt32;
+    menuH: Int32;
 begin
     accCol := SettingsGetAccentRgb();
-    FbFillRect(WmCtxX + 4, WmCtxY + 4, WM_CTX_W, WM_CTX_H, WM_SHADOW_BG);
-    FbFillRect(WmCtxX, WmCtxY, WM_CTX_W, WM_CTX_H, WM_MENU_BG);
-    FbDrawRectBorder(WmCtxX, WmCtxY, WM_CTX_W, WM_CTX_H, accCol);
+    menuH := WM_CTX_H;
+    if WmCtxKind = WM_CTX_FILES then menuH := WM_CTX_FILES_H; end if;
+    FbFillRect(WmCtxX + 4, WmCtxY + 4, WM_CTX_W, menuH, WM_SHADOW_BG);
+    FbFillRect(WmCtxX, WmCtxY, WM_CTX_W, menuH, WM_MENU_BG);
+    FbDrawRectBorder(WmCtxX, WmCtxY, WM_CTX_W, menuH, accCol);
 
     if WmCtxKind = WM_CTX_DESKTOP then
         FbDrawText(WmCtxX + 10, WmCtxY + 6, "New Terminal", WM_TEXT_FG, WM_MENU_BG);
@@ -2543,10 +2570,12 @@ begin
         FbDrawText(WmCtxX + 10, WmCtxY + 46, "File Manager", $00F59E0B, WM_MENU_BG);
         FbDrawText(WmCtxX + 10, WmCtxY + 66, "Control Panel", WM_ACCENT_GREEN, WM_MENU_BG);
     else if WmCtxKind = WM_CTX_FILES then
-        FbDrawText(WmCtxX + 10, WmCtxY + 6, "Open Selected", WM_TEXT_FG, WM_MENU_BG);
-        FbDrawText(WmCtxX + 10, WmCtxY + 26, "Copy Path", accCol, WM_MENU_BG);
-        FbDrawText(WmCtxX + 10, WmCtxY + 46, "Move to Trash", WM_CLOSE_RED, WM_MENU_BG);
-        FbDrawText(WmCtxX + 10, WmCtxY + 66, "Refresh", WM_TEXT_DIM, WM_MENU_BG);
+        FbDrawText(WmCtxX + 10, WmCtxY + 6, "Open (Default)", WM_TEXT_FG, WM_MENU_BG);
+        FbDrawText(WmCtxX + 10, WmCtxY + 26, "Open in IDE", accCol, WM_MENU_BG);
+        FbDrawText(WmCtxX + 10, WmCtxY + 46, "Open in Cutter", $00F59E0B, WM_MENU_BG);
+        FbDrawText(WmCtxX + 10, WmCtxY + 66, "Inspect (file)", WM_ACCENT_GREEN, WM_MENU_BG);
+        FbDrawText(WmCtxX + 10, WmCtxY + 86, "Copy Path", WM_TEXT_DIM, WM_MENU_BG);
+        FbDrawText(WmCtxX + 10, WmCtxY + 106, "Move to Trash", WM_CLOSE_RED, WM_MENU_BG);
     else if WmCtxKind = WM_CTX_IDE then
         FbDrawText(WmCtxX + 10, WmCtxY + 6, "Copy Line", accCol, WM_MENU_BG);
         FbDrawText(WmCtxX + 10, WmCtxY + 26, "Cut Line", WM_BTN_MIN, WM_MENU_BG);

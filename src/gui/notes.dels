@@ -15,6 +15,7 @@ const
 procedure NotesInit;
 procedure NotesClear;
 function NotesLoad return Bool;
+function NotesLoadFile(pathSpan: Span<UInt8>) return Bool;
 function NotesSave return Bool;
 procedure NotesRender(wx: Int32; wy: Int32; ww: Int32; wh: Int32; focused: Bool);
 procedure NotesHandleClick(wx: Int32; wy: Int32; ww: Int32; wh: Int32; mx: Int32; my: Int32);
@@ -199,9 +200,8 @@ begin
     return false;
 end NotesSave;
 
-function NotesLoad return Bool is
+function NotesLoadFile(pathSpan: Span<UInt8>) return Bool is
 var
-    nameBuf: array[16] of UInt8 := Default(array[16] of UInt8);
     node: Int32;
     nRead: USize;
     i: Int32;
@@ -209,10 +209,9 @@ var
     line: Int32;
     col: Int32;
 begin
-    NotesFillFileName(SpanFromArray(nameBuf));
-    node := VfsFindBySpan(SubSpan(SpanFromArray(nameBuf), 0, 9));
-    if node < 0 then
-        NotesSetStatus("notes.txt not found", true);
+    node := VfsFindBySpan(pathSpan);
+    if (node < 0) or VfsIsDir(node) then
+        NotesSetStatus("File not found", true);
         return false;
     end if;
 
@@ -250,6 +249,19 @@ begin
     NotesCurCol := 0;
     NotesScroll := 0;
     NotesDirty := false;
+    NotesSetStatus("Opened file.", false);
+    return true;
+end NotesLoadFile;
+
+function NotesLoad return Bool is
+var
+    nameBuf: array[16] of UInt8 := Default(array[16] of UInt8);
+begin
+    NotesFillFileName(SpanFromArray(nameBuf));
+    if not NotesLoadFile(SubSpan(SpanFromArray(nameBuf), 0, 9)) then
+        NotesSetStatus("notes.txt not found", true);
+        return false;
+    end if;
     NotesSetStatus("Loaded notes.txt", false);
     return true;
 end NotesLoad;

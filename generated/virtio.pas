@@ -51,6 +51,12 @@ type
     sector: UInt64;
   end;
 
+  PDelSafeSpanElem_UInt8 = ^UInt8;
+  TDelSafeSpan_UInt8 = record
+    ptr: PDelSafeSpanElem_UInt8;
+    len: PtrUInt;
+  end;
+
 
 function VirtqDesc(const A_addr: UInt64; const A_len: UInt32; const A_flags: UInt16; const A_next: UInt16): TVirtqDesc;
 function VirtioBlkReqHdr(const A_reqType: UInt32; const A_reserved: UInt32; const A_sector: UInt64): TVirtioBlkReqHdr;
@@ -89,6 +95,8 @@ var
   AhciVersion: UInt32;
   AhciPortsImpl: UInt32;
 
+procedure DelSafePanic(const msg: PChar; const file_name: PChar; const line: Int32); cdecl; external name 'DelSafePanic';
+
 procedure VirtioCopyBytes(const srcAddr: PtrUInt; const dstAddr: PtrUInt; const len: PtrUInt); forward;
 function VirtioBlkTransfer(const lba: UInt64; const bufAddr: PtrUInt; const isWrite: Boolean): Boolean; forward;
 
@@ -114,6 +122,30 @@ function DelSafeVolatileRead_UInt8(const P: PUInt8): UInt8; begin Result := P^; 
 procedure DelSafeVolatileWrite_UInt8(const P: PUInt8; const V: UInt8); begin P^ := V; end;
 procedure DelSafeVolatileWrite_UInt16(const P: PUInt16; const V: UInt16); begin P^ := V; end;
 {$POP}
+
+function DelSafeMakeSpan_UInt8(const p: PDelSafeSpanElem_UInt8; const n: PtrUInt): TDelSafeSpan_UInt8;
+begin
+  Result.ptr := p;
+  Result.len := n;
+end;
+
+function DelSafeSpanAt_UInt8(const s: TDelSafeSpan_UInt8; const idx: PtrUInt; const f: PChar; const ln: Int32): PDelSafeSpanElem_UInt8;
+begin
+  if idx >= s.len then
+    DelSafePanic(PChar('Span index out of bounds'#0), f, ln);
+  Result := PDelSafeSpanElem_UInt8(PtrUInt(s.ptr) + idx * SizeOf(UInt8));
+end;
+
+function DelSafeSubSpan_UInt8(const s: TDelSafeSpan_UInt8; const startIdx: Int64; const subLen: Int64; const f: PChar; const ln: Int32): TDelSafeSpan_UInt8;
+begin
+  if (startIdx < 0) or (subLen < 0) or (PtrUInt(startIdx) > s.len) or (PtrUInt(subLen) > (s.len - PtrUInt(startIdx))) then
+    DelSafePanic(PChar('SubSpan out of bounds'#0), f, ln);
+  if subLen > 0 then
+    Result.ptr := PDelSafeSpanElem_UInt8(PtrUInt(s.ptr) + PtrUInt(startIdx) * SizeOf(UInt8))
+  else
+    Result.ptr := nil;
+  Result.len := PtrUInt(subLen);
+end;
 
 {$IFDEF CPUX86_64}{$PUSH}{$ASMMODE INTEL}{$ENDIF}
 procedure DelSafeMemoryFence;

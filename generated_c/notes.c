@@ -45,10 +45,6 @@ typedef int32_t (*DelSafeCFn_P2_5867960C)(uint8_t*, int32_t);
 #define DELSAFE_CFN_P3_94CB94FC_DEFINED
 typedef bool (*DelSafeCFn_P3_94CB94FC)(int32_t, uint8_t*, int32_t);
 #endif
-#ifndef DELSAFE_SPAN_UInt8_DEFINED
-#define DELSAFE_SPAN_UInt8_DEFINED
-typedef struct { uint8_t* ptr; size_t len; } DelSafeSpan_UInt8;
-#endif
 static inline uint8_t* DelSafeSpanAt_UInt8(DelSafeSpan_UInt8 s, size_t idx, const char* file, int32_t line) {
     if (idx >= s.len) {
         DelSafePanic("Span index out of bounds", file, line);
@@ -112,16 +108,27 @@ void NotesClear(void) {
 bool NotesLoad(void) {
     bool result = {0};
     uint8_t nameBuf[16] = {0};
+    NotesFillFileName(((DelSafeSpan_UInt8){ &((nameBuf)[0]), (size_t)16 }));
+    if ((!NotesLoadFile(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((nameBuf)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(9), "notes", 261)))) {
+        NotesSetStatus("notes.txt not found", true);
+        return false;
+    }
+    NotesSetStatus("Loaded notes.txt", false);
+    return true;
+    return result;
+}
+
+bool NotesLoadFile(DelSafeSpan_UInt8 pathSpan) {
+    bool result = {0};
     int32_t node;
     uintptr_t nRead;
     int32_t i;
     uint8_t b;
     int32_t line;
     int32_t col;
-    NotesFillFileName(((DelSafeSpan_UInt8){ &((nameBuf)[0]), (size_t)16 }));
-    node = VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((nameBuf)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(9), "notes", 213));
-    if ((node < 0)) {
-        NotesSetStatus("notes.txt not found", true);
+    node = VfsFindBySpan(pathSpan);
+    if (((node < 0) || VfsIsDir(node))) {
+        NotesSetStatus("File not found", true);
         return false;
     }
     // unsafe block
@@ -161,7 +168,7 @@ bool NotesLoad(void) {
     NotesCurCol = 0;
     NotesScroll = 0;
     NotesDirty = false;
-    NotesSetStatus("Loaded notes.txt", false);
+    NotesSetStatus("Opened file.", false);
     return true;
     return result;
 }
@@ -193,7 +200,7 @@ bool NotesSave(void) {
     NotesFillFileName(((DelSafeSpan_UInt8){ &((nameBuf)[0]), (size_t)16 }));
     // unsafe block
     {
-        res = VfsCreateAndWrite(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((nameBuf)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(9), "notes", 188), ((uint8_t*)(uintptr_t)(((uintptr_t)((&(NotesIoBuf[0])))))), ((uintptr_t)(total)));
+        res = VfsCreateAndWrite(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((nameBuf)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(9), "notes", 189), ((uint8_t*)(uintptr_t)(((uintptr_t)((&(NotesIoBuf[0])))))), ((uintptr_t)(total)));
     }
     if ((res >= 0)) {
         NotesDirty = false;
@@ -464,7 +471,7 @@ static void NotesFillFileName(DelSafeSpan_UInt8 outBuf) {
     s = "notes.txt";
     i = 0;
     while (((s[i] != '\0') && (i < ((int32_t)(outBuf.len))))) {
-        (*DelSafeSpanAt_UInt8(outBuf, (size_t)(i), "notes", 137)) = ((uint8_t)(s[i]));
+        (*DelSafeSpanAt_UInt8(outBuf, (size_t)(i), "notes", 138)) = ((uint8_t)(s[i]));
         i = (i + 1);
     }
 }

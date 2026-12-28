@@ -27,6 +27,8 @@ static const int32_t FILES_ACT_RUN_CMD = 2;
 static const int32_t FILES_ACT_OPEN_IDE = 3;
 static const int32_t FILES_ACT_OPEN_IMG = 4;
 static const int32_t FILES_ACT_OPEN_MEL = 5;
+static const int32_t FILES_ACT_OPEN_BROWSER = 6;
+static const int32_t FILES_ACT_OPEN_NOTES = 7;
 static const int32_t FILES_MODE_BROWSE = 0;
 static const int32_t FILES_MODE_NEWDIR = 1;
 static const int32_t FILES_MODE_NEWFILE = 2;
@@ -52,7 +54,10 @@ int32_t FilesGetMode(void);
 int32_t FilesGetPendingCmd(DelSafeSpan_UInt8 outBuf);
 int32_t TrashGetEntryCount(void);
 void FilesCopySelectedPath(void);
+void FilesSelectFullPath(DelSafeSpan_UInt8 pathSpan);
 int32_t FilesEnterOrOpenSelected(void);
+int32_t FilesOpenSelectedWith(uint8_t appId);
+int32_t FilesInspectSelected(void);
 void FilesDeleteSelected(void);
 
 #endif // DELSAFE_FILES_H

@@ -327,6 +327,7 @@ begin
       begin
         SyscallExitCount := (SyscallExitCount + 1);
         LastUserExitCode := Int32(arg0);
+        TcpCloseByOwner(SchedGetCurrentId());
         SchedMarkCurrentFinished(LastUserExitCode);
         Exit(SchedOnYield(frameAddr));
       end
@@ -2223,6 +2224,7 @@ begin
   end;
   if SchedKillTask(tid) then
   begin
+    TcpCloseByOwner(tid);
     Exit(0);
   end;
   Exit($FFFFFFFFFFFFFFFF);
@@ -2268,7 +2270,7 @@ begin
     end;
     wasPreempt := SchedIsPreemptEnabled();
     SchedSetPreempt(false);
-    tid := Elf64SpawnFromVfsWithArgs(elf64.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((elfBuf)[0]), PtrUInt(Length(elfBuf))), Int64(0), Int64(Int32(a2)), PChar('syscall'#0), 1055)), elf64.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((argsBuf)[0]), PtrUInt(Length(argsBuf))), Int64(0), Int64(argsLen), PChar('syscall'#0), 1056)));
+    tid := Elf64SpawnFromVfsWithArgs(elf64.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((elfBuf)[0]), PtrUInt(Length(elfBuf))), Int64(0), Int64(Int32(a2)), PChar('syscall'#0), 1056)), elf64.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((argsBuf)[0]), PtrUInt(Length(argsBuf))), Int64(0), Int64(argsLen), PChar('syscall'#0), 1057)));
     if (tid <= 0) then
     begin
       SchedSetPreempt(wasPreempt);
@@ -2412,6 +2414,7 @@ begin
   begin
     Exit($FFFFFFFFFFFFFFFF);
   end;
+  TcpSetSockOwner(sid, SchedGetCurrentId());
   Exit(UInt64(sid));
 end;
 
@@ -2435,6 +2438,10 @@ begin
     begin
       Exit($FFFFFFFFFFFFFFFF);
     end;
+    if (res > 0) then
+    begin
+      TcpSetSockOwner(res, SchedGetCurrentId());
+    end;
     Exit(UInt64(res));
   end
   else
@@ -2454,6 +2461,10 @@ begin
       if (res < 0) then
       begin
         Exit($FFFFFFFFFFFFFFFF);
+      end;
+      if (res > 0) then
+      begin
+        TcpSetSockOwner(res, SchedGetCurrentId());
       end;
       Exit(UInt64(res));
     end
@@ -2632,7 +2643,7 @@ begin
       Exit($FFFFFFFFFFFFFFFF);
     end;
   end;
-  if (VfsCreateDir(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pathBuf)[0]), PtrUInt(Length(pathBuf))), Int64(0), Int64(Int32(pathLen)), PChar('syscall'#0), 1280)) < 0) then
+  if (VfsCreateDir(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pathBuf)[0]), PtrUInt(Length(pathBuf))), Int64(0), Int64(Int32(pathLen)), PChar('syscall'#0), 1284)) < 0) then
   begin
     Exit($FFFFFFFFFFFFFFFF);
   end;
@@ -2661,7 +2672,7 @@ begin
       Exit($FFFFFFFFFFFFFFFF);
     end;
   end;
-  pathSpan := DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pathBuf)[0]), PtrUInt(Length(pathBuf))), Int64(0), Int64(Int32(pathLen)), PChar('syscall'#0), 1303);
+  pathSpan := DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pathBuf)[0]), PtrUInt(Length(pathBuf))), Int64(0), Int64(Int32(pathLen)), PChar('syscall'#0), 1307);
   nodeIdx := VfsFindBySpan(pathSpan);
   if ((nodeIdx < 0) and ((flags and 4) <> UInt64(0))) then
   begin
@@ -2706,7 +2717,7 @@ begin
       Exit($FFFFFFFFFFFFFFFF);
     end;
   end;
-  nodeIdx := VfsFindBySpan(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pathBuf)[0]), PtrUInt(Length(pathBuf))), Int64(0), Int64(Int32(pathLen)), PChar('syscall'#0), 1338));
+  nodeIdx := VfsFindBySpan(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pathBuf)[0]), PtrUInt(Length(pathBuf))), Int64(0), Int64(Int32(pathLen)), PChar('syscall'#0), 1342));
   if (nodeIdx < 0) then
   begin
     Exit($FFFFFFFFFFFFFFFF);
@@ -2758,7 +2769,7 @@ begin
       end;
     end;
   end;
-  tid := Elf64SpawnFromVfsWithArgs(elf64.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((elfBuf)[0]), PtrUInt(Length(elfBuf))), Int64(0), Int64(Int32(elfLen)), PChar('syscall'#0), 1379)), elf64.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((argsBuf)[0]), PtrUInt(Length(argsBuf))), Int64(0), Int64(Int32(argsLen)), PChar('syscall'#0), 1380)));
+  tid := Elf64SpawnFromVfsWithArgs(elf64.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((elfBuf)[0]), PtrUInt(Length(elfBuf))), Int64(0), Int64(Int32(elfLen)), PChar('syscall'#0), 1383)), elf64.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((argsBuf)[0]), PtrUInt(Length(argsBuf))), Int64(0), Int64(Int32(argsLen)), PChar('syscall'#0), 1384)));
   if (tid <= 0) then
   begin
     Exit($FFFFFFFFFFFFFFFF);

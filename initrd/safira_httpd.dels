@@ -1,0 +1,348 @@
+module safira_httpd;
+
+// Target HTTP/1.0 server daemon (port 80 by default) compiled by delscc.elf v3.
+// Flags:
+//   --port <N> : override listening port (default 80)
+//   --lab      : enable intentional path traversal for Red/Blue training
+
+const
+    LOG_CAP = 512;
+    DB_CAP  = 1024;
+    TX_CAP  = 512;
+
+var
+    argsBuf: array[64] of UInt8;
+    t1: array[16] of UInt8;
+    t2: array[16] of UInt8;
+    rxBuf: array[256] of UInt8;
+    txBuf: array[512] of UInt8;
+    fileBuf: array[512] of UInt8;
+    dbBuf: array[1024] of UInt8;
+    logBuf: array[512] of UInt8;
+    pathBuf: array[64] of UInt8;
+    userBuf: array[32] of UInt8;
+    passBuf: array[32] of UInt8;
+    argLen: Int64;
+    port: Int64;
+    labMode: Int64;
+    ls: Int64;
+    cs: Int64;
+    got: Int64;
+    txLen: Int64;
+    logLen: Int64;
+    dbLen: Int64;
+    lnStart: Int64;
+    lnEnd: Int64;
+    fldStart: Int64;
+    fldLen: Int64;
+
+function MemEq(a: Int64; aLen: Int64; b: Int64; bLen: Int64) return Int64 is
+var j: Int64;
+begin
+    if aLen <> bLen then return 0; end if;
+    for j := 0 to bLen - 1 do
+        if Peek8(a + j) <> Peek8(b + j) then return 0; end if;
+    end for;
+    return 1;
+end MemEq;
+
+function StartsWith(a: Int64; aLen: Int64; p: Int64; pLen: Int64) return Int64 is
+var j: Int64;
+begin
+    if aLen < pLen then return 0; end if;
+    for j := 0 to pLen - 1 do
+        if Peek8(a + j) <> Peek8(p + j) then return 0; end if;
+    end for;
+    return 1;
+end StartsWith;
+
+function HasDotDot(addr: Int64; len: Int64) return Int64 is
+var j: Int64;
+begin
+    if len < 2 then return 0; end if;
+    for j := 0 to len - 2 do
+        if (Peek8(addr + j) = '.') and (Peek8(addr + j + 1) = '.') then
+            return 1;
+        end if;
+    end for;
+    return 0;
+end HasDotDot;
+
+function ReadTok(posAddr: Int64; dstAddr: Int64; maxLen: Int64) return Int64 is
+var
+    p: Int64;
+    n: Int64;
+begin
+    p := Peek64(posAddr);
+    while (p < argLen) and (argsBuf[p] = ' ') do p := p + 1; end while;
+    n := 0;
+    while (p < argLen) and (argsBuf[p] <> ' ') and (n < (maxLen - 1)) do
+        Poke8(dstAddr + n, argsBuf[p]);
+        n := n + 1; p := p + 1;
+    end while;
+    Poke8(dstAddr + n, 0);
+    Poke64(posAddr, p);
+    return n;
+end ReadTok;
+
+function ParseDec(addr: Int64; len: Int64) return Int64 is
+var
+    v: Int64;
+    j: Int64;
+    b: Int64;
+begin
+    v := 0;
+    for j := 0 to len - 1 do
+        b := Peek8(addr + j);
+        if (b >= '0') and (b <= '9') then v := (v * 10) + (b - '0'); end if;
+    end for;
+    return v;
+end ParseDec;
+
+procedure TxReset is
+begin
+    txLen := 0;
+end TxReset;
+
+procedure TxAdd(srcAddr: Int64; len: Int64) is
+var j: Int64;
+begin
+    for j := 0 to len - 1 do
+        if txLen < (TX_CAP - 1) then
+            txBuf[txLen] := Peek8(srcAddr + j);
+            txLen := txLen + 1;
+        end if;
+    end for;
+end TxAdd;
+
+procedure LogAdd(srcAddr: Int64; len: Int64) is
+var j: Int64;
+begin
+    for j := 0 to len - 1 do
+        if logLen < (LOG_CAP - 1) then
+            logBuf[logLen] := Peek8(srcAddr + j);
+            logLen := logLen + 1;
+        end if;
+    end for;
+end LogAdd;
+
+procedure AppendLog(msgAddr: Int64; msgLen: Int64) is
+begin
+    logLen := FileRead(StrPtr("sys/httpd.log"), 13, AddrOf(logBuf), LOG_CAP - 1);
+    if logLen < 0 then logLen := 0; end if;
+    if (logLen + msgLen + 2) >= LOG_CAP then logLen := 0; end if;
+    LogAdd(msgAddr, msgLen);
+    if logLen < (LOG_CAP - 1) then logBuf[logLen] := 10; logLen := logLen + 1; end if;
+    FileWrite(StrPtr("sys/httpd.log"), 13, AddrOf(logBuf), logLen);
+end AppendLog;
+
+function FindKv(srcAddr: Int64; srcLen: Int64; keyAddr: Int64; keyLen: Int64; dstAddr: Int64; maxLen: Int64) return Int64 is
+var
+    i: Int64;
+    n: Int64;
+    k: Int64;
+    ok: Int64;
+begin
+    if srcLen < keyLen then return 0; end if;
+    for i := 0 to srcLen - keyLen do
+        ok := 1;
+        for k := 0 to keyLen - 1 do
+            if Peek8(srcAddr + i + k) <> Peek8(keyAddr + k) then ok := 0; break; end if;
+        end for;
+        if ok = 1 then
+            n := 0;
+            k := i + keyLen;
+            while (k < srcLen) and (Peek8(srcAddr + k) <> '&') and (Peek8(srcAddr + k) <> ' ') and (Peek8(srcAddr + k) <> 13) and (Peek8(srcAddr + k) <> 10) and (n < (maxLen - 1)) do
+                Poke8(dstAddr + n, Peek8(srcAddr + k));
+                n := n + 1; k := k + 1;
+            end while;
+            Poke8(dstAddr + n, 0);
+            return n;
+        end if;
+    end for;
+    return 0;
+end FindKv;
+
+procedure GetField(fieldIdx: Int64) is
+var
+    p: Int64;
+    cur: Int64;
+begin
+    p := lnStart; cur := 0; fldStart := p;
+    while (p < lnEnd) and (cur < fieldIdx) do
+        if dbBuf[p] = '|' then cur := cur + 1; fldStart := p + 1; end if;
+        p := p + 1;
+    end while;
+    if cur < fieldIdx then fldStart := lnEnd; fldLen := 0; return; end if;
+    p := fldStart;
+    while (p < lnEnd) and (dbBuf[p] <> '|') do p := p + 1; end while;
+    fldLen := p - fldStart;
+end GetField;
+
+function CheckLogin(uLen: Int64; pLen: Int64) return Int64 is
+var
+    uOk: Int64;
+    mOk: Int64;
+    pOk: Int64;
+begin
+    dbLen := FileRead(StrPtr("sys/db/users.db"), 15, AddrOf(dbBuf), DB_CAP - 1);
+    if dbLen <= 0 then return 0; end if;
+    lnStart := 0;
+    while lnStart < dbLen do
+        lnEnd := lnStart;
+        while (lnEnd < dbLen) and (dbBuf[lnEnd] <> 10) do lnEnd := lnEnd + 1; end while;
+        if lnEnd > lnStart then
+            GetField(0);
+            uOk := MemEq(AddrOf(dbBuf) + fldStart, fldLen, AddrOf(userBuf), uLen);
+            if uOk = 1 then
+                GetField(1);
+                mOk := MemEq(AddrOf(dbBuf) + fldStart, fldLen, StrPtr("plain"), 5);
+                if mOk = 1 then
+                    GetField(3);
+                    pOk := MemEq(AddrOf(dbBuf) + fldStart, fldLen, AddrOf(passBuf), pLen);
+                    return pOk;
+                end if;
+            end if;
+        end if;
+        lnStart := lnEnd + 1;
+    end while;
+    return 0;
+end CheckLogin;
+
+procedure HandleRequest(reqLen: Int64) is
+var
+    p: Int64;
+    pathLen: Int64;
+    fLen: Int64;
+    uLen: Int64;
+    pLen: Int64;
+    isTrav: Int64;
+    cleanStart: Int64;
+    i: Int64;
+begin
+    TxReset();
+    if StartsWith(AddrOf(rxBuf), reqLen, StrPtr("GET "), 4) = 1 then
+        p := 4; pathLen := 0;
+        while (p < reqLen) and (rxBuf[p] <> ' ') and (rxBuf[p] <> 13) and (rxBuf[p] <> 10) and (pathLen < 62) do
+            pathBuf[pathLen] := rxBuf[p];
+            pathLen := pathLen + 1; p := p + 1;
+        end while;
+        pathBuf[pathLen] := 0;
+
+        if (MemEq(AddrOf(pathBuf), pathLen, StrPtr("/"), 1) = 1) or
+           (MemEq(AddrOf(pathBuf), pathLen, StrPtr("/index.html"), 11) = 1) then
+            fLen := FileRead(StrPtr("index.html"), 10, AddrOf(fileBuf), 500);
+            if fLen < 0 then
+                TxAdd(StrPtr("HTTP/1.0 200 OK|Welcome to Safira HTTPd"), 39);
+            else
+                TxAdd(StrPtr("HTTP/1.0 200 OK|"), 16);
+                TxAdd(AddrOf(fileBuf), fLen);
+            end if;
+            AppendLog(StrPtr("GET / 200"), 9);
+            TcpSock(2, cs, AddrOf(txBuf), txLen);
+            return;
+        end if;
+
+        isTrav := HasDotDot(AddrOf(pathBuf), pathLen);
+        if (isTrav = 1) and (labMode = 0) then
+            TxAdd(StrPtr("HTTP/1.0 403 Forbidden|BLOCKED_TRAVERSAL"), 40);
+            AppendLog(StrPtr("GET /.. 403 BLOCKED"), 19);
+            TcpSock(2, cs, AddrOf(txBuf), txLen);
+            return;
+        end if;
+
+        cleanStart := 0;
+        while (cleanStart < pathLen) and ((pathBuf[cleanStart] = '/') or (pathBuf[cleanStart] = '.')) do
+            cleanStart := cleanStart + 1;
+        end while;
+        for i := 0 to pathLen - cleanStart - 1 do
+            pathBuf[i] := pathBuf[cleanStart + i];
+        end for;
+        pathLen := pathLen - cleanStart;
+        fLen := -1;
+        if pathLen > 0 then
+            fLen := FileRead(AddrOf(pathBuf), pathLen, AddrOf(fileBuf), 200);
+        end if;
+        if fLen >= 0 then
+            TxAdd(StrPtr("HTTP/1.0 200 OK|"), 16);
+            TxAdd(AddrOf(fileBuf), fLen);
+            if isTrav = 1 then
+                AppendLog(StrPtr("GET /.. 200 LAB_TRAVERSAL"), 25);
+            else
+                AppendLog(StrPtr("GET /file 200"), 13);
+            end if;
+        else
+            TxAdd(StrPtr("HTTP/1.0 404 Not Found|NOT_FOUND"), 32);
+            AppendLog(StrPtr("GET /missing 404"), 16);
+        end if;
+        TcpSock(2, cs, AddrOf(txBuf), txLen);
+        return;
+    end if;
+
+    if StartsWith(AddrOf(rxBuf), reqLen, StrPtr("POST /login"), 11) = 1 then
+        uLen := FindKv(AddrOf(rxBuf), reqLen, StrPtr("user="), 5, AddrOf(userBuf), 32);
+        pLen := FindKv(AddrOf(rxBuf), reqLen, StrPtr("pass="), 5, AddrOf(passBuf), 32);
+        if (uLen > 0) and (pLen > 0) and (CheckLogin(uLen, pLen) = 1) then
+            TxAdd(StrPtr("HTTP/1.0 200 OK|LOGIN_OK"), 24);
+            AppendLog(StrPtr("POST /login 200 OK"), 18);
+        else
+            TxAdd(StrPtr("HTTP/1.0 401 Unauthorized|LOGIN_FAIL"), 36);
+            AppendLog(StrPtr("POST /login 401 FAIL"), 20);
+        end if;
+        TcpSock(2, cs, AddrOf(txBuf), txLen);
+        return;
+    end if;
+
+    TxAdd(StrPtr("HTTP/1.0 400 Bad Request|BAD_REQ"), 32);
+    AppendLog(StrPtr("BAD_REQ 400"), 11);
+    TcpSock(2, cs, AddrOf(txBuf), txLen);
+end HandleRequest;
+
+program Main;
+var
+    pos: Int64;
+    g2: Int64;
+begin
+    port := 80;
+    labMode := 0;
+    argLen := GetArgs(AddrOf(argsBuf), 64);
+    if argLen < 0 then argLen := 0; end if;
+    pos := 0;
+    while pos < argLen do
+        if ReadTok(AddrOf(pos), AddrOf(t1), 16) = 0 then break; end if;
+        if MemEq(AddrOf(t1), StrLen(AddrOf(t1)), StrPtr("--lab"), 5) = 1 then
+            labMode := 1;
+        else if MemEq(AddrOf(t1), StrLen(AddrOf(t1)), StrPtr("--port"), 6) = 1 then
+            if ReadTok(AddrOf(pos), AddrOf(t2), 16) > 0 then
+                port := ParseDec(AddrOf(t2), StrLen(AddrOf(t2)));
+            end if;
+        end if;
+    end while;
+
+    ls := TcpListen(port);
+    if ls <= 0 then
+        AppendLog(StrPtr("HTTPD listen failed"), 19);
+        Exit(1);
+    end if;
+
+    while true do
+        cs := TcpSock(0, ls, 0, 0);
+        if cs > 0 then
+            g2 := 0;
+            while g2 < 30 do
+                got := TcpSock(3, cs, AddrOf(rxBuf), 255);
+                if got > 0 then
+                    HandleRequest(got);
+                    break;
+                else if got = -2 then
+                    break;
+                end if;
+                Sleep(10);
+                g2 := g2 + 1;
+            end while;
+            TcpSock(4, cs, 0, 0);
+        else
+            Sleep(10);
+        end if;
+    end while;
+end safira_httpd.

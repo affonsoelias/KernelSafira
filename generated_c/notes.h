@@ -25,9 +25,15 @@ static const int32_t NOTES_MAX_LINES = 32;
 static const int32_t NOTES_MAX_COLS = 48;
 static const int32_t NOTES_BUF_BYTES = 1536;
 
+#ifndef DELSAFE_SPAN_UInt8_DEFINED
+#define DELSAFE_SPAN_UInt8_DEFINED
+typedef struct { uint8_t* ptr; size_t len; } DelSafeSpan_UInt8;
+#endif
+
 void NotesInit(void);
 void NotesClear(void);
 bool NotesLoad(void);
+bool NotesLoadFile(DelSafeSpan_UInt8 pathSpan);
 bool NotesSave(void);
 void NotesRender(int32_t wx, int32_t wy, int32_t ww, int32_t wh, bool focused);
 void NotesHandleClick(int32_t wx, int32_t wy, int32_t ww, int32_t wh, int32_t mx, int32_t my);

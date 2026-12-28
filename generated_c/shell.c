@@ -66,6 +66,15 @@ static const int32_t CMD_PORTSCAN = 48;
 static const int32_t CMD_PKTCRAFT = 49;
 static const int32_t CMD_SHASH = 50;
 static const int32_t CMD_DB = 51;
+static const int32_t CMD_HTTPD = 52;
+static const int32_t CMD_MAILD = 53;
+static const int32_t CMD_HONEYPOT = 54;
+static const int32_t CMD_IDS = 55;
+static const int32_t CMD_AUDIT = 56;
+static const int32_t CMD_ROUTER = 57;
+static const int32_t CMD_ASSOC = 58;
+static const int32_t CMD_OPEN = 59;
+static const int32_t CMD_FILE = 60;
 static const int32_t CMD_UNKNOWN = (-1);
 static const char* const SHELL_HEX_DIGITS = "0123456789ABCDEF";
 
@@ -210,6 +219,10 @@ static void ShellCmdLsPci(void);
 static void ShellWriteByteHex(uint8_t b);
 static void ShellWriteIpv4(DelSafeSpan_UInt8 ip);
 static void ShellCmdNetInfo(void);
+static void ShellCmdRouter(DelSafeSpan_UInt8 argSpan);
+static void ShellCmdAssoc(DelSafeSpan_UInt8 argSpan);
+static void ShellCmdOpen(DelSafeSpan_UInt8 argSpan);
+static void ShellCmdFile(DelSafeSpan_UInt8 argSpan);
 static void ShellCmdPing(DelSafeSpan_UInt8 argSpan);
 static void ShellCmdNslookup(DelSafeSpan_UInt8 argSpan);
 static void ShellCmdHttpGet(DelSafeSpan_UInt8 argSpan);
@@ -237,13 +250,13 @@ DelSafeSpan_UInt8 ShellTrimSpan(DelSafeSpan_UInt8 raw) {
     int32_t endIdx;
     startIdx = 0;
     endIdx = ((int32_t)(raw.len));
-    while (((startIdx < endIdx) && ShellIsWhitespaceByte((*DelSafeSpanAt_UInt8(raw, (size_t)(startIdx), "shell", 273))))) {
+    while (((startIdx < endIdx) && ShellIsWhitespaceByte((*DelSafeSpanAt_UInt8(raw, (size_t)(startIdx), "shell", 282))))) {
         startIdx = (startIdx + 1);
     }
-    while (((endIdx > startIdx) && ShellIsWhitespaceByte((*DelSafeSpanAt_UInt8(raw, (size_t)((endIdx - 1)), "shell", 277))))) {
+    while (((endIdx > startIdx) && ShellIsWhitespaceByte((*DelSafeSpanAt_UInt8(raw, (size_t)((endIdx - 1)), "shell", 286))))) {
         endIdx = (endIdx - 1);
     }
-    return DelSafeSubSpan_UInt8(raw, (int64_t)(startIdx), (int64_t)((endIdx - startIdx)), "shell", 281);
+    return DelSafeSubSpan_UInt8(raw, (int64_t)(startIdx), (int64_t)((endIdx - startIdx)), "shell", 290);
     return result;
 }
 
@@ -259,7 +272,7 @@ bool ShellSpanEqualsCStr(DelSafeSpan_UInt8 sp, const char* literal) {
         return false;
     }
     for (i = 0; i <= (litLen - 1); i++) {
-        if (((*DelSafeSpanAt_UInt8(sp, (size_t)(i), "shell", 299)) != ((uint8_t)(literal[i])))) {
+        if (((*DelSafeSpanAt_UInt8(sp, (size_t)(i), "shell", 308)) != ((uint8_t)(literal[i])))) {
             return false;
         }
     }
@@ -384,50 +397,86 @@ int32_t ShellMatchCommandId(DelSafeSpan_UInt8 line) {
                                                                                                                                                 if (ShellSpanEqualsCStr(cmdTok, "db")) {
                                                                                                                                                     return CMD_DB;
                                                                                                                                                 } else {
-                                                                                                                                                    if (ShellSpanEqualsCStr(cmdTok, "nslookup")) {
-                                                                                                                                                        return CMD_NSLOOKUP;
+                                                                                                                                                    if (ShellSpanEqualsCStr(cmdTok, "httpd")) {
+                                                                                                                                                        return CMD_HTTPD;
                                                                                                                                                     } else {
-                                                                                                                                                        if (ShellSpanEqualsCStr(cmdTok, "httpget")) {
-                                                                                                                                                            return CMD_HTTPGET;
+                                                                                                                                                        if (ShellSpanEqualsCStr(cmdTok, "maild")) {
+                                                                                                                                                            return CMD_MAILD;
                                                                                                                                                         } else {
-                                                                                                                                                            if ((ShellSpanEqualsCStr(cmdTok, "shutdown") || ShellSpanEqualsCStr(cmdTok, "poweroff"))) {
-                                                                                                                                                                return CMD_SHUTDOWN;
+                                                                                                                                                            if (ShellSpanEqualsCStr(cmdTok, "honeypot")) {
+                                                                                                                                                                return CMD_HONEYPOT;
                                                                                                                                                             } else {
-                                                                                                                                                                if (ShellSpanEqualsCStr(cmdTok, "stress")) {
-                                                                                                                                                                    return CMD_STRESS;
+                                                                                                                                                                if (ShellSpanEqualsCStr(cmdTok, "ids")) {
+                                                                                                                                                                    return CMD_IDS;
                                                                                                                                                                 } else {
-                                                                                                                                                                    if (ShellSpanEqualsCStr(cmdTok, "gui")) {
-                                                                                                                                                                        return CMD_GUI;
+                                                                                                                                                                    if (ShellSpanEqualsCStr(cmdTok, "audit")) {
+                                                                                                                                                                        return CMD_AUDIT;
                                                                                                                                                                     } else {
-                                                                                                                                                                        if (ShellSpanEqualsCStr(cmdTok, "mouse")) {
-                                                                                                                                                                            return CMD_MOUSE;
+                                                                                                                                                                        if (ShellSpanEqualsCStr(cmdTok, "router")) {
+                                                                                                                                                                            return CMD_ROUTER;
                                                                                                                                                                         } else {
-                                                                                                                                                                            if (ShellSpanEqualsCStr(cmdTok, "pwd")) {
-                                                                                                                                                                                return CMD_PWD;
+                                                                                                                                                                            if (ShellSpanEqualsCStr(cmdTok, "assoc")) {
+                                                                                                                                                                                return CMD_ASSOC;
                                                                                                                                                                             } else {
-                                                                                                                                                                                if (ShellSpanEqualsCStr(cmdTok, "mkdir")) {
-                                                                                                                                                                                    return CMD_MKDIR;
+                                                                                                                                                                                if (ShellSpanEqualsCStr(cmdTok, "open")) {
+                                                                                                                                                                                    return CMD_OPEN;
                                                                                                                                                                                 } else {
-                                                                                                                                                                                    if (ShellSpanEqualsCStr(cmdTok, "cd")) {
-                                                                                                                                                                                        return CMD_CD;
+                                                                                                                                                                                    if (ShellSpanEqualsCStr(cmdTok, "file")) {
+                                                                                                                                                                                        return CMD_FILE;
                                                                                                                                                                                     } else {
-                                                                                                                                                                                        if (ShellSpanEqualsCStr(cmdTok, "mv")) {
-                                                                                                                                                                                            return CMD_MV;
+                                                                                                                                                                                        if (ShellSpanEqualsCStr(cmdTok, "nslookup")) {
+                                                                                                                                                                                            return CMD_NSLOOKUP;
                                                                                                                                                                                         } else {
-                                                                                                                                                                                            if (ShellSpanEqualsCStr(cmdTok, "wc")) {
-                                                                                                                                                                                                return CMD_WC;
+                                                                                                                                                                                            if (ShellSpanEqualsCStr(cmdTok, "httpget")) {
+                                                                                                                                                                                                return CMD_HTTPGET;
                                                                                                                                                                                             } else {
-                                                                                                                                                                                                if (ShellSpanEqualsCStr(cmdTok, "virtio")) {
-                                                                                                                                                                                                    return CMD_VIRTIO;
+                                                                                                                                                                                                if ((ShellSpanEqualsCStr(cmdTok, "shutdown") || ShellSpanEqualsCStr(cmdTok, "poweroff"))) {
+                                                                                                                                                                                                    return CMD_SHUTDOWN;
                                                                                                                                                                                                 } else {
-                                                                                                                                                                                                    if (ShellSpanEqualsCStr(cmdTok, "date")) {
-                                                                                                                                                                                                        return CMD_DATE;
+                                                                                                                                                                                                    if (ShellSpanEqualsCStr(cmdTok, "stress")) {
+                                                                                                                                                                                                        return CMD_STRESS;
                                                                                                                                                                                                     } else {
-                                                                                                                                                                                                        if (ShellSpanEqualsCStr(cmdTok, "cal")) {
-                                                                                                                                                                                                            return CMD_CAL;
+                                                                                                                                                                                                        if (ShellSpanEqualsCStr(cmdTok, "gui")) {
+                                                                                                                                                                                                            return CMD_GUI;
                                                                                                                                                                                                         } else {
-                                                                                                                                                                                                            if (ShellSpanEqualsCStr(cmdTok, "tz")) {
-                                                                                                                                                                                                                return CMD_TZ;
+                                                                                                                                                                                                            if (ShellSpanEqualsCStr(cmdTok, "mouse")) {
+                                                                                                                                                                                                                return CMD_MOUSE;
+                                                                                                                                                                                                            } else {
+                                                                                                                                                                                                                if (ShellSpanEqualsCStr(cmdTok, "pwd")) {
+                                                                                                                                                                                                                    return CMD_PWD;
+                                                                                                                                                                                                                } else {
+                                                                                                                                                                                                                    if (ShellSpanEqualsCStr(cmdTok, "mkdir")) {
+                                                                                                                                                                                                                        return CMD_MKDIR;
+                                                                                                                                                                                                                    } else {
+                                                                                                                                                                                                                        if (ShellSpanEqualsCStr(cmdTok, "cd")) {
+                                                                                                                                                                                                                            return CMD_CD;
+                                                                                                                                                                                                                        } else {
+                                                                                                                                                                                                                            if (ShellSpanEqualsCStr(cmdTok, "mv")) {
+                                                                                                                                                                                                                                return CMD_MV;
+                                                                                                                                                                                                                            } else {
+                                                                                                                                                                                                                                if (ShellSpanEqualsCStr(cmdTok, "wc")) {
+                                                                                                                                                                                                                                    return CMD_WC;
+                                                                                                                                                                                                                                } else {
+                                                                                                                                                                                                                                    if (ShellSpanEqualsCStr(cmdTok, "virtio")) {
+                                                                                                                                                                                                                                        return CMD_VIRTIO;
+                                                                                                                                                                                                                                    } else {
+                                                                                                                                                                                                                                        if (ShellSpanEqualsCStr(cmdTok, "date")) {
+                                                                                                                                                                                                                                            return CMD_DATE;
+                                                                                                                                                                                                                                        } else {
+                                                                                                                                                                                                                                            if (ShellSpanEqualsCStr(cmdTok, "cal")) {
+                                                                                                                                                                                                                                                return CMD_CAL;
+                                                                                                                                                                                                                                            } else {
+                                                                                                                                                                                                                                                if (ShellSpanEqualsCStr(cmdTok, "tz")) {
+                                                                                                                                                                                                                                                    return CMD_TZ;
+                                                                                                                                                                                                                                                }
+                                                                                                                                                                                                                                            }
+                                                                                                                                                                                                                                        }
+                                                                                                                                                                                                                                    }
+                                                                                                                                                                                                                                }
+                                                                                                                                                                                                                            }
+                                                                                                                                                                                                                        }
+                                                                                                                                                                                                                    }
+                                                                                                                                                                                                                }
                                                                                                                                                                                                             }
                                                                                                                                                                                                         }
                                                                                                                                                                                                     }
@@ -503,14 +552,14 @@ bool ShellExecuteLine(DelSafeSpan_UInt8 line) {
     }
     pipePos = (-1);
     for (i = 0; i <= (len - 1); i++) {
-        if (((*DelSafeSpanAt_UInt8(trimmed, (size_t)(i), "shell", 2675)) == 124)) {
+        if (((*DelSafeSpanAt_UInt8(trimmed, (size_t)(i), "shell", 2981)) == 124)) {
             pipePos = i;
             break;
         }
     }
     if ((pipePos >= 0)) {
-        leftSpan = ShellTrimSpan(DelSafeSubSpan_UInt8(trimmed, (int64_t)(0), (int64_t)(pipePos), "shell", 2681));
-        rightSpan = ShellTrimSpan(DelSafeSubSpan_UInt8(trimmed, (int64_t)((pipePos + 1)), (int64_t)(((len - pipePos) - 1)), "shell", 2682));
+        leftSpan = ShellTrimSpan(DelSafeSubSpan_UInt8(trimmed, (int64_t)(0), (int64_t)(pipePos), "shell", 2987));
+        rightSpan = ShellTrimSpan(DelSafeSubSpan_UInt8(trimmed, (int64_t)((pipePos + 1)), (int64_t)(((len - pipePos) - 1)), "shell", 2988));
         ShellCapLen = 0;
         ShellCapActive = true;
         ShellExecuteSingle(leftSpan);
@@ -527,14 +576,14 @@ bool ShellExecuteLine(DelSafeSpan_UInt8 line) {
     }
     redirPos = (-1);
     for (i = 0; i <= (len - 1); i++) {
-        if (((*DelSafeSpanAt_UInt8(trimmed, (size_t)(i), "shell", 2702)) == 62)) {
+        if (((*DelSafeSpanAt_UInt8(trimmed, (size_t)(i), "shell", 3008)) == 62)) {
             redirPos = i;
             break;
         }
     }
     if ((redirPos >= 0)) {
-        leftSpan = ShellTrimSpan(DelSafeSubSpan_UInt8(trimmed, (int64_t)(0), (int64_t)(redirPos), "shell", 2708));
-        rightSpan = ShellTrimSpan(DelSafeSubSpan_UInt8(trimmed, (int64_t)((redirPos + 1)), (int64_t)(((len - redirPos) - 1)), "shell", 2709));
+        leftSpan = ShellTrimSpan(DelSafeSubSpan_UInt8(trimmed, (int64_t)(0), (int64_t)(redirPos), "shell", 3014));
+        rightSpan = ShellTrimSpan(DelSafeSubSpan_UInt8(trimmed, (int64_t)((redirPos + 1)), (int64_t)(((len - redirPos) - 1)), "shell", 3015));
         ShellCapLen = 0;
         ShellCapActive = true;
         ShellExecuteSingle(leftSpan);
@@ -546,7 +595,7 @@ bool ShellExecuteLine(DelSafeSpan_UInt8 line) {
         }
         // unsafe block
         {
-            nodeIdx = VfsCreateAndWrite(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((outBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(outLen), "shell", 2722), ((uint8_t*)(uintptr_t)(((uintptr_t)((&(ShellCapBuf[0])))))), ((uintptr_t)(ShellCapLen)));
+            nodeIdx = VfsCreateAndWrite(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((outBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(outLen), "shell", 3028), ((uint8_t*)(uintptr_t)(((uintptr_t)((&(ShellCapBuf[0])))))), ((uintptr_t)(ShellCapLen)));
         }
         if ((nodeIdx < 0)) {
             ShellWriteBothLn("Redirection write failed.");
@@ -596,7 +645,7 @@ int32_t ShellExecCaptured(uintptr_t cmdAddr, int32_t cmdLen, uintptr_t outAddr, 
     {
         SyscallSetCaptureTarget(((uintptr_t)((&(ShellGuiCapBuf[0])))), ((uintptr_t)((&(ShellGuiCapLen)))), 4096);
     }
-    ShellExecuteLine(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((cmdBuf)[0]), (size_t)128 }), (int64_t)(0), (int64_t)(nCmd), "shell", 2770));
+    ShellExecuteLine(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((cmdBuf)[0]), (size_t)128 }), (int64_t)(0), (int64_t)(nCmd), "shell", 3076));
     SyscallClearCaptureTarget();
     ShellGuiCapActive = false;
     if ((wasDb && (!FbIsDoubleBuffered()))) {
@@ -658,7 +707,7 @@ void ShellHistoryPush(DelSafeSpan_UInt8 lineSpan) {
             same = true;
             i = 0;
             while ((i < len)) {
-                if ((ShellHistBuf[(base + i)] != (*DelSafeSpanAt_UInt8(trimmed, (size_t)(i), "shell", 3053)))) {
+                if ((ShellHistBuf[(base + i)] != (*DelSafeSpanAt_UInt8(trimmed, (size_t)(i), "shell", 3386)))) {
                     same = false;
                     break;
                 }
@@ -672,7 +721,7 @@ void ShellHistoryPush(DelSafeSpan_UInt8 lineSpan) {
     base = (ShellHistWrite * SHELL_LINE_MAX);
     i = 0;
     while ((i < len)) {
-        ShellHistBuf[(base + i)] = (*DelSafeSpanAt_UInt8(trimmed, (size_t)(i), "shell", 3068));
+        ShellHistBuf[(base + i)] = (*DelSafeSpanAt_UInt8(trimmed, (size_t)(i), "shell", 3401));
         i = (i + 1);
     }
     ShellHistLen[ShellHistWrite] = len;
@@ -699,7 +748,7 @@ int32_t ShellHistoryGet(int32_t backOffset, DelSafeSpan_UInt8 outBuf) {
     base = (idx * SHELL_LINE_MAX);
     i = 0;
     while ((i < len)) {
-        (*DelSafeSpanAt_UInt8(outBuf, (size_t)(i), "shell", 3096)) = ShellHistBuf[(base + i)];
+        (*DelSafeSpanAt_UInt8(outBuf, (size_t)(i), "shell", 3429)) = ShellHistBuf[(base + i)];
         i = (i + 1);
     }
     return len;
@@ -722,129 +771,147 @@ void ShellRunSelfTests(void) {
     testLen = 0;
     while (KeyboardTryReadChar((&(ch)))) {
     }
-    do { if (!((!KeyboardHasChar()))) { DelSafePanic("Keyboard buffer should start empty", "shell", 2829); } } while (0);
-    do { if (!(KeyboardPushChar('A'))) { DelSafePanic("Failed to push A", "shell", 2832); } } while (0);
-    do { if (!(KeyboardPushChar('B'))) { DelSafePanic("Failed to push B", "shell", 2833); } } while (0);
-    do { if (!(KeyboardPushChar('C'))) { DelSafePanic("Failed to push C", "shell", 2834); } } while (0);
-    do { if (!(KeyboardHasChar())) { DelSafePanic("Buffer should contain characters", "shell", 2835); } } while (0);
-    do { if (!((KeyboardTryReadChar((&(ch))) && (ch == 'A')))) { DelSafePanic("Keyboard FIFO expected A", "shell", 2837); } } while (0);
-    do { if (!((KeyboardTryReadChar((&(ch))) && (ch == 'B')))) { DelSafePanic("Keyboard FIFO expected B", "shell", 2838); } } while (0);
-    do { if (!((KeyboardTryReadChar((&(ch))) && (ch == 'C')))) { DelSafePanic("Keyboard FIFO expected C", "shell", 2839); } } while (0);
-    do { if (!((!KeyboardHasChar()))) { DelSafePanic("Buffer should be empty after 3 reads", "shell", 2840); } } while (0);
+    do { if (!((!KeyboardHasChar()))) { DelSafePanic("Keyboard buffer should start empty", "shell", 3135); } } while (0);
+    do { if (!(KeyboardPushChar('A'))) { DelSafePanic("Failed to push A", "shell", 3138); } } while (0);
+    do { if (!(KeyboardPushChar('B'))) { DelSafePanic("Failed to push B", "shell", 3139); } } while (0);
+    do { if (!(KeyboardPushChar('C'))) { DelSafePanic("Failed to push C", "shell", 3140); } } while (0);
+    do { if (!(KeyboardHasChar())) { DelSafePanic("Buffer should contain characters", "shell", 3141); } } while (0);
+    do { if (!((KeyboardTryReadChar((&(ch))) && (ch == 'A')))) { DelSafePanic("Keyboard FIFO expected A", "shell", 3143); } } while (0);
+    do { if (!((KeyboardTryReadChar((&(ch))) && (ch == 'B')))) { DelSafePanic("Keyboard FIFO expected B", "shell", 3144); } } while (0);
+    do { if (!((KeyboardTryReadChar((&(ch))) && (ch == 'C')))) { DelSafePanic("Keyboard FIFO expected C", "shell", 3145); } } while (0);
+    do { if (!((!KeyboardHasChar()))) { DelSafePanic("Buffer should be empty after 3 reads", "shell", 3146); } } while (0);
     for (i = 0; i <= 149; i++) {
-        do { if (!(KeyboardPushChar('X'))) { DelSafePanic("Failed push during wrap-around", "shell", 2844); } } while (0);
-        do { if (!((KeyboardTryReadChar((&(ch))) && (ch == 'X')))) { DelSafePanic("Failed pop during wrap-around", "shell", 2845); } } while (0);
+        do { if (!(KeyboardPushChar('X'))) { DelSafePanic("Failed push during wrap-around", "shell", 3150); } } while (0);
+        do { if (!((KeyboardTryReadChar((&(ch))) && (ch == 'X')))) { DelSafePanic("Failed pop during wrap-around", "shell", 3151); } } while (0);
     }
-    do { if (!((!KeyboardHasChar()))) { DelSafePanic("Buffer should be empty after wrap-around", "shell", 2847); } } while (0);
+    do { if (!((!KeyboardHasChar()))) { DelSafePanic("Buffer should be empty after wrap-around", "shell", 3153); } } while (0);
     testLen = ShellLoadTestSpan(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), "  help  ");
-    sp = DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 2851);
-    do { if (!((ShellMatchCommandId(sp) == CMD_HELP))) { DelSafePanic("Span match help failed", "shell", 2852); } } while (0);
+    sp = DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 3157);
+    do { if (!((ShellMatchCommandId(sp) == CMD_HELP))) { DelSafePanic("Span match help failed", "shell", 3158); } } while (0);
     testLen = ShellLoadTestSpan(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), "mem");
-    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 2855)) == CMD_MEM))) { DelSafePanic("Span match mem failed", "shell", 2855); } } while (0);
+    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 3161)) == CMD_MEM))) { DelSafePanic("Span match mem failed", "shell", 3161); } } while (0);
     testLen = ShellLoadTestSpan(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), "\ttasks\r");
-    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 2858)) == CMD_TASKS))) { DelSafePanic("Span match tasks failed", "shell", 2858); } } while (0);
+    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 3164)) == CMD_TASKS))) { DelSafePanic("Span match tasks failed", "shell", 3164); } } while (0);
     testLen = ShellLoadTestSpan(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), "uptime");
-    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 2861)) == CMD_UPTIME))) { DelSafePanic("Span match uptime failed", "shell", 2861); } } while (0);
+    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 3167)) == CMD_UPTIME))) { DelSafePanic("Span match uptime failed", "shell", 3167); } } while (0);
     testLen = ShellLoadTestSpan(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), "clear");
-    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 2864)) == CMD_CLEAR))) { DelSafePanic("Span match clear failed", "shell", 2864); } } while (0);
+    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 3170)) == CMD_CLEAR))) { DelSafePanic("Span match clear failed", "shell", 3170); } } while (0);
     testLen = ShellLoadTestSpan(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), "test");
-    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 2867)) == CMD_TEST))) { DelSafePanic("Span match test failed", "shell", 2867); } } while (0);
+    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 3173)) == CMD_TEST))) { DelSafePanic("Span match test failed", "shell", 3173); } } while (0);
     testLen = ShellLoadTestSpan(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), "reboot");
-    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 2870)) == CMD_REBOOT))) { DelSafePanic("Span match reboot failed", "shell", 2870); } } while (0);
+    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 3176)) == CMD_REBOOT))) { DelSafePanic("Span match reboot failed", "shell", 3176); } } while (0);
     testLen = ShellLoadTestSpan(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), "ls");
-    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 2873)) == CMD_LS))) { DelSafePanic("Span match ls failed", "shell", 2873); } } while (0);
+    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 3179)) == CMD_LS))) { DelSafePanic("Span match ls failed", "shell", 3179); } } while (0);
     testLen = ShellLoadTestSpan(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), "cat readme.txt");
-    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 2876)) == CMD_CAT))) { DelSafePanic("Span match cat failed", "shell", 2876); } } while (0);
+    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 3182)) == CMD_CAT))) { DelSafePanic("Span match cat failed", "shell", 3182); } } while (0);
     testLen = ShellLoadTestSpan(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), "user");
-    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 2879)) == CMD_USER))) { DelSafePanic("Span match user failed", "shell", 2879); } } while (0);
+    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 3185)) == CMD_USER))) { DelSafePanic("Span match user failed", "shell", 3185); } } while (0);
     testLen = ShellLoadTestSpan(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), "exec hello.elf");
-    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 2882)) == CMD_EXEC))) { DelSafePanic("Span match exec failed", "shell", 2882); } } while (0);
+    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 3188)) == CMD_EXEC))) { DelSafePanic("Span match exec failed", "shell", 3188); } } while (0);
     testLen = ShellLoadTestSpan(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), "execbg pipe_cons.elf");
-    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 2885)) == CMD_EXECBG))) { DelSafePanic("Span match execbg failed", "shell", 2885); } } while (0);
+    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 3191)) == CMD_EXECBG))) { DelSafePanic("Span match execbg failed", "shell", 3191); } } while (0);
     testLen = ShellLoadTestSpan(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), "write note.txt hi");
-    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 2888)) == CMD_WRITE))) { DelSafePanic("Span match write failed", "shell", 2888); } } while (0);
+    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 3194)) == CMD_WRITE))) { DelSafePanic("Span match write failed", "shell", 3194); } } while (0);
     testLen = ShellLoadTestSpan(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), "rm note.txt");
-    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 2891)) == CMD_RM))) { DelSafePanic("Span match rm failed", "shell", 2891); } } while (0);
+    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 3197)) == CMD_RM))) { DelSafePanic("Span match rm failed", "shell", 3197); } } while (0);
     testLen = ShellLoadTestSpan(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), "lspci");
-    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 2894)) == CMD_LSPCI))) { DelSafePanic("Span match lspci failed", "shell", 2894); } } while (0);
+    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 3200)) == CMD_LSPCI))) { DelSafePanic("Span match lspci failed", "shell", 3200); } } while (0);
     testLen = ShellLoadTestSpan(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), "netinfo");
-    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 2897)) == CMD_NETINFO))) { DelSafePanic("Span match netinfo failed", "shell", 2897); } } while (0);
+    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 3203)) == CMD_NETINFO))) { DelSafePanic("Span match netinfo failed", "shell", 3203); } } while (0);
     testLen = ShellLoadTestSpan(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), "ping 10.0.2.2");
-    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 2900)) == CMD_PING))) { DelSafePanic("Span match ping failed", "shell", 2900); } } while (0);
+    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 3206)) == CMD_PING))) { DelSafePanic("Span match ping failed", "shell", 3206); } } while (0);
     testLen = ShellLoadTestSpan(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), "cpuinfo");
-    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 2903)) == CMD_CPUINFO))) { DelSafePanic("Span match cpuinfo failed", "shell", 2903); } } while (0);
+    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 3209)) == CMD_CPUINFO))) { DelSafePanic("Span match cpuinfo failed", "shell", 3209); } } while (0);
     testLen = ShellLoadTestSpan(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), "fbinfo");
-    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 2906)) == CMD_FBINFO))) { DelSafePanic("Span match fbinfo failed", "shell", 2906); } } while (0);
+    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 3212)) == CMD_FBINFO))) { DelSafePanic("Span match fbinfo failed", "shell", 3212); } } while (0);
     testLen = ShellLoadTestSpan(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), "edit note.txt");
-    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 2909)) == CMD_EDIT))) { DelSafePanic("Span match edit failed", "shell", 2909); } } while (0);
+    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 3215)) == CMD_EDIT))) { DelSafePanic("Span match edit failed", "shell", 3215); } } while (0);
     testLen = ShellLoadTestSpan(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), "compile demo.dels demo.elf");
-    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 2912)) == CMD_COMPILE))) { DelSafePanic("Span match compile failed", "shell", 2912); } } while (0);
+    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 3218)) == CMD_COMPILE))) { DelSafePanic("Span match compile failed", "shell", 3218); } } while (0);
     testLen = ShellLoadTestSpan(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), "sasm hello_asm.s hello_asm.elf");
-    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 2915)) == CMD_SASM))) { DelSafePanic("Span match sasm failed", "shell", 2915); } } while (0);
+    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 3221)) == CMD_SASM))) { DelSafePanic("Span match sasm failed", "shell", 3221); } } while (0);
     testLen = ShellLoadTestSpan(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), "slink mix.sobj math.sobj mix.elf");
-    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 2918)) == CMD_SLINK))) { DelSafePanic("Span match slink failed", "shell", 2918); } } while (0);
+    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 3224)) == CMD_SLINK))) { DelSafePanic("Span match slink failed", "shell", 3224); } } while (0);
     testLen = ShellLoadTestSpan(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), "beep 440 100");
-    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 2921)) == CMD_BEEP))) { DelSafePanic("Span match beep failed", "shell", 2921); } } while (0);
+    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 3227)) == CMD_BEEP))) { DelSafePanic("Span match beep failed", "shell", 3227); } } while (0);
     testLen = ShellLoadTestSpan(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), "play chime.wav");
-    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 2924)) == CMD_PLAY))) { DelSafePanic("Span match play failed", "shell", 2924); } } while (0);
+    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 3230)) == CMD_PLAY))) { DelSafePanic("Span match play failed", "shell", 3230); } } while (0);
     testLen = ShellLoadTestSpan(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), "fw");
-    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 2927)) == CMD_FW))) { DelSafePanic("Span match fw failed", "shell", 2927); } } while (0);
+    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 3233)) == CMD_FW))) { DelSafePanic("Span match fw failed", "shell", 3233); } } while (0);
     testLen = ShellLoadTestSpan(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), "spkg -Q");
-    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 2930)) == CMD_SPKG))) { DelSafePanic("Span match spkg failed", "shell", 2930); } } while (0);
+    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 3236)) == CMD_SPKG))) { DelSafePanic("Span match spkg failed", "shell", 3236); } } while (0);
     testLen = ShellLoadTestSpan(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), "svcctl list");
-    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 2933)) == CMD_SVCCTL))) { DelSafePanic("Span match svcctl failed", "shell", 2933); } } while (0);
+    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 3239)) == CMD_SVCCTL))) { DelSafePanic("Span match svcctl failed", "shell", 3239); } } while (0);
     testLen = ShellLoadTestSpan(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), "cutter info hello.elf");
-    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 2936)) == CMD_CUTTER))) { DelSafePanic("Span match cutter failed", "shell", 2936); } } while (0);
+    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 3242)) == CMD_CUTTER))) { DelSafePanic("Span match cutter failed", "shell", 3242); } } while (0);
     testLen = ShellLoadTestSpan(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), "dbg hello.elf");
-    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 2939)) == CMD_DBG))) { DelSafePanic("Span match dbg failed", "shell", 2939); } } while (0);
+    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 3245)) == CMD_DBG))) { DelSafePanic("Span match dbg failed", "shell", 3245); } } while (0);
     testLen = ShellLoadTestSpan(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), "snc 127.0.0.1 80 hi");
-    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 2942)) == CMD_SNC))) { DelSafePanic("Span match snc failed", "shell", 2942); } } while (0);
+    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 3248)) == CMD_SNC))) { DelSafePanic("Span match snc failed", "shell", 3248); } } while (0);
     testLen = ShellLoadTestSpan(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), "sniffer dump");
-    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 2945)) == CMD_SNIFFER))) { DelSafePanic("Span match sniffer failed", "shell", 2945); } } while (0);
+    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 3251)) == CMD_SNIFFER))) { DelSafePanic("Span match sniffer failed", "shell", 3251); } } while (0);
     testLen = ShellLoadTestSpan(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), "portscan 127.0.0.1 80 82");
-    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 2948)) == CMD_PORTSCAN))) { DelSafePanic("Span match portscan failed", "shell", 2948); } } while (0);
+    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 3254)) == CMD_PORTSCAN))) { DelSafePanic("Span match portscan failed", "shell", 3254); } } while (0);
     testLen = ShellLoadTestSpan(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), "pktcraft 10.0.2.2 64");
-    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 2951)) == CMD_PKTCRAFT))) { DelSafePanic("Span match pktcraft failed", "shell", 2951); } } while (0);
+    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 3257)) == CMD_PKTCRAFT))) { DelSafePanic("Span match pktcraft failed", "shell", 3257); } } while (0);
     testLen = ShellLoadTestSpan(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), "shash sha256 abc");
-    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 2954)) == CMD_SHASH))) { DelSafePanic("Span match shash failed", "shell", 2954); } } while (0);
+    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 3260)) == CMD_SHASH))) { DelSafePanic("Span match shash failed", "shell", 3260); } } while (0);
     testLen = ShellLoadTestSpan(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), "db users");
-    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 2957)) == CMD_DB))) { DelSafePanic("Span match db failed", "shell", 2957); } } while (0);
+    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 3263)) == CMD_DB))) { DelSafePanic("Span match db failed", "shell", 3263); } } while (0);
+    testLen = ShellLoadTestSpan(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), "httpd --lab");
+    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 3266)) == CMD_HTTPD))) { DelSafePanic("Span match httpd failed", "shell", 3266); } } while (0);
+    testLen = ShellLoadTestSpan(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), "maild");
+    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 3269)) == CMD_MAILD))) { DelSafePanic("Span match maild failed", "shell", 3269); } } while (0);
+    testLen = ShellLoadTestSpan(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), "honeypot");
+    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 3272)) == CMD_HONEYPOT))) { DelSafePanic("Span match honeypot failed", "shell", 3272); } } while (0);
+    testLen = ShellLoadTestSpan(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), "ids --scan --ban");
+    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 3275)) == CMD_IDS))) { DelSafePanic("Span match ids failed", "shell", 3275); } } while (0);
+    testLen = ShellLoadTestSpan(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), "audit report");
+    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 3278)) == CMD_AUDIT))) { DelSafePanic("Span match audit failed", "shell", 3278); } } while (0);
+    testLen = ShellLoadTestSpan(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), "router status");
+    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 3281)) == CMD_ROUTER))) { DelSafePanic("Span match router failed", "shell", 3281); } } while (0);
+    testLen = ShellLoadTestSpan(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), "assoc");
+    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 3284)) == CMD_ASSOC))) { DelSafePanic("Span match assoc failed", "shell", 3284); } } while (0);
+    testLen = ShellLoadTestSpan(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), "open index.html");
+    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 3287)) == CMD_OPEN))) { DelSafePanic("Span match open failed", "shell", 3287); } } while (0);
+    testLen = ShellLoadTestSpan(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), "file hello.elf");
+    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 3290)) == CMD_FILE))) { DelSafePanic("Span match file failed", "shell", 3290); } } while (0);
     testLen = ShellLoadTestSpan(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), "nslookup example.com");
-    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 2960)) == CMD_NSLOOKUP))) { DelSafePanic("Span match nslookup failed", "shell", 2960); } } while (0);
+    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 3293)) == CMD_NSLOOKUP))) { DelSafePanic("Span match nslookup failed", "shell", 3293); } } while (0);
     testLen = ShellLoadTestSpan(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), "httpget example.com /");
-    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 2963)) == CMD_HTTPGET))) { DelSafePanic("Span match httpget failed", "shell", 2963); } } while (0);
+    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 3296)) == CMD_HTTPGET))) { DelSafePanic("Span match httpget failed", "shell", 3296); } } while (0);
     testLen = ShellLoadTestSpan(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), "shutdown");
-    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 2966)) == CMD_SHUTDOWN))) { DelSafePanic("Span match shutdown failed", "shell", 2966); } } while (0);
+    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 3299)) == CMD_SHUTDOWN))) { DelSafePanic("Span match shutdown failed", "shell", 3299); } } while (0);
     testLen = ShellLoadTestSpan(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), "poweroff");
-    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 2969)) == CMD_SHUTDOWN))) { DelSafePanic("Span match poweroff failed", "shell", 2969); } } while (0);
+    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 3302)) == CMD_SHUTDOWN))) { DelSafePanic("Span match poweroff failed", "shell", 3302); } } while (0);
     testLen = ShellLoadTestSpan(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), "stress");
-    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 2972)) == CMD_STRESS))) { DelSafePanic("Span match stress failed", "shell", 2972); } } while (0);
+    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 3305)) == CMD_STRESS))) { DelSafePanic("Span match stress failed", "shell", 3305); } } while (0);
     testLen = ShellLoadTestSpan(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), "gui");
-    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 2975)) == CMD_GUI))) { DelSafePanic("Span match gui failed", "shell", 2975); } } while (0);
+    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 3308)) == CMD_GUI))) { DelSafePanic("Span match gui failed", "shell", 3308); } } while (0);
     testLen = ShellLoadTestSpan(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), "mouse");
-    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 2978)) == CMD_MOUSE))) { DelSafePanic("Span match mouse failed", "shell", 2978); } } while (0);
+    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 3311)) == CMD_MOUSE))) { DelSafePanic("Span match mouse failed", "shell", 3311); } } while (0);
     testLen = ShellLoadTestSpan(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), "pwd");
-    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 2981)) == CMD_PWD))) { DelSafePanic("Span match pwd failed", "shell", 2981); } } while (0);
+    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 3314)) == CMD_PWD))) { DelSafePanic("Span match pwd failed", "shell", 3314); } } while (0);
     testLen = ShellLoadTestSpan(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), "mkdir docs");
-    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 2984)) == CMD_MKDIR))) { DelSafePanic("Span match mkdir failed", "shell", 2984); } } while (0);
+    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 3317)) == CMD_MKDIR))) { DelSafePanic("Span match mkdir failed", "shell", 3317); } } while (0);
     testLen = ShellLoadTestSpan(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), "cd docs");
-    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 2987)) == CMD_CD))) { DelSafePanic("Span match cd failed", "shell", 2987); } } while (0);
+    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 3320)) == CMD_CD))) { DelSafePanic("Span match cd failed", "shell", 3320); } } while (0);
     testLen = ShellLoadTestSpan(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), "mv a b");
-    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 2990)) == CMD_MV))) { DelSafePanic("Span match mv failed", "shell", 2990); } } while (0);
+    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 3323)) == CMD_MV))) { DelSafePanic("Span match mv failed", "shell", 3323); } } while (0);
     testLen = ShellLoadTestSpan(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), "wc readme.txt");
-    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 2993)) == CMD_WC))) { DelSafePanic("Span match wc failed", "shell", 2993); } } while (0);
+    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 3326)) == CMD_WC))) { DelSafePanic("Span match wc failed", "shell", 3326); } } while (0);
     testLen = ShellLoadTestSpan(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), "virtio");
-    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 2996)) == CMD_VIRTIO))) { DelSafePanic("Span match virtio failed", "shell", 2996); } } while (0);
+    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 3329)) == CMD_VIRTIO))) { DelSafePanic("Span match virtio failed", "shell", 3329); } } while (0);
     testLen = ShellLoadTestSpan(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), "date");
-    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 2999)) == CMD_DATE))) { DelSafePanic("Span match date failed", "shell", 2999); } } while (0);
+    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 3332)) == CMD_DATE))) { DelSafePanic("Span match date failed", "shell", 3332); } } while (0);
     testLen = ShellLoadTestSpan(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), "cal 2 2024");
-    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 3002)) == CMD_CAL))) { DelSafePanic("Span match cal failed", "shell", 3002); } } while (0);
+    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 3335)) == CMD_CAL))) { DelSafePanic("Span match cal failed", "shell", 3335); } } while (0);
     testLen = ShellLoadTestSpan(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), "tz -3");
-    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 3005)) == CMD_TZ))) { DelSafePanic("Span match tz failed", "shell", 3005); } } while (0);
+    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 3338)) == CMD_TZ))) { DelSafePanic("Span match tz failed", "shell", 3338); } } while (0);
     testLen = ShellLoadTestSpan(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), "   ");
-    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 3008)) == CMD_EMPTY))) { DelSafePanic("Span match empty failed", "shell", 3008); } } while (0);
+    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 3341)) == CMD_EMPTY))) { DelSafePanic("Span match empty failed", "shell", 3341); } } while (0);
     testLen = ShellLoadTestSpan(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), "invalid");
-    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 3011)) == CMD_UNKNOWN))) { DelSafePanic("Span match unknown failed", "shell", 3011); } } while (0);
+    do { if (!((ShellMatchCommandId(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((testBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(testLen), "shell", 3344)) == CMD_UNKNOWN))) { DelSafePanic("Span match unknown failed", "shell", 3344); } } while (0);
 }
 
 void ShellTaskMain(uintptr_t arg) {
@@ -916,7 +983,7 @@ void ShellTaskMain(uintptr_t arg) {
                                 } else {
                                     if (((ch == '\n') || (ch == '\r'))) {
                                         ShellWriteBothNewLine();
-                                        lineSpan = DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((lineBuf)[0]), (size_t)128 }), (int64_t)(0), (int64_t)(lineLen), "shell", 3187);
+                                        lineSpan = DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((lineBuf)[0]), (size_t)128 }), (int64_t)(0), (int64_t)(lineLen), "shell", 3520);
                                         if ((lineLen > 0)) {
                                             ShellHistoryPush(lineSpan);
                                         }
@@ -1093,10 +1160,10 @@ static DelSafeSpan_UInt8 ShellFirstToken(DelSafeSpan_UInt8 trimmed) {
     int32_t len;
     len = ((int32_t)(trimmed.len));
     i = 0;
-    while (((i < len) && (!ShellIsWhitespaceByte((*DelSafeSpanAt_UInt8(trimmed, (size_t)(i), "shell", 314)))))) {
+    while (((i < len) && (!ShellIsWhitespaceByte((*DelSafeSpanAt_UInt8(trimmed, (size_t)(i), "shell", 323)))))) {
         i = (i + 1);
     }
-    return DelSafeSubSpan_UInt8(trimmed, (int64_t)(0), (int64_t)(i), "shell", 317);
+    return DelSafeSubSpan_UInt8(trimmed, (int64_t)(0), (int64_t)(i), "shell", 326);
     return result;
 }
 
@@ -1106,10 +1173,10 @@ static DelSafeSpan_UInt8 ShellArgsAfterFirstToken(DelSafeSpan_UInt8 trimmed) {
     int32_t len;
     len = ((int32_t)(trimmed.len));
     i = 0;
-    while (((i < len) && (!ShellIsWhitespaceByte((*DelSafeSpanAt_UInt8(trimmed, (size_t)(i), "shell", 327)))))) {
+    while (((i < len) && (!ShellIsWhitespaceByte((*DelSafeSpanAt_UInt8(trimmed, (size_t)(i), "shell", 336)))))) {
         i = (i + 1);
     }
-    return ShellTrimSpan(DelSafeSubSpan_UInt8(trimmed, (int64_t)(i), (int64_t)((len - i)), "shell", 330));
+    return ShellTrimSpan(DelSafeSubSpan_UInt8(trimmed, (int64_t)(i), (int64_t)((len - i)), "shell", 339));
     return result;
 }
 
@@ -1146,6 +1213,15 @@ static void ShellCmdHelp(void) {
     ShellWriteBothLn("  pktcraft <ip> ttl - Custom-TTL ICMP Echo packet crafter");
     ShellWriteBothLn("  shash <cmd> ...   - Applied crypto (sha256/file/salt/xor/chacha20)");
     ShellWriteBothLn("  db <cmd> ...      - SafiraFS v2 database (users & messages, plain|sha256)");
+    ShellWriteBothLn("  httpd [--lab]     - Target HTTP/1.0 server daemon (port 80)");
+    ShellWriteBothLn("  maild             - Cleartext SMTP (25) / POP3 (110) mail daemon");
+    ShellWriteBothLn("  honeypot          - Decoy Telnet (23) / fake SSH (2222) honeypot");
+    ShellWriteBothLn("  ids [--scan|--ban]- Blue Team Mini IDS / Fail2Ban (AC97 + firewall ban)");
+    ShellWriteBothLn("  audit [mode]      - SOC log aggregator (summary | dump | report)");
+    ShellWriteBothLn("  router [cmd]      - Dual-NIC L3 IPv4 router (status | on | off | run)");
+    ShellWriteBothLn("  assoc [cmd]       - File extension registry (list|set <ext> <app>|save|reset)");
+    ShellWriteBothLn("  open <file>       - Open file using its default association in sys/assoc.db");
+    ShellWriteBothLn("  file <path>       - Inspect real magic bytes and flag extension mismatches");
     ShellWriteBothLn("  write <f> <txt> - Create or overwrite a file on persistent DiskFS");
     ShellWriteBothLn("  rm <file>  - Remove a file from persistent DiskFS");
     ShellWriteBothLn("  lspci      - List enumerated PCI devices (Bus 0)");
@@ -1157,7 +1233,7 @@ static void ShellCmdHelp(void) {
     ShellWriteBothLn("  cpuinfo    - Display ACPI, Local APIC/IOAPIC, and SMP status");
     ShellWriteBothLn("  stress     - Run 2 SMP worker tasks across online CPU cores");
     ShellWriteBothLn("  fbinfo     - Display BGA linear framebuffer and font status");
-    ShellWriteBothLn("  gui        - Launch Safira v5.4 Desktop (Crypto, DB, NetTools, Debugger, Cutter)");
+    ShellWriteBothLn("  gui        - Launch Safira v6.1 Desktop (Assoc, Cyber Range, SOC, Cutter)");
     ShellWriteBothLn("  date       - Show current CMOS RTC date and time (UTC offset)");
     ShellWriteBothLn("  cal [m] [y]- Print a Gregorian calendar month (default: current month)");
     ShellWriteBothLn("  tz [off]   - View or set UTC timezone offset (-12..+14)");
@@ -1274,21 +1350,21 @@ static void ShellCmdTest(void) {
     void* blk = NULL;
     uint64_t* q = NULL;
     f = PmmAllocFrame();
-    do { if (!((f != 0))) { DelSafePanic("PMM allocation failed in test command", "shell", 616); } } while (0);
+    do { if (!((f != 0))) { DelSafePanic("PMM allocation failed in test command", "shell", 652); } } while (0);
     // unsafe block
     {
         p = ((uint64_t*)(uintptr_t)(f));
         ((*(volatile uint64_t*)(p)) = (0x0053414649524121));
-        do { if (!(((*(volatile uint64_t*)(p)) == 0x0053414649524121))) { DelSafePanic("PMM R/W check failed in test command", "shell", 620); } } while (0);
+        do { if (!(((*(volatile uint64_t*)(p)) == 0x0053414649524121))) { DelSafePanic("PMM R/W check failed in test command", "shell", 656); } } while (0);
     }
     PmmFreeFrame(f);
     blk = GetMem(128);
-    do { if (!((blk != NULL))) { DelSafePanic("Heap allocation failed in test command", "shell", 625); } } while (0);
+    do { if (!((blk != NULL))) { DelSafePanic("Heap allocation failed in test command", "shell", 661); } } while (0);
     // unsafe block
     {
         q = ((uint64_t*)(uintptr_t)(((uintptr_t)(uintptr_t)(blk))));
         ((*(volatile uint64_t*)(q)) = (0x123456789ABCDEF0));
-        do { if (!(((*(volatile uint64_t*)(q)) == 0x123456789ABCDEF0))) { DelSafePanic("Heap R/W check failed in test command", "shell", 629); } } while (0);
+        do { if (!(((*(volatile uint64_t*)(q)) == 0x123456789ABCDEF0))) { DelSafePanic("Heap R/W check failed in test command", "shell", 665); } } while (0);
     }
     FreeMem(blk);
     ShellWriteBothLn("[OK] PMM (1x 4 KB frame) + Heap (128 B) verified live.");
@@ -1312,32 +1388,32 @@ static int32_t ShellResolvePath(DelSafeSpan_UInt8 rawSpan, DelSafeSpan_UInt8 out
         maxOut = 47;
     }
     rawLen = ((int32_t)(rawSpan.len));
-    isAbs = ((rawLen > 0) && ((*DelSafeSpanAt_UInt8(rawSpan, (size_t)(0), "shell", 656)) == 47));
+    isAbs = ((rawLen > 0) && ((*DelSafeSpanAt_UInt8(rawSpan, (size_t)(0), "shell", 692)) == 47));
     if ((!isAbs)) {
         i = 0;
         while (((i < ShellCwdLen) && (outLen < maxOut))) {
-            (*DelSafeSpanAt_UInt8(outBuf, (size_t)(outLen), "shell", 661)) = ShellCwd[i];
+            (*DelSafeSpanAt_UInt8(outBuf, (size_t)(outLen), "shell", 697)) = ShellCwd[i];
             outLen = (outLen + 1);
             i = (i + 1);
         }
     }
     pos = 0;
     while ((pos < rawLen)) {
-        while (((pos < rawLen) && ((*DelSafeSpanAt_UInt8(rawSpan, (size_t)(pos), "shell", 669)) == 47))) {
+        while (((pos < rawLen) && ((*DelSafeSpanAt_UInt8(rawSpan, (size_t)(pos), "shell", 705)) == 47))) {
             pos = (pos + 1);
         }
         segStart = pos;
-        while (((pos < rawLen) && ((*DelSafeSpanAt_UInt8(rawSpan, (size_t)(pos), "shell", 673)) != 47))) {
+        while (((pos < rawLen) && ((*DelSafeSpanAt_UInt8(rawSpan, (size_t)(pos), "shell", 709)) != 47))) {
             pos = (pos + 1);
         }
         segLen = (pos - segStart);
         if ((segLen > 0)) {
-            isDot = ((segLen == 1) && ((*DelSafeSpanAt_UInt8(rawSpan, (size_t)(segStart), "shell", 678)) == 46));
-            isDotDot = (((segLen == 2) && ((*DelSafeSpanAt_UInt8(rawSpan, (size_t)(segStart), "shell", 679)) == 46)) && ((*DelSafeSpanAt_UInt8(rawSpan, (size_t)((segStart + 1)), "shell", 679)) == 46));
+            isDot = ((segLen == 1) && ((*DelSafeSpanAt_UInt8(rawSpan, (size_t)(segStart), "shell", 714)) == 46));
+            isDotDot = (((segLen == 2) && ((*DelSafeSpanAt_UInt8(rawSpan, (size_t)(segStart), "shell", 715)) == 46)) && ((*DelSafeSpanAt_UInt8(rawSpan, (size_t)((segStart + 1)), "shell", 715)) == 46));
             if (isDot) {
             } else {
                 if (isDotDot) {
-                    while (((outLen > 0) && ((*DelSafeSpanAt_UInt8(outBuf, (size_t)((outLen - 1)), "shell", 683)) != 47))) {
+                    while (((outLen > 0) && ((*DelSafeSpanAt_UInt8(outBuf, (size_t)((outLen - 1)), "shell", 719)) != 47))) {
                         outLen = (outLen - 1);
                     }
                     if ((outLen > 0)) {
@@ -1345,12 +1421,12 @@ static int32_t ShellResolvePath(DelSafeSpan_UInt8 rawSpan, DelSafeSpan_UInt8 out
                     }
                 } else {
                     if (((outLen > 0) && (outLen < maxOut))) {
-                        (*DelSafeSpanAt_UInt8(outBuf, (size_t)(outLen), "shell", 691)) = 47;
+                        (*DelSafeSpanAt_UInt8(outBuf, (size_t)(outLen), "shell", 727)) = 47;
                         outLen = (outLen + 1);
                     }
                     i = 0;
                     while (((i < segLen) && (outLen < maxOut))) {
-                        (*DelSafeSpanAt_UInt8(outBuf, (size_t)(outLen), "shell", 696)) = (*DelSafeSpanAt_UInt8(rawSpan, (size_t)((segStart + i)), "shell", 696));
+                        (*DelSafeSpanAt_UInt8(outBuf, (size_t)(outLen), "shell", 732)) = (*DelSafeSpanAt_UInt8(rawSpan, (size_t)((segStart + i)), "shell", 732));
                         outLen = (outLen + 1);
                         i = (i + 1);
                     }
@@ -1466,7 +1542,7 @@ static void ShellCmdCat(DelSafeSpan_UInt8 argSpan) {
         return;
     }
     pathLen = ShellResolvePath(argSpan, ((DelSafeSpan_UInt8){ &((pathBuf)[0]), (size_t)64 }));
-    nodeIdx = VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pathBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(pathLen), "shell", 817));
+    nodeIdx = VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pathBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(pathLen), "shell", 853));
     if (((nodeIdx < 0) || VfsIsDir(nodeIdx))) {
         ShellWriteBothLn("File not found in VFS.");
         return;
@@ -1523,7 +1599,7 @@ static void ShellCmdMkdir(DelSafeSpan_UInt8 argSpan) {
         ShellWriteBothLn("Invalid directory name.");
         return;
     }
-    if ((VfsCreateDir(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pathBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(pathLen), "shell", 877)) < 0)) {
+    if ((VfsCreateDir(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pathBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(pathLen), "shell", 913)) < 0)) {
         ShellWriteBothLn("Failed to create directory.");
         return;
     }
@@ -1544,7 +1620,7 @@ static void ShellCmdCd(DelSafeSpan_UInt8 argSpan) {
         ShellCwdLen = 0;
         return;
     }
-    nodeIdx = VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pathBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(pathLen), "shell", 900));
+    nodeIdx = VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pathBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(pathLen), "shell", 936));
     if (((nodeIdx < 0) || (!VfsIsDir(nodeIdx)))) {
         ShellWriteBothLn("Directory not found.");
         return;
@@ -1570,7 +1646,7 @@ static void ShellCmdMv(DelSafeSpan_UInt8 argSpan) {
     }
     oldLen = ShellResolvePath(oldTok, ((DelSafeSpan_UInt8){ &((oldBuf)[0]), (size_t)64 }));
     newLen = ShellResolvePath(newTok, ((DelSafeSpan_UInt8){ &((newBuf)[0]), (size_t)64 }));
-    if (VfsRename(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((oldBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(oldLen), "shell", 928), DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((newBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(newLen), "shell", 928))) {
+    if (VfsRename(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((oldBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(oldLen), "shell", 964), DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((newBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(newLen), "shell", 964))) {
         ShellWriteBothLn("[DISKFS] Entry renamed.");
     } else {
         ShellWriteBothLn("Rename failed.");
@@ -1617,7 +1693,7 @@ static void ShellCmdWc(DelSafeSpan_UInt8 argSpan) {
             return;
         }
         pathLen = ShellResolvePath(argSpan, ((DelSafeSpan_UInt8){ &((pathBuf)[0]), (size_t)64 }));
-        nodeIdx = VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pathBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(pathLen), "shell", 976));
+        nodeIdx = VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pathBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(pathLen), "shell", 1012));
         if (((nodeIdx < 0) || VfsIsDir(nodeIdx))) {
             ShellWriteBothLn("File not found in VFS.");
             return;
@@ -1698,7 +1774,7 @@ static void ShellCmdExec(DelSafeSpan_UInt8 argSpan) {
         return;
     }
     pathLen = ShellResolvePath(elfTok, ((DelSafeSpan_UInt8){ &((pathBuf)[0]), (size_t)64 }));
-    tid = Elf64SpawnFromVfsWithArgs(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pathBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(pathLen), "shell", 1068), progArgs);
+    tid = Elf64SpawnFromVfsWithArgs(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pathBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(pathLen), "shell", 1104), progArgs);
     if ((tid <= 0)) {
         tid = Elf64SpawnFromVfsWithArgs(elfTok, progArgs);
     }
@@ -1733,7 +1809,7 @@ static void ShellCmdExecBg(DelSafeSpan_UInt8 argSpan) {
     }
     SchedReapFinished();
     pathLen = ShellResolvePath(elfTok, ((DelSafeSpan_UInt8){ &((pathBuf)[0]), (size_t)64 }));
-    tid = Elf64SpawnFromVfsWithArgs(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pathBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(pathLen), "shell", 1109), progArgs);
+    tid = Elf64SpawnFromVfsWithArgs(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pathBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(pathLen), "shell", 1145), progArgs);
     if ((tid <= 0)) {
         tid = Elf64SpawnFromVfsWithArgs(elfTok, progArgs);
     }
@@ -1765,7 +1841,7 @@ static void ShellCmdEdit(DelSafeSpan_UInt8 argSpan) {
     elfNameBuf[5] = 101;
     elfNameBuf[6] = 108;
     elfNameBuf[7] = 102;
-    tid = Elf64SpawnFromVfsWithArgs(((DelSafeSpan_UInt8){ &((elfNameBuf)[0]), (size_t)8 }), DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pathBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(pathLen), "shell", 1146));
+    tid = Elf64SpawnFromVfsWithArgs(((DelSafeSpan_UInt8){ &((elfNameBuf)[0]), (size_t)8 }), DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pathBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(pathLen), "shell", 1182));
     if ((tid <= 0)) {
         ShellWriteBothLn("Failed to load edit.elf from VFS.");
         return;
@@ -1903,13 +1979,13 @@ static void ShellCmdBeep(DelSafeSpan_UInt8 argSpan) {
     ms = 120;
     len = ((int32_t)(argSpan.len));
     pos = 0;
-    while (((pos < len) && ((*DelSafeSpanAt_UInt8(argSpan, (size_t)(pos), "shell", 1287)) == 32))) {
+    while (((pos < len) && ((*DelSafeSpanAt_UInt8(argSpan, (size_t)(pos), "shell", 1323)) == 32))) {
         pos = (pos + 1);
     }
     tok1 = 0;
     hasTok1 = false;
-    while ((((pos < len) && ((*DelSafeSpanAt_UInt8(argSpan, (size_t)(pos), "shell", 1290)) >= 48)) && ((*DelSafeSpanAt_UInt8(argSpan, (size_t)(pos), "shell", 1290)) <= 57))) {
-        b = (*DelSafeSpanAt_UInt8(argSpan, (size_t)(pos), "shell", 1291));
+    while ((((pos < len) && ((*DelSafeSpanAt_UInt8(argSpan, (size_t)(pos), "shell", 1326)) >= 48)) && ((*DelSafeSpanAt_UInt8(argSpan, (size_t)(pos), "shell", 1326)) <= 57))) {
+        b = (*DelSafeSpanAt_UInt8(argSpan, (size_t)(pos), "shell", 1327));
         tok1 = ((tok1 * 10) + ((uint64_t)((b - 48))));
         hasTok1 = true;
         pos = (pos + 1);
@@ -1917,13 +1993,13 @@ static void ShellCmdBeep(DelSafeSpan_UInt8 argSpan) {
     if (hasTok1) {
         hz = ((uint32_t)(tok1));
     }
-    while (((pos < len) && ((*DelSafeSpanAt_UInt8(argSpan, (size_t)(pos), "shell", 1300)) == 32))) {
+    while (((pos < len) && ((*DelSafeSpanAt_UInt8(argSpan, (size_t)(pos), "shell", 1336)) == 32))) {
         pos = (pos + 1);
     }
     tok2 = 0;
     hasTok2 = false;
-    while ((((pos < len) && ((*DelSafeSpanAt_UInt8(argSpan, (size_t)(pos), "shell", 1303)) >= 48)) && ((*DelSafeSpanAt_UInt8(argSpan, (size_t)(pos), "shell", 1303)) <= 57))) {
-        b = (*DelSafeSpanAt_UInt8(argSpan, (size_t)(pos), "shell", 1304));
+    while ((((pos < len) && ((*DelSafeSpanAt_UInt8(argSpan, (size_t)(pos), "shell", 1339)) >= 48)) && ((*DelSafeSpanAt_UInt8(argSpan, (size_t)(pos), "shell", 1339)) <= 57))) {
+        b = (*DelSafeSpanAt_UInt8(argSpan, (size_t)(pos), "shell", 1340));
         tok2 = ((tok2 * 10) + ((uint64_t)((b - 48))));
         hasTok2 = true;
         pos = (pos + 1);
@@ -1975,7 +2051,7 @@ static void ShellCmdPlay(DelSafeSpan_UInt8 argSpan) {
         return;
     }
     pathLen = ShellResolvePath(trimmed, ((DelSafeSpan_UInt8){ &((pathBuf)[0]), (size_t)64 }));
-    nodeIdx = VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pathBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(pathLen), "shell", 1354));
+    nodeIdx = VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pathBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(pathLen), "shell", 1390));
     if (((nodeIdx < 0) || VfsIsDir(nodeIdx))) {
         ShellWriteBothLn("[AC97] WAV file not found in VFS.");
         return;
@@ -2112,10 +2188,10 @@ static void ShellCmdSpkg(DelSafeSpan_UInt8 argSpan) {
     int32_t tid;
     int32_t guard;
     eLen = ShellLoadTestSpan(((DelSafeSpan_UInt8){ &((elfBuf)[0]), (size_t)16 }), "spkg.elf");
-    if ((VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((elfBuf)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(eLen), "shell", 1485)) < 0)) {
+    if ((VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((elfBuf)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(eLen), "shell", 1521)) < 0)) {
         cLen = ShellLoadTestSpan(((DelSafeSpan_UInt8){ &((ccBuf)[0]), (size_t)16 }), "delscc.elf");
         aLen = ShellLoadTestSpan(((DelSafeSpan_UInt8){ &((ccArgs)[0]), (size_t)32 }), "spkg.dels spkg.elf");
-        tid = Elf64SpawnFromVfsWithArgs(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((ccBuf)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(cLen), "shell", 1489), DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((ccArgs)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(aLen), "shell", 1490));
+        tid = Elf64SpawnFromVfsWithArgs(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((ccBuf)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(cLen), "shell", 1525), DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((ccArgs)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(aLen), "shell", 1526));
         if ((tid <= 0)) {
             ShellWriteBothLn("[SPKG] Failed to spawn delscc.elf.");
             return;
@@ -2132,7 +2208,7 @@ static void ShellCmdSpkg(DelSafeSpan_UInt8 argSpan) {
         }
         SchedReapFinished();
     }
-    tid = Elf64SpawnFromVfsWithArgs(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((elfBuf)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(eLen), "shell", 1508), argSpan);
+    tid = Elf64SpawnFromVfsWithArgs(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((elfBuf)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(eLen), "shell", 1544), argSpan);
     if ((tid <= 0)) {
         ShellWriteBothLn("[SPKG] Failed to launch spkg.elf.");
         return;
@@ -2169,21 +2245,21 @@ static void ShellCmdSvcctl(DelSafeSpan_UInt8 argSpan) {
         return;
     }
     tokLen = 0;
-    while (((((tokLen < tLen) && (tokLen < 15)) && ((*DelSafeSpanAt_UInt8(trimmed, (size_t)(tokLen), "shell", 1547)) != 32)) && ((*DelSafeSpanAt_UInt8(trimmed, (size_t)(tokLen), "shell", 1547)) != 9))) {
-        tokBuf[tokLen] = (*DelSafeSpanAt_UInt8(trimmed, (size_t)(tokLen), "shell", 1548));
+    while (((((tokLen < tLen) && (tokLen < 15)) && ((*DelSafeSpanAt_UInt8(trimmed, (size_t)(tokLen), "shell", 1583)) != 32)) && ((*DelSafeSpanAt_UInt8(trimmed, (size_t)(tokLen), "shell", 1583)) != 9))) {
+        tokBuf[tokLen] = (*DelSafeSpanAt_UInt8(trimmed, (size_t)(tokLen), "shell", 1584));
         tokLen = (tokLen + 1);
     }
     isDaemonCmd = false;
     rLen = 0;
-    if (ShellSpanEqualsCStr(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((tokBuf)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(tokLen), "shell", 1554), "boot")) {
+    if (ShellSpanEqualsCStr(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((tokBuf)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(tokLen), "shell", 1590), "boot")) {
         isDaemonCmd = true;
         rLen = ShellLoadTestSpan(((DelSafeSpan_UInt8){ &((runArgsBuf)[0]), (size_t)64 }), "--boot");
     } else {
-        if (ShellSpanEqualsCStr(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((tokBuf)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(tokLen), "shell", 1557), "tick")) {
+        if (ShellSpanEqualsCStr(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((tokBuf)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(tokLen), "shell", 1593), "tick")) {
             isDaemonCmd = true;
             rLen = ShellLoadTestSpan(((DelSafeSpan_UInt8){ &((runArgsBuf)[0]), (size_t)64 }), "--tick");
         } else {
-            if (ShellSpanEqualsCStr(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((tokBuf)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(tokLen), "shell", 1560), "stop-all")) {
+            if (ShellSpanEqualsCStr(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((tokBuf)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(tokLen), "shell", 1596), "stop-all")) {
                 isDaemonCmd = true;
                 rLen = ShellLoadTestSpan(((DelSafeSpan_UInt8){ &((runArgsBuf)[0]), (size_t)64 }), "--stop-all");
             }
@@ -2201,13 +2277,13 @@ static void ShellCmdSvcctl(DelSafeSpan_UInt8 argSpan) {
         }
         i = 0;
         while ((i < rLen)) {
-            runArgsBuf[i] = (*DelSafeSpanAt_UInt8(trimmed, (size_t)(i), "shell", 1575));
+            runArgsBuf[i] = (*DelSafeSpanAt_UInt8(trimmed, (size_t)(i), "shell", 1611));
             i = (i + 1);
         }
     }
-    if ((VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((elfBuf)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(eLen), "shell", 1580)) < 0)) {
+    if ((VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((elfBuf)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(eLen), "shell", 1616)) < 0)) {
         cLen = ShellLoadTestSpan(((DelSafeSpan_UInt8){ &((ccBuf)[0]), (size_t)16 }), "delscc.elf");
-        tid = Elf64SpawnFromVfsWithArgs(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((ccBuf)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(cLen), "shell", 1583), DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((ccArgs)[0]), (size_t)40 }), (int64_t)(0), (int64_t)(aLen), "shell", 1584));
+        tid = Elf64SpawnFromVfsWithArgs(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((ccBuf)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(cLen), "shell", 1619), DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((ccArgs)[0]), (size_t)40 }), (int64_t)(0), (int64_t)(aLen), "shell", 1620));
         if ((tid <= 0)) {
             ShellWriteBothLn("[SVCCTL] Failed to spawn delscc.elf.");
             return;
@@ -2224,7 +2300,7 @@ static void ShellCmdSvcctl(DelSafeSpan_UInt8 argSpan) {
         }
         SchedReapTask(tid);
     }
-    tid = Elf64SpawnFromVfsWithArgs(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((elfBuf)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(eLen), "shell", 1603), DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((runArgsBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(rLen), "shell", 1604));
+    tid = Elf64SpawnFromVfsWithArgs(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((elfBuf)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(eLen), "shell", 1639), DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((runArgsBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(rLen), "shell", 1640));
     if ((tid <= 0)) {
         ShellWriteBothLn("[SVCCTL] Failed to launch service tool.");
         return;
@@ -2253,10 +2329,10 @@ static void ShellCmdCutter(DelSafeSpan_UInt8 argSpan) {
         return;
     }
     eLen = ShellLoadTestSpan(((DelSafeSpan_UInt8){ &((elfBuf)[0]), (size_t)16 }), "cutter.elf");
-    if ((VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((elfBuf)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(eLen), "shell", 1636)) < 0)) {
+    if ((VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((elfBuf)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(eLen), "shell", 1672)) < 0)) {
         cLen = ShellLoadTestSpan(((DelSafeSpan_UInt8){ &((ccBuf)[0]), (size_t)16 }), "delscc.elf");
         aLen = ShellLoadTestSpan(((DelSafeSpan_UInt8){ &((ccArgs)[0]), (size_t)32 }), "cutter.dels cutter.elf");
-        tid = Elf64SpawnFromVfsWithArgs(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((ccBuf)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(cLen), "shell", 1640), DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((ccArgs)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(aLen), "shell", 1641));
+        tid = Elf64SpawnFromVfsWithArgs(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((ccBuf)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(cLen), "shell", 1676), DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((ccArgs)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(aLen), "shell", 1677));
         if ((tid <= 0)) {
             ShellWriteBothLn("[CUTTER] Failed to spawn delscc.elf.");
             return;
@@ -2273,7 +2349,7 @@ static void ShellCmdCutter(DelSafeSpan_UInt8 argSpan) {
         }
         SchedReapTask(tid);
     }
-    tid = Elf64SpawnFromVfsWithArgs(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((elfBuf)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(eLen), "shell", 1659), trimmed);
+    tid = Elf64SpawnFromVfsWithArgs(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((elfBuf)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(eLen), "shell", 1695), trimmed);
     if ((tid <= 0)) {
         ShellWriteBothLn("[CUTTER] Failed to launch cutter.elf.");
         return;
@@ -2302,10 +2378,10 @@ static void ShellCmdDbg(DelSafeSpan_UInt8 argSpan) {
         return;
     }
     eLen = ShellLoadTestSpan(((DelSafeSpan_UInt8){ &((elfBuf)[0]), (size_t)16 }), "safira_dbg.elf");
-    if ((VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((elfBuf)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(eLen), "shell", 1690)) < 0)) {
+    if ((VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((elfBuf)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(eLen), "shell", 1726)) < 0)) {
         cLen = ShellLoadTestSpan(((DelSafeSpan_UInt8){ &((ccBuf)[0]), (size_t)16 }), "delscc.elf");
         aLen = ShellLoadTestSpan(((DelSafeSpan_UInt8){ &((ccArgs)[0]), (size_t)40 }), "safira_dbg.dels safira_dbg.elf");
-        tid = Elf64SpawnFromVfsWithArgs(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((ccBuf)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(cLen), "shell", 1694), DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((ccArgs)[0]), (size_t)40 }), (int64_t)(0), (int64_t)(aLen), "shell", 1695));
+        tid = Elf64SpawnFromVfsWithArgs(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((ccBuf)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(cLen), "shell", 1730), DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((ccArgs)[0]), (size_t)40 }), (int64_t)(0), (int64_t)(aLen), "shell", 1731));
         if ((tid <= 0)) {
             ShellWriteBothLn("[DBG] Failed to spawn delscc.elf.");
             return;
@@ -2322,7 +2398,7 @@ static void ShellCmdDbg(DelSafeSpan_UInt8 argSpan) {
         }
         SchedReapTask(tid);
     }
-    tid = Elf64SpawnFromVfsWithArgs(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((elfBuf)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(eLen), "shell", 1713), trimmed);
+    tid = Elf64SpawnFromVfsWithArgs(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((elfBuf)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(eLen), "shell", 1749), trimmed);
     if ((tid <= 0)) {
         ShellWriteBothLn("[DBG] Failed to launch safira_dbg.elf.");
         return;
@@ -2345,7 +2421,7 @@ static void ShellRunNativeElf(const char* srcFile, const char* elfFile, DelSafeS
     int32_t tid;
     int32_t guard;
     eLen = ShellLoadTestSpan(((DelSafeSpan_UInt8){ &((elfBuf)[0]), (size_t)24 }), elfFile);
-    if ((VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((elfBuf)[0]), (size_t)24 }), (int64_t)(0), (int64_t)(eLen), "shell", 1738)) < 0)) {
+    if ((VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((elfBuf)[0]), (size_t)24 }), (int64_t)(0), (int64_t)(eLen), "shell", 1774)) < 0)) {
         cLen = ShellLoadTestSpan(((DelSafeSpan_UInt8){ &((ccBuf)[0]), (size_t)16 }), "delscc.elf");
         aLen = 0;
         i = 0;
@@ -2362,7 +2438,7 @@ static void ShellRunNativeElf(const char* srcFile, const char* elfFile, DelSafeS
             aLen = (aLen + 1);
             i = (i + 1);
         }
-        tid = Elf64SpawnFromVfsWithArgs(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((ccBuf)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(cLen), "shell", 1749), DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((ccArgs)[0]), (size_t)48 }), (int64_t)(0), (int64_t)(aLen), "shell", 1749));
+        tid = Elf64SpawnFromVfsWithArgs(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((ccBuf)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(cLen), "shell", 1785), DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((ccArgs)[0]), (size_t)48 }), (int64_t)(0), (int64_t)(aLen), "shell", 1785));
         if ((tid <= 0)) {
             ShellWriteBothLn("Failed to spawn delscc.elf.");
             return;
@@ -2379,7 +2455,7 @@ static void ShellRunNativeElf(const char* srcFile, const char* elfFile, DelSafeS
         }
         SchedReapTask(tid);
     }
-    tid = Elf64SpawnFromVfsWithArgs(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((elfBuf)[0]), (size_t)24 }), (int64_t)(0), (int64_t)(eLen), "shell", 1766), argSpan);
+    tid = Elf64SpawnFromVfsWithArgs(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((elfBuf)[0]), (size_t)24 }), (int64_t)(0), (int64_t)(eLen), "shell", 1802), argSpan);
     if ((tid <= 0)) {
         ShellWriteBothLn("Failed to launch native tool.");
         return;
@@ -2412,11 +2488,11 @@ static void ShellCmdWrite(DelSafeSpan_UInt8 argSpan) {
         textLen = 128;
     }
     for (i = 0; i <= (textLen - 1); i++) {
-        buf[i] = (*DelSafeSpanAt_UInt8(textSpan, (size_t)(i), "shell", 1802));
+        buf[i] = (*DelSafeSpanAt_UInt8(textSpan, (size_t)(i), "shell", 1838));
     }
     // unsafe block
     {
-        nodeIdx = VfsCreateAndWrite(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pathBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(pathLen), "shell", 1806), ((uint8_t*)(uintptr_t)(((uintptr_t)((&(buf[0])))))), ((uintptr_t)(textLen)));
+        nodeIdx = VfsCreateAndWrite(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pathBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(pathLen), "shell", 1842), ((uint8_t*)(uintptr_t)(((uintptr_t)((&(buf[0])))))), ((uintptr_t)(textLen)));
     }
     if ((nodeIdx < 0)) {
         ShellWriteBothLn("Failed to write file (read-only or disk full).");
@@ -2435,7 +2511,7 @@ static void ShellCmdRm(DelSafeSpan_UInt8 argSpan) {
         return;
     }
     pathLen = ShellResolvePath(argSpan, ((DelSafeSpan_UInt8){ &((pathBuf)[0]), (size_t)64 }));
-    if (VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pathBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(pathLen), "shell", 1828))) {
+    if (VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pathBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(pathLen), "shell", 1864))) {
         ShellWriteBothLn("[DISKFS] File removed.");
     } else {
         ShellWriteBothLn("Failed to remove file (not found, non-empty dir, or read-only).");
@@ -2480,13 +2556,13 @@ static void ShellWriteByteHex(uint8_t b) {
 }
 
 static void ShellWriteIpv4(DelSafeSpan_UInt8 ip) {
-    ShellWriteBothDec(((uint64_t)((*DelSafeSpanAt_UInt8(ip, (size_t)(0), "shell", 1876)))));
+    ShellWriteBothDec(((uint64_t)((*DelSafeSpanAt_UInt8(ip, (size_t)(0), "shell", 1912)))));
     ShellWriteBothChar('.');
-    ShellWriteBothDec(((uint64_t)((*DelSafeSpanAt_UInt8(ip, (size_t)(1), "shell", 1878)))));
+    ShellWriteBothDec(((uint64_t)((*DelSafeSpanAt_UInt8(ip, (size_t)(1), "shell", 1914)))));
     ShellWriteBothChar('.');
-    ShellWriteBothDec(((uint64_t)((*DelSafeSpanAt_UInt8(ip, (size_t)(2), "shell", 1880)))));
+    ShellWriteBothDec(((uint64_t)((*DelSafeSpanAt_UInt8(ip, (size_t)(2), "shell", 1916)))));
     ShellWriteBothChar('.');
-    ShellWriteBothDec(((uint64_t)((*DelSafeSpanAt_UInt8(ip, (size_t)(3), "shell", 1882)))));
+    ShellWriteBothDec(((uint64_t)((*DelSafeSpanAt_UInt8(ip, (size_t)(3), "shell", 1918)))));
 }
 
 static void ShellCmdNetInfo(void) {
@@ -2518,10 +2594,265 @@ static void ShellCmdNetInfo(void) {
     ShellWriteBothStr(" | DNS=");
     ShellWriteIpv4(((DelSafeSpan_UInt8){ &((dnsIp)[0]), (size_t)4 }));
     ShellWriteBothNewLine();
+    ShellWriteBothStr("Role      : ");
+    ShellWriteBothStr(NetGetRoleName());
+    ShellWriteBothStr(" | Forward=");
+    if (NetIsForwarding()) {
+        ShellWriteBothStr("ON");
+    } else {
+        ShellWriteBothStr("OFF");
+    }
+    ShellWriteBothStr(" | fwd=");
+    ShellWriteBothDec(NetGetFwdCount());
+    ShellWriteBothStr(" drop=");
+    ShellWriteBothDec(NetGetFwdDropped());
+    ShellWriteBothNewLine();
+    if (E1000IsNicPresent(1)) {
+        E1000GetNicMac(1, ((DelSafeSpan_UInt8){ &((mac)[0]), (size_t)6 }));
+        NetGetNicIp(1, ((DelSafeSpan_UInt8){ &((ip)[0]), (size_t)4 }));
+        ShellWriteBothStr("NIC eth1  : IP=");
+        ShellWriteIpv4(((DelSafeSpan_UInt8){ &((ip)[0]), (size_t)4 }));
+        ShellWriteBothStr(" | tx=");
+        ShellWriteBothDec(E1000GetNicTxCount(1));
+        ShellWriteBothStr(" rx=");
+        ShellWriteBothDec(E1000GetNicRxCount(1));
+        ShellWriteBothNewLine();
+    }
     ShellWriteBothStr("Packets   : tx=");
     ShellWriteBothDec(E1000GetTxCount());
     ShellWriteBothStr(" | rx=");
     ShellWriteBothDec(E1000GetRxCount());
+    ShellWriteBothNewLine();
+}
+
+static void ShellCmdRouter(DelSafeSpan_UInt8 argSpan) {
+    uint8_t ip0[4] = {0};
+    uint8_t ip1[4] = {0};
+    uint8_t m0[4] = {0};
+    uint8_t m1[4] = {0};
+    char ch;
+    int32_t tot;
+    if (ShellSpanEqualsCStr(argSpan, "on")) {
+        NetSetForwarding(true);
+        ShellWriteBothLn("[ROUTER] IPv4 forwarding enabled.");
+        return;
+    } else {
+        if (ShellSpanEqualsCStr(argSpan, "off")) {
+            NetSetForwarding(false);
+            ShellWriteBothLn("[ROUTER] IPv4 forwarding disabled.");
+            return;
+        } else {
+            if (ShellSpanEqualsCStr(argSpan, "run")) {
+                NetSetForwarding(true);
+                ShellWriteBothLn("[ROUTER] Live L3 forwarding active (press any key to stop)...");
+                tot = 0;
+                ch = '\0';
+                while (true) {
+                    tot = (tot + NetRouterPollOnce());
+                    if ((KeyboardTryReadChar((&(ch))) || SerialTryReadChar((&(ch))))) {
+                        break;
+                    }
+                    HaltCpu();
+                }
+                ShellWriteBothStr("[ROUTER] Stopped. forwarded=");
+                ShellWriteBothDec(((uint64_t)(tot)));
+                ShellWriteBothNewLine();
+                return;
+            }
+        }
+    }
+    NetGetNicIp(0, ((DelSafeSpan_UInt8){ &((ip0)[0]), (size_t)4 }));
+    NetGetNicMask(0, ((DelSafeSpan_UInt8){ &((m0)[0]), (size_t)4 }));
+    NetGetNicIp(1, ((DelSafeSpan_UInt8){ &((ip1)[0]), (size_t)4 }));
+    NetGetNicMask(1, ((DelSafeSpan_UInt8){ &((m1)[0]), (size_t)4 }));
+    ShellWriteBothStr("[ROUTER] role=");
+    ShellWriteBothStr(NetGetRoleName());
+    ShellWriteBothStr(" fwd=");
+    if (NetIsForwarding()) {
+        ShellWriteBothStr("ON");
+    } else {
+        ShellWriteBothStr("OFF");
+    }
+    ShellWriteBothStr(" nics=");
+    ShellWriteBothDec(((uint64_t)(E1000GetNicCount())));
+    ShellWriteBothStr(" pkts=");
+    ShellWriteBothDec(NetGetFwdCount());
+    ShellWriteBothStr(" drops=");
+    ShellWriteBothDec(NetGetFwdDropped());
+    ShellWriteBothNewLine();
+    ShellWriteBothStr("  eth0: ");
+    ShellWriteIpv4(((DelSafeSpan_UInt8){ &((ip0)[0]), (size_t)4 }));
+    ShellWriteBothStr(" / ");
+    ShellWriteIpv4(((DelSafeSpan_UInt8){ &((m0)[0]), (size_t)4 }));
+    ShellWriteBothNewLine();
+    ShellWriteBothStr("  eth1: ");
+    ShellWriteIpv4(((DelSafeSpan_UInt8){ &((ip1)[0]), (size_t)4 }));
+    ShellWriteBothStr(" / ");
+    ShellWriteIpv4(((DelSafeSpan_UInt8){ &((m1)[0]), (size_t)4 }));
+    ShellWriteBothNewLine();
+}
+
+static void ShellCmdAssoc(DelSafeSpan_UInt8 argSpan) {
+    uint8_t extBuf[16] = {0};
+    uint8_t appBuf[16] = {0};
+    uint8_t appId;
+    DelSafeSpan_UInt8 tok1 = {0};
+    DelSafeSpan_UInt8 rest = {0};
+    DelSafeSpan_UInt8 tok2 = {0};
+    DelSafeSpan_UInt8 tok3 = {0};
+    int32_t i;
+    int32_t n;
+    int32_t j;
+    if (((((int32_t)(argSpan.len)) == 0) || ShellSpanEqualsCStr(argSpan, "list"))) {
+        for (i = 0; i <= (VfsAssocGetCount() - 1); i++) {
+            // unsafe block
+            {
+                n = VfsAssocGetEntry(i, ((DelSafeSpan_UInt8){ &((extBuf)[0]), (size_t)16 }), (&(appId)));
+            }
+            for (j = 0; j <= (n - 1); j++) {
+                ShellWriteBothChar(((char)(extBuf[j])));
+            }
+            ShellWriteBothStr("=");
+            ShellWriteBothLn(VfsAssocAppName(appId));
+        }
+        ShellWriteBothStr("[ASSOC] count=");
+        ShellWriteBothDec(((uint64_t)(VfsAssocGetCount())));
+        ShellWriteBothNewLine();
+        return;
+    } else {
+        if (ShellSpanEqualsCStr(argSpan, "save")) {
+            if (VfsAssocSave()) {
+                ShellWriteBothLn("[ASSOC] Saved sys/assoc.db");
+            } else {
+                ShellWriteBothLn("[ASSOC] Save failed.");
+            }
+            return;
+        } else {
+            if (ShellSpanEqualsCStr(argSpan, "reset")) {
+                VfsAssocInitDefaults();
+                ShellWriteBothLn("[ASSOC] Reset defaults.");
+                return;
+            }
+        }
+    }
+    tok1 = ShellFirstToken(argSpan);
+    if (ShellSpanEqualsCStr(tok1, "set")) {
+        rest = ShellTrimSpan(ShellArgsAfterFirstToken(argSpan));
+        tok2 = ShellFirstToken(rest);
+        tok3 = ShellTrimSpan(ShellArgsAfterFirstToken(rest));
+        appId = VfsAssocParseApp(tok3);
+        if ((((((int32_t)(tok2.len)) > 0) && (appId != VFS_ASSOC_NONE)) && VfsAssocSet(tok2, appId))) {
+            ShellWriteBothStr("[ASSOC] ");
+            for (j = 0; j <= (((int32_t)(tok2.len)) - 1); j++) {
+                ShellWriteBothChar(((char)((*DelSafeSpanAt_UInt8(tok2, (size_t)(j), "shell", 2086)))));
+            }
+            ShellWriteBothStr("=");
+            ShellWriteBothLn(VfsAssocAppName(appId));
+            return;
+        }
+        ShellWriteBothLn("Usage: assoc set <ext> <exec|ide|imgview|player|browser|notes|cutter|db>");
+        return;
+    }
+    ShellWriteBothLn("Usage: assoc [list | set <ext> <app> | save | reset]");
+}
+
+static void ShellCmdOpen(DelSafeSpan_UInt8 argSpan) {
+    uint8_t pathBuf[64] = {0};
+    int32_t pLen;
+    int32_t nodeIdx;
+    uint8_t appId;
+    const char* appName;
+    int32_t j;
+    uint8_t cmdBuf[96] = {0};
+    int32_t pos;
+    const char* pfx;
+    if ((((int32_t)(argSpan.len)) == 0)) {
+        ShellWriteBothLn("Usage: open <file>");
+        return;
+    }
+    pLen = ShellResolvePath(argSpan, ((DelSafeSpan_UInt8){ &((pathBuf)[0]), (size_t)64 }));
+    if ((pLen <= 0)) {
+        ShellWriteBothLn("[OPEN] Invalid path.");
+        return;
+    }
+    nodeIdx = VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pathBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(pLen), "shell", 2119));
+    if (((nodeIdx < 0) || VfsIsDir(nodeIdx))) {
+        ShellWriteBothLn("[OPEN] File not found.");
+        return;
+    }
+    appId = VfsAssocLookup(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pathBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(pLen), "shell", 2124));
+    appName = VfsAssocAppName(appId);
+    ShellWriteBothStr("[OPEN] ");
+    for (j = 0; j <= (pLen - 1); j++) {
+        ShellWriteBothChar(((char)(pathBuf[j])));
+    }
+    ShellWriteBothStr(" -> ");
+    ShellWriteBothLn(appName);
+    pfx = "cat ";
+    if ((appId == VFS_ASSOC_EXEC)) {
+        pfx = "exec ";
+    } else {
+        if ((appId == VFS_ASSOC_PLAYER)) {
+            pfx = "play ";
+        } else {
+            if ((appId == VFS_ASSOC_CUTTER)) {
+                pfx = "cutter info ";
+            }
+        }
+    }
+    pos = 0;
+    while ((pfx[pos] != '\0')) {
+        cmdBuf[pos] = ((uint8_t)(pfx[pos]));
+        pos = (pos + 1);
+    }
+    for (j = 0; j <= (pLen - 1); j++) {
+        if ((pos < 95)) {
+            cmdBuf[pos] = pathBuf[j];
+            pos = (pos + 1);
+        }
+    }
+    ShellExecuteSingle(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((cmdBuf)[0]), (size_t)96 }), (int64_t)(0), (int64_t)(pos), "shell", 2150));
+}
+
+static void ShellCmdFile(DelSafeSpan_UInt8 argSpan) {
+    uint8_t pathBuf[64] = {0};
+    int32_t pLen;
+    int32_t nodeIdx;
+    uint8_t kind;
+    bool mismatch;
+    uint8_t appId;
+    int32_t j;
+    if ((((int32_t)(argSpan.len)) == 0)) {
+        ShellWriteBothLn("Usage: file <path>");
+        return;
+    }
+    pLen = ShellResolvePath(argSpan, ((DelSafeSpan_UInt8){ &((pathBuf)[0]), (size_t)64 }));
+    if ((pLen <= 0)) {
+        ShellWriteBothLn("[FILE] Invalid path.");
+        return;
+    }
+    nodeIdx = VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pathBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(pLen), "shell", 2172));
+    if ((nodeIdx < 0)) {
+        ShellWriteBothLn("[FILE] Not found.");
+        return;
+    }
+    kind = VfsDetectMagic(nodeIdx);
+    mismatch = VfsIsExtMismatch(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pathBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(pLen), "shell", 2178), kind);
+    appId = VfsAssocLookup(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pathBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(pLen), "shell", 2179));
+    ShellWriteBothStr("[FILE] ");
+    for (j = 0; j <= (pLen - 1); j++) {
+        ShellWriteBothChar(((char)(pathBuf[j])));
+    }
+    ShellWriteBothStr(": ");
+    ShellWriteBothStr(VfsMagicName(kind));
+    ShellWriteBothStr(" (");
+    ShellWriteBothDec(((uint64_t)(VfsGetNodeSize(nodeIdx))));
+    ShellWriteBothStr(" B, assoc=");
+    ShellWriteBothStr(VfsAssocAppName(appId));
+    ShellWriteBothStr(")");
+    if (mismatch) {
+        ShellWriteBothStr(" [WARNING: EXTENSION MISMATCH!]");
+    }
     ShellWriteBothNewLine();
 }
 
@@ -2839,11 +3170,11 @@ static bool ShellParseSignedInt(DelSafeSpan_UInt8 sp, int32_t* outVal) {
     }
     i = 0;
     neg = false;
-    if (((*DelSafeSpanAt_UInt8(sp, (size_t)(0), "shell", 2263)) == 45)) {
+    if (((*DelSafeSpanAt_UInt8(sp, (size_t)(0), "shell", 2533)) == 45)) {
         neg = true;
         i = 1;
     } else {
-        if (((*DelSafeSpanAt_UInt8(sp, (size_t)(0), "shell", 2266)) == 43)) {
+        if (((*DelSafeSpanAt_UInt8(sp, (size_t)(0), "shell", 2536)) == 43)) {
             i = 1;
         }
     }
@@ -2852,7 +3183,7 @@ static bool ShellParseSignedInt(DelSafeSpan_UInt8 sp, int32_t* outVal) {
     }
     acc = 0;
     while ((i < len)) {
-        b = (*DelSafeSpanAt_UInt8(sp, (size_t)(i), "shell", 2274));
+        b = (*DelSafeSpanAt_UInt8(sp, (size_t)(i), "shell", 2544));
         if (((b < 48) || (b > 57))) {
             return false;
         }
@@ -3043,7 +3374,7 @@ static bool ShellExecuteSingle(DelSafeSpan_UInt8 trimmed) {
                             }
                             ConsoleClear();
                             ConsoleSetColor(COLOR_LIGHT_CYAN, COLOR_BLUE);
-                            ConsoleWriteLn(" KERNEL SAFIRA v5.4 - Interactive Shell (Ring 0 + Ring 3 ELF64)");
+                            ConsoleWriteLn(" KERNEL SAFIRA v6.1 - Interactive Shell (Ring 0 + Ring 3 ELF64)");
                             ConsoleSetColor(COLOR_WHITE, COLOR_BLUE);
                             return true;
                         } else {
@@ -3218,58 +3549,112 @@ static bool ShellExecuteSingle(DelSafeSpan_UInt8 trimmed) {
                                                                                                                                                                             ShellRunNativeElf("safira_db.dels", "safira_db.elf", argSpan);
                                                                                                                                                                             return true;
                                                                                                                                                                         } else {
-                                                                                                                                                                            if ((cmdId == CMD_NSLOOKUP)) {
+                                                                                                                                                                            if ((cmdId == CMD_HTTPD)) {
                                                                                                                                                                                 argSpan = ShellArgsAfterFirstToken(trimmed);
-                                                                                                                                                                                ShellCmdNslookup(argSpan);
+                                                                                                                                                                                ShellRunNativeElf("safira_httpd.dels", "safira_httpd.elf", argSpan);
                                                                                                                                                                                 return true;
                                                                                                                                                                             } else {
-                                                                                                                                                                                if ((cmdId == CMD_HTTPGET)) {
+                                                                                                                                                                                if ((cmdId == CMD_MAILD)) {
                                                                                                                                                                                     argSpan = ShellArgsAfterFirstToken(trimmed);
-                                                                                                                                                                                    ShellCmdHttpGet(argSpan);
+                                                                                                                                                                                    ShellRunNativeElf("safira_maild.dels", "safira_maild.elf", argSpan);
                                                                                                                                                                                     return true;
                                                                                                                                                                                 } else {
-                                                                                                                                                                                    if ((cmdId == CMD_STRESS)) {
-                                                                                                                                                                                        ShellCmdStress();
+                                                                                                                                                                                    if ((cmdId == CMD_HONEYPOT)) {
+                                                                                                                                                                                        argSpan = ShellArgsAfterFirstToken(trimmed);
+                                                                                                                                                                                        ShellRunNativeElf("honeypot.dels", "honeypot.elf", argSpan);
                                                                                                                                                                                         return true;
                                                                                                                                                                                     } else {
-                                                                                                                                                                                        if ((cmdId == CMD_GUI)) {
-                                                                                                                                                                                            if (ShellGuiCapActive) {
-                                                                                                                                                                                                ShellWriteBothLn("Already running in GUI mode.");
-                                                                                                                                                                                                return true;
-                                                                                                                                                                                            }
-                                                                                                                                                                                            ShellRegisterGuiHooks();
-                                                                                                                                                                                            WmRunInteractive();
-                                                                                                                                                                                            ConsoleSetColor(COLOR_LIGHT_CYAN, COLOR_BLUE);
-                                                                                                                                                                                            ConsoleWriteLn(" KERNEL SAFIRA v5.4 - Interactive Shell (Ring 0 + Ring 3 ELF64)");
-                                                                                                                                                                                            ConsoleSetColor(COLOR_WHITE, COLOR_BLUE);
+                                                                                                                                                                                        if ((cmdId == CMD_IDS)) {
+                                                                                                                                                                                            argSpan = ShellArgsAfterFirstToken(trimmed);
+                                                                                                                                                                                            ShellRunNativeElf("safira_ids.dels", "safira_ids.elf", argSpan);
                                                                                                                                                                                             return true;
                                                                                                                                                                                         } else {
-                                                                                                                                                                                            if ((cmdId == CMD_MOUSE)) {
-                                                                                                                                                                                                ShellCmdMouse();
+                                                                                                                                                                                            if ((cmdId == CMD_AUDIT)) {
+                                                                                                                                                                                                argSpan = ShellArgsAfterFirstToken(trimmed);
+                                                                                                                                                                                                ShellRunNativeElf("safira_audit.dels", "safira_audit.elf", argSpan);
                                                                                                                                                                                                 return true;
                                                                                                                                                                                             } else {
-                                                                                                                                                                                                if ((cmdId == CMD_DATE)) {
-                                                                                                                                                                                                    ShellCmdDate();
+                                                                                                                                                                                                if ((cmdId == CMD_ROUTER)) {
+                                                                                                                                                                                                    argSpan = ShellArgsAfterFirstToken(trimmed);
+                                                                                                                                                                                                    ShellCmdRouter(argSpan);
                                                                                                                                                                                                     return true;
                                                                                                                                                                                                 } else {
-                                                                                                                                                                                                    if ((cmdId == CMD_CAL)) {
+                                                                                                                                                                                                    if ((cmdId == CMD_ASSOC)) {
                                                                                                                                                                                                         argSpan = ShellArgsAfterFirstToken(trimmed);
-                                                                                                                                                                                                        ShellCmdCal(argSpan);
+                                                                                                                                                                                                        ShellCmdAssoc(argSpan);
                                                                                                                                                                                                         return true;
                                                                                                                                                                                                     } else {
-                                                                                                                                                                                                        if ((cmdId == CMD_TZ)) {
+                                                                                                                                                                                                        if ((cmdId == CMD_OPEN)) {
                                                                                                                                                                                                             argSpan = ShellArgsAfterFirstToken(trimmed);
-                                                                                                                                                                                                            ShellCmdTz(argSpan);
+                                                                                                                                                                                                            ShellCmdOpen(argSpan);
                                                                                                                                                                                                             return true;
                                                                                                                                                                                                         } else {
-                                                                                                                                                                                                            if ((cmdId == CMD_SHUTDOWN)) {
-                                                                                                                                                                                                                ShellWriteBothLn("Shutting down system via ACPI S5...");
-                                                                                                                                                                                                                AcpiShutdown();
+                                                                                                                                                                                                            if ((cmdId == CMD_FILE)) {
+                                                                                                                                                                                                                argSpan = ShellArgsAfterFirstToken(trimmed);
+                                                                                                                                                                                                                ShellCmdFile(argSpan);
+                                                                                                                                                                                                                return true;
                                                                                                                                                                                                             } else {
-                                                                                                                                                                                                                if ((cmdId == CMD_REBOOT)) {
-                                                                                                                                                                                                                    ShellWriteBothLn("Rebooting system via 8042 controller...");
-                                                                                                                                                                                                                    OutPortB(0x64, 0xFE);
-                                                                                                                                                                                                                    HaltForever();
+                                                                                                                                                                                                                if ((cmdId == CMD_NSLOOKUP)) {
+                                                                                                                                                                                                                    argSpan = ShellArgsAfterFirstToken(trimmed);
+                                                                                                                                                                                                                    ShellCmdNslookup(argSpan);
+                                                                                                                                                                                                                    return true;
+                                                                                                                                                                                                                } else {
+                                                                                                                                                                                                                    if ((cmdId == CMD_HTTPGET)) {
+                                                                                                                                                                                                                        argSpan = ShellArgsAfterFirstToken(trimmed);
+                                                                                                                                                                                                                        ShellCmdHttpGet(argSpan);
+                                                                                                                                                                                                                        return true;
+                                                                                                                                                                                                                    } else {
+                                                                                                                                                                                                                        if ((cmdId == CMD_STRESS)) {
+                                                                                                                                                                                                                            ShellCmdStress();
+                                                                                                                                                                                                                            return true;
+                                                                                                                                                                                                                        } else {
+                                                                                                                                                                                                                            if ((cmdId == CMD_GUI)) {
+                                                                                                                                                                                                                                if (ShellGuiCapActive) {
+                                                                                                                                                                                                                                    ShellWriteBothLn("Already running in GUI mode.");
+                                                                                                                                                                                                                                    return true;
+                                                                                                                                                                                                                                }
+                                                                                                                                                                                                                                ShellRegisterGuiHooks();
+                                                                                                                                                                                                                                WmRunInteractive();
+                                                                                                                                                                                                                                ConsoleSetColor(COLOR_LIGHT_CYAN, COLOR_BLUE);
+                                                                                                                                                                                                                                ConsoleWriteLn(" KERNEL SAFIRA v6.1 - Interactive Shell (Ring 0 + Ring 3 ELF64)");
+                                                                                                                                                                                                                                ConsoleSetColor(COLOR_WHITE, COLOR_BLUE);
+                                                                                                                                                                                                                                return true;
+                                                                                                                                                                                                                            } else {
+                                                                                                                                                                                                                                if ((cmdId == CMD_MOUSE)) {
+                                                                                                                                                                                                                                    ShellCmdMouse();
+                                                                                                                                                                                                                                    return true;
+                                                                                                                                                                                                                                } else {
+                                                                                                                                                                                                                                    if ((cmdId == CMD_DATE)) {
+                                                                                                                                                                                                                                        ShellCmdDate();
+                                                                                                                                                                                                                                        return true;
+                                                                                                                                                                                                                                    } else {
+                                                                                                                                                                                                                                        if ((cmdId == CMD_CAL)) {
+                                                                                                                                                                                                                                            argSpan = ShellArgsAfterFirstToken(trimmed);
+                                                                                                                                                                                                                                            ShellCmdCal(argSpan);
+                                                                                                                                                                                                                                            return true;
+                                                                                                                                                                                                                                        } else {
+                                                                                                                                                                                                                                            if ((cmdId == CMD_TZ)) {
+                                                                                                                                                                                                                                                argSpan = ShellArgsAfterFirstToken(trimmed);
+                                                                                                                                                                                                                                                ShellCmdTz(argSpan);
+                                                                                                                                                                                                                                                return true;
+                                                                                                                                                                                                                                            } else {
+                                                                                                                                                                                                                                                if ((cmdId == CMD_SHUTDOWN)) {
+                                                                                                                                                                                                                                                    ShellWriteBothLn("Shutting down system via ACPI S5...");
+                                                                                                                                                                                                                                                    AcpiShutdown();
+                                                                                                                                                                                                                                                } else {
+                                                                                                                                                                                                                                                    if ((cmdId == CMD_REBOOT)) {
+                                                                                                                                                                                                                                                        ShellWriteBothLn("Rebooting system via 8042 controller...");
+                                                                                                                                                                                                                                                        OutPortB(0x64, 0xFE);
+                                                                                                                                                                                                                                                        HaltForever();
+                                                                                                                                                                                                                                                    }
+                                                                                                                                                                                                                                                }
+                                                                                                                                                                                                                                            }
+                                                                                                                                                                                                                                        }
+                                                                                                                                                                                                                                    }
+                                                                                                                                                                                                                                }
+                                                                                                                                                                                                                            }
+                                                                                                                                                                                                                        }
+                                                                                                                                                                                                                    }
                                                                                                                                                                                                                 }
                                                                                                                                                                                                             }
                                                                                                                                                                                                         }
@@ -3332,7 +3717,7 @@ static int32_t ShellLoadTestSpan(DelSafeSpan_UInt8 sp, const char* s) {
     int32_t i;
     i = 0;
     while (((s[i] != '\0') && (i < ((int32_t)(sp.len))))) {
-        (*DelSafeSpanAt_UInt8(sp, (size_t)(i), "shell", 2809)) = ((uint8_t)(s[i]));
+        (*DelSafeSpanAt_UInt8(sp, (size_t)(i), "shell", 3115)) = ((uint8_t)(s[i]));
         i = (i + 1);
     }
     return i;

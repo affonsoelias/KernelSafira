@@ -26,9 +26,25 @@ static const int32_t BR_RED = 0x00EF4444;
 static const int32_t BR_TEXT_FG = 0x00E2E8F0;
 static const int32_t BR_TEXT_DIM = 0x0094A3B8;
 
-#ifndef DELSAFE_SPAN_UInt8_DEFINED
-#define DELSAFE_SPAN_UInt8_DEFINED
-typedef struct { uint8_t* ptr; size_t len; } DelSafeSpan_UInt8;
+#ifndef DELSAFE_CFN_P4_400F366A_DEFINED
+#define DELSAFE_CFN_P4_400F366A_DEFINED
+typedef uintptr_t (*DelSafeCFn_P4_400F366A)(int32_t, uintptr_t, uint8_t*, uintptr_t);
+#endif
+#ifndef DELSAFE_CFN_P4_DED78E1C_DEFINED
+#define DELSAFE_CFN_P4_DED78E1C_DEFINED
+typedef int32_t (*DelSafeCFn_P4_DED78E1C)(uint8_t*, int32_t, uint8_t*, uintptr_t);
+#endif
+#ifndef DELSAFE_CFN_P1_D28C2F06_DEFINED
+#define DELSAFE_CFN_P1_D28C2F06_DEFINED
+typedef bool (*DelSafeCFn_P1_D28C2F06)(int32_t);
+#endif
+#ifndef DELSAFE_CFN_P2_5867960C_DEFINED
+#define DELSAFE_CFN_P2_5867960C_DEFINED
+typedef int32_t (*DelSafeCFn_P2_5867960C)(uint8_t*, int32_t);
+#endif
+#ifndef DELSAFE_CFN_P3_94CB94FC_DEFINED
+#define DELSAFE_CFN_P3_94CB94FC_DEFINED
+typedef bool (*DelSafeCFn_P3_94CB94FC)(int32_t, uint8_t*, int32_t);
 #endif
 static inline uint8_t* DelSafeSpanAt_UInt8(DelSafeSpan_UInt8 s, size_t idx, const char* file, int32_t line) {
     if (idx >= s.len) {
@@ -302,6 +318,39 @@ void BrowserLoadHtmlBuffer(uintptr_t bufAddr, int32_t len) {
     }
 }
 
+bool BrowserLoadFile(DelSafeSpan_UInt8 pathSpan) {
+    bool result = {0};
+    int32_t nodeIdx;
+    uintptr_t nRead;
+    int32_t nLen;
+    int32_t i;
+    nodeIdx = VfsFindBySpan(pathSpan);
+    if (((nodeIdx < 0) || VfsIsDir(nodeIdx))) {
+        BrSetStatus("File not found", true);
+        return false;
+    }
+    // unsafe block
+    {
+        nRead = VfsRead(nodeIdx, 0, ((uint8_t*)(uintptr_t)(((uintptr_t)((&(BrRawBuf[0])))))), 2047);
+    }
+    nLen = ((int32_t)(pathSpan.len));
+    if ((nLen >= BR_URL_MAX)) {
+        nLen = (BR_URL_MAX - 1);
+    }
+    for (i = 0; i <= (nLen - 1); i++) {
+        BrUrl[i] = (*DelSafeSpanAt_UInt8(pathSpan, (size_t)(i), "browser", 114));
+    }
+    BrUrl[nLen] = 0;
+    BrUrlLen = nLen;
+    // unsafe block
+    {
+        BrowserLoadHtmlBuffer(((uintptr_t)((&(BrRawBuf[0])))), ((int32_t)(nRead)));
+    }
+    BrSetStatus("Loaded local HTML file.", false);
+    return true;
+    return result;
+}
+
 void BrowserSetUrl(const char* url) {
     int32_t i;
     i = 0;
@@ -376,7 +425,7 @@ bool BrowserNavigate(void) {
     rawLen = 0;
     // unsafe block
     {
-        ok = TcpHttpGet(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((BrUrl)[0]), (size_t)64 }), (int64_t)(hostStart), (int64_t)(hostLen), "browser", 503), DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pathBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(pathLen), "browser", 504), port, ((DelSafeSpan_UInt8){ &((BrRawBuf)[0]), (size_t)2048 }), (&(rawLen)));
+        ok = TcpHttpGet(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((BrUrl)[0]), (size_t)64 }), (int64_t)(hostStart), (int64_t)(hostLen), "browser", 534), DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pathBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(pathLen), "browser", 535), port, ((DelSafeSpan_UInt8){ &((BrRawBuf)[0]), (size_t)2048 }), (&(rawLen)));
     }
     if ((ok && (rawLen > 0))) {
         // unsafe block
@@ -828,14 +877,14 @@ static void BrFlushLine(DelSafeSpan_UInt8 curBuf, int32_t curLen, uint8_t kind) 
         return;
     }
     n = curLen;
-    while (((n > 0) && ((*DelSafeSpanAt_UInt8(curBuf, (size_t)((n - 1)), "browser", 204)) == 32))) {
+    while (((n > 0) && ((*DelSafeSpanAt_UInt8(curBuf, (size_t)((n - 1)), "browser", 235)) == 32))) {
         n = (n - 1);
     }
     idx = BrLineCount;
     base = (idx * BR_LINE_COLS);
     i = 0;
     while ((i < n)) {
-        BrLines[(base + i)] = (*DelSafeSpanAt_UInt8(curBuf, (size_t)(i), "browser", 211));
+        BrLines[(base + i)] = (*DelSafeSpanAt_UInt8(curBuf, (size_t)(i), "browser", 242));
         i = (i + 1);
     }
     BrLineLen[idx] = n;

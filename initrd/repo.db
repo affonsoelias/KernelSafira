@@ -16,3 +16,8 @@ snc|1.0.0|snc.dels|bin/snc.elf|-|Minimalist Netcat TCP client/server
 pktcraft|1.0.0|pktcraft.dels|bin/pktcraft.elf|-|Custom-TTL ICMP/TCP packet crafter
 shash|1.0.0|shash.dels|bin/shash.elf|-|SHA-256, salted hash, XOR and ChaCha20 CLI
 safira_db|1.0.0|safira_db.dels|bin/safira_db.elf|-|SafiraFS v2 users/messages DB (plain|sha256)
+httpd|1.0.0|safira_httpd.dels|bin/safira_httpd.elf|-|HTTP/1.0 target server (--lab path traversal)
+maild|1.0.0|safira_maild.dels|bin/safira_maild.elf|-|Cleartext SMTP (25) / POP3 (110) mail daemon
+honeypot|1.0.0|honeypot.dels|bin/honeypot.elf|-|Decoy Telnet (23) / fake SSH (2222) honeypot
+ids|1.0.0|safira_ids.dels|bin/safira_ids.elf|-|Mini IDS / Fail2Ban daemon (AC97 + auto-ban)
+audit|1.0.0|safira_audit.dels|bin/safira_audit.elf|-|SOC log aggregator and incident-response report

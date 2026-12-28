@@ -12,6 +12,21 @@
 #endif
 #endif
 
+extern void DelSafePanic(const char* msg, const char* fileName, int32_t line);
+
+static inline uint8_t* DelSafeSpanAt_UInt8(DelSafeSpan_UInt8 s, size_t idx, const char* file, int32_t line) {
+    if (idx >= s.len) {
+        DelSafePanic("Span index out of bounds", file, line);
+    }
+    return &s.ptr[idx];
+}
+static inline DelSafeSpan_UInt8 DelSafeSubSpan_UInt8(DelSafeSpan_UInt8 s, int64_t start, int64_t len, const char* file, int32_t line) {
+    if (start < 0 || len < 0 || (size_t)start > s.len || (size_t)len > (s.len - (size_t)start)) {
+        DelSafePanic("SubSpan out of bounds", file, line);
+    }
+    return (DelSafeSpan_UInt8){ (len > 0) ? (s.ptr + (size_t)start) : NULL, (size_t)len };
+}
+
 bool MbIsValid(uint32_t mbMagic, uintptr_t mbInfoAddr) {
     bool result = {0};
     return ((mbMagic == MULTIBOOT_MAGIC) && (mbInfoAddr != 0));
@@ -47,6 +62,55 @@ bool MbHasMmap(TMultibootInfo* info) {
         mmapPtr = (*(info)).mmapAddr;
     }
     return ((((flags & MB_FLAG_MMAP) != 0) && (mmapLen > 0)) && (mmapPtr != 0));
+    return result;
+}
+
+bool MbHasCmdline(TMultibootInfo* info) {
+    bool result = {0};
+    uint32_t flags;
+    uint32_t cmdAddr;
+    if ((info == NULL)) {
+        return false;
+    }
+    // unsafe block
+    {
+        flags = (*(info)).flags;
+        cmdAddr = (*(info)).cmdline;
+    }
+    return (((flags & MB_FLAG_CMDLINE) != 0) && (cmdAddr != 0));
+    return result;
+}
+
+int32_t MbReadCmdline(TMultibootInfo* info, DelSafeSpan_UInt8 outBuf) {
+    int32_t result = {0};
+    uintptr_t baseAddr;
+    int32_t maxLen;
+    int32_t i;
+    uint8_t* p = NULL;
+    uint8_t b;
+    maxLen = (((int32_t)(outBuf.len)) - 1);
+    if (((!MbHasCmdline(info)) || (maxLen <= 0))) {
+        return 0;
+    }
+    // unsafe block
+    {
+        baseAddr = ((uintptr_t)((*(info)).cmdline));
+    }
+    i = 0;
+    while ((i < maxLen)) {
+        // unsafe block
+        {
+            p = ((uint8_t*)(uintptr_t)((baseAddr + ((uintptr_t)(i)))));
+            b = (*(p));
+        }
+        if ((b == 0)) {
+            break;
+        }
+        (*DelSafeSpanAt_UInt8(outBuf, (size_t)(i), "multiboot", 155)) = b;
+        i = (i + 1);
+    }
+    (*DelSafeSpanAt_UInt8(outBuf, (size_t)(i), "multiboot", 158)) = 0;
+    return i;
     return result;
 }
 
@@ -119,7 +183,7 @@ uint64_t MbTotalRamBytes(TMultibootInfo* info) {
 
 bool MbVerifyLayout(void) {
     bool result = {0};
-    return ((((((((size_t)offsetof(TMultibootInfo, mmapLength)) == 44) && (((size_t)offsetof(TMultibootInfo, mmapAddr)) == 48)) && (((size_t)offsetof(TMultibootMmapEntry, addr)) == 4)) && (((size_t)offsetof(TMultibootMmapEntry, entryType)) == 20)) && (((int32_t)sizeof(TMultibootModule)) == 16)) && (((size_t)offsetof(TMultibootModule, modEnd)) == 4));
+    return (((((((((size_t)offsetof(TMultibootInfo, cmdline)) == 16) && (((size_t)offsetof(TMultibootInfo, mmapLength)) == 44)) && (((size_t)offsetof(TMultibootInfo, mmapAddr)) == 48)) && (((size_t)offsetof(TMultibootMmapEntry, addr)) == 4)) && (((size_t)offsetof(TMultibootMmapEntry, entryType)) == 20)) && (((int32_t)sizeof(TMultibootModule)) == 16)) && (((size_t)offsetof(TMultibootModule, modEnd)) == 4));
     return result;
 }
 

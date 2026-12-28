@@ -37,6 +37,12 @@ type
     creatorRevision: UInt32;
   end;
 
+  PDelSafeSpanElem_UInt8 = ^UInt8;
+  TDelSafeSpan_UInt8 = record
+    ptr: PDelSafeSpanElem_UInt8;
+    len: PtrUInt;
+  end;
+
 
 
 
@@ -70,6 +76,8 @@ var
   AcpiCpuApicIds: array[0..15] of UInt8;
   AcpiIrqToGsi: array[0..15] of UInt32;
 
+procedure DelSafePanic(const msg: PChar; const file_name: PChar; const line: Int32); cdecl; external name 'DelSafePanic';
+
 function AcpiReadU8(const addr: PtrUInt): UInt8; forward;
 function AcpiReadU16(const addr: PtrUInt): UInt16; forward;
 function AcpiReadU32(const addr: PtrUInt): UInt32; forward;
@@ -80,6 +88,30 @@ function AcpiMatchRsdpSig(const addr: PtrUInt): Boolean; forward;
 function AcpiMatchSig4(const addr: PtrUInt; const b0: UInt8; const b1: UInt8; const b2: UInt8; const b3: UInt8): Boolean; forward;
 function AcpiScanRsdpRange(const startAddr: PtrUInt; const endAddr: PtrUInt): PtrUInt; forward;
 procedure AcpiParseMadt(const madtAddr: PtrUInt); forward;
+
+function DelSafeMakeSpan_UInt8(const p: PDelSafeSpanElem_UInt8; const n: PtrUInt): TDelSafeSpan_UInt8;
+begin
+  Result.ptr := p;
+  Result.len := n;
+end;
+
+function DelSafeSpanAt_UInt8(const s: TDelSafeSpan_UInt8; const idx: PtrUInt; const f: PChar; const ln: Int32): PDelSafeSpanElem_UInt8;
+begin
+  if idx >= s.len then
+    DelSafePanic(PChar('Span index out of bounds'#0), f, ln);
+  Result := PDelSafeSpanElem_UInt8(PtrUInt(s.ptr) + idx * SizeOf(UInt8));
+end;
+
+function DelSafeSubSpan_UInt8(const s: TDelSafeSpan_UInt8; const startIdx: Int64; const subLen: Int64; const f: PChar; const ln: Int32): TDelSafeSpan_UInt8;
+begin
+  if (startIdx < 0) or (subLen < 0) or (PtrUInt(startIdx) > s.len) or (PtrUInt(subLen) > (s.len - PtrUInt(startIdx))) then
+    DelSafePanic(PChar('SubSpan out of bounds'#0), f, ln);
+  if subLen > 0 then
+    Result.ptr := PDelSafeSpanElem_UInt8(PtrUInt(s.ptr) + PtrUInt(startIdx) * SizeOf(UInt8))
+  else
+    Result.ptr := nil;
+  Result.len := PtrUInt(subLen);
+end;
 
 function AcpiVerifyLayout(): Boolean;
 begin

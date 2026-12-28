@@ -7,10 +7,30 @@ unit vfs;
 interface
 
 const
-  VFS_MAX_NODES = 96;
+  VFS_MAX_NODES = 128;
   VFS_NAME_MAX = 64;
   VFS_TYPE_FILE = 1;
   VFS_TYPE_DIR = 2;
+  VFS_MAX_ASSOC = 24;
+  VFS_ASSOC_NONE = 0;
+  VFS_ASSOC_EXEC = 1;
+  VFS_ASSOC_IDE = 2;
+  VFS_ASSOC_IMG = 3;
+  VFS_ASSOC_PLAYER = 4;
+  VFS_ASSOC_BROWSER = 5;
+  VFS_ASSOC_NOTES = 6;
+  VFS_ASSOC_CUTTER = 7;
+  VFS_ASSOC_DB = 8;
+  VFS_MAGIC_UNKNOWN = 0;
+  VFS_MAGIC_DIR = 1;
+  VFS_MAGIC_EMPTY = 2;
+  VFS_MAGIC_ELF64 = 3;
+  VFS_MAGIC_SOBJ = 4;
+  VFS_MAGIC_BMP = 5;
+  VFS_MAGIC_PPM = 6;
+  VFS_MAGIC_WAV = 7;
+  VFS_MAGIC_HTML = 8;
+  VFS_MAGIC_ASCII = 9;
 
 type
   PVfsOps = ^TVfsOps;
@@ -75,12 +95,28 @@ function VfsMoveToTrash(const nameSpan: TDelSafeSpan_UInt8): Boolean;
 function VfsRestoreFromTrash(const trashNameSpan: TDelSafeSpan_UInt8): Boolean;
 function VfsEmptyTrash(): Int32;
 function VfsGetTrashCount(): Int32;
+procedure VfsAssocInitDefaults();
+function VfsAssocLoad(): Boolean;
+function VfsAssocSave(): Boolean;
+function VfsAssocSet(const extSpan: TDelSafeSpan_UInt8; const appId: UInt8): Boolean;
+function VfsAssocLookup(const pathSpan: TDelSafeSpan_UInt8): UInt8;
+function VfsAssocAppName(const appId: UInt8): PChar;
+function VfsAssocParseApp(const nameSpan: TDelSafeSpan_UInt8): UInt8;
+function VfsAssocGetCount(): Int32;
+function VfsAssocGetEntry(const idx: Int32; const outExt: TDelSafeSpan_UInt8; const outAppId: PUInt8): Int32;
+function VfsDetectMagic(const nodeIdx: Int32): UInt8;
+function VfsMagicName(const kind: UInt8): PChar;
+function VfsIsExtMismatch(const pathSpan: TDelSafeSpan_UInt8; const magicKind: UInt8): Boolean;
 
 implementation
 
 var
-  VfsNodes: array[0..95] of TVfsNode;
+  VfsNodes: array[0..127] of TVfsNode;
   VfsCount: Int32;
+  VfsAssocExt: array[0..191] of UInt8;
+  VfsAssocExtLen: array[0..23] of UInt8;
+  VfsAssocApp: array[0..23] of UInt8;
+  VfsAssocCount: Int32;
   VfsCreateFn: TDelSafeCFn_P4_DED78E1C;
   VfsRemoveFn: TDelSafeCFn_P1_D28C2F06;
   VfsBackendReadFn: TDelSafeCFn_P4_400F366A;
@@ -94,6 +130,11 @@ function VfsSpanEqualsCStr(const sp: TDelSafeSpan_UInt8; const lit: PChar): Bool
 function VfsSpanStartsWithCStr(const sp: TDelSafeSpan_UInt8; const lit: PChar): Boolean; forward;
 function VfsNodeStartsWithCStr(const idx: Int32; const lit: PChar): Boolean; forward;
 function VfsFillCStr(const dst: TDelSafeSpan_UInt8; const lit: PChar): Int32; forward;
+function VfsToLower(const b: UInt8): UInt8; forward;
+function VfsExtSpanEqCStr(const sp: TDelSafeSpan_UInt8; const lit: PChar): Boolean; forward;
+procedure VfsAssocSetCStr(const extStr: PChar; const appId: UInt8); forward;
+procedure VfsFillNameCStr(const outBuf: TDelSafeSpan_UInt8; const lit: PChar); forward;
+function VfsExtractExt(const pathSpan: TDelSafeSpan_UInt8; const outExt: TDelSafeSpan_UInt8): Int32; forward;
 
 function VfsOps(const A_readFn: TDelSafeCFn_P4_400F366A; const A_writeFn: TDelSafeCFn_P4_400F366A): TVfsOps;
 begin
@@ -151,6 +192,7 @@ begin
       VfsNodes[i].name[j] := 0;
     end;
   end;
+  VfsAssocInitDefaults();
 end;
 
 function VfsRegisterFile(const nameSpan: TDelSafeSpan_UInt8; const size: PtrUInt; const backendId: Int32; const readHandler: TDelSafeCFn_P4_400F366A): Int32;
@@ -186,7 +228,7 @@ begin
   begin
     if (i < nLen) then
     begin
-      VfsNodes[idx].name[i] := DelSafeSpanAt_UInt8(nameSpan, PtrUInt(i), PChar('vfs'#0), 142)^;
+      VfsNodes[idx].name[i] := DelSafeSpanAt_UInt8(nameSpan, PtrUInt(i), PChar('vfs'#0), 181)^;
     end
     else
     begin
@@ -238,7 +280,7 @@ begin
   begin
     if (i < nLen) then
     begin
-      VfsNodes[idx].name[i] := DelSafeSpanAt_UInt8(nameSpan, PtrUInt(i), PChar('vfs'#0), 211)^;
+      VfsNodes[idx].name[i] := DelSafeSpanAt_UInt8(nameSpan, PtrUInt(i), PChar('vfs'#0), 250)^;
     end
     else
     begin
@@ -292,7 +334,7 @@ begin
   end;
   for i := 0 to (nLen - 1) do
   begin
-    DelSafeSpanAt_UInt8(outBuf, PtrUInt(i), PChar('vfs'#0), 268)^ := VfsNodes[idx].name[i];
+    DelSafeSpanAt_UInt8(outBuf, PtrUInt(i), PChar('vfs'#0), 307)^ := VfsNodes[idx].name[i];
   end;
   Exit(nLen);
 end;
@@ -325,7 +367,7 @@ begin
       matched := true;
       for j := 0 to (targetLen - 1) do
       begin
-        if (VfsNodes[i].name[j] <> DelSafeSpanAt_UInt8(nameSpan, PtrUInt(j), PChar('vfs'#0), 290)^) then
+        if (VfsNodes[i].name[j] <> DelSafeSpanAt_UInt8(nameSpan, PtrUInt(j), PChar('vfs'#0), 329)^) then
         begin
           matched := false;
           break;
@@ -430,7 +472,7 @@ begin
   end;
   for i := 0 to (nLen - 1) do
   begin
-    nameBuf[i] := DelSafeSpanAt_UInt8(nameSpan, PtrUInt(i), PChar('vfs'#0), 380)^;
+    nameBuf[i] := DelSafeSpanAt_UInt8(nameSpan, PtrUInt(i), PChar('vfs'#0), 419)^;
   end;
   // unsafe block
   begin
@@ -440,7 +482,7 @@ begin
   begin
     Exit((- 1));
   end;
-  Exit(VfsRegisterWritableFile(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((nameBuf)[0]), PtrUInt(Length(nameBuf))), Int64(0), Int64(nLen), PChar('vfs'#0), 391), len, backendId, VfsBackendReadFn, VfsBackendWriteFn));
+  Exit(VfsRegisterWritableFile(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((nameBuf)[0]), PtrUInt(Length(nameBuf))), Int64(0), Int64(nLen), PChar('vfs'#0), 430), len, backendId, VfsBackendReadFn, VfsBackendWriteFn));
 end;
 
 function VfsCreateDir(const nameSpan: TDelSafeSpan_UInt8): Int32;
@@ -469,7 +511,7 @@ begin
   end;
   for i := 0 to (nLen - 1) do
   begin
-    nameBuf[i] := DelSafeSpanAt_UInt8(nameSpan, PtrUInt(i), PChar('vfs'#0), 419)^;
+    nameBuf[i] := DelSafeSpanAt_UInt8(nameSpan, PtrUInt(i), PChar('vfs'#0), 458)^;
   end;
   // unsafe block
   begin
@@ -479,7 +521,7 @@ begin
   begin
     Exit((- 1));
   end;
-  Exit(VfsRegisterDir(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((nameBuf)[0]), PtrUInt(Length(nameBuf))), Int64(0), Int64(nLen), PChar('vfs'#0), 427), backendId));
+  Exit(VfsRegisterDir(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((nameBuf)[0]), PtrUInt(Length(nameBuf))), Int64(0), Int64(nLen), PChar('vfs'#0), 466), backendId));
 end;
 
 function VfsRename(const oldSpan: TDelSafeSpan_UInt8; const newSpan: TDelSafeSpan_UInt8): Boolean;
@@ -513,7 +555,7 @@ begin
   end;
   for i := 0 to (newLen - 1) do
   begin
-    nameBuf[i] := DelSafeSpanAt_UInt8(newSpan, PtrUInt(i), PChar('vfs'#0), 454)^;
+    nameBuf[i] := DelSafeSpanAt_UInt8(newSpan, PtrUInt(i), PChar('vfs'#0), 493)^;
   end;
   // unsafe block
   begin
@@ -653,7 +695,7 @@ begin
           matched := true;
           for j := 0 to (nLen - 1) do
           begin
-            if (VfsNodes[k].name[j] <> DelSafeSpanAt_UInt8(nameSpan, PtrUInt(j), PChar('vfs'#0), 666)^) then
+            if (VfsNodes[k].name[j] <> DelSafeSpanAt_UInt8(nameSpan, PtrUInt(j), PChar('vfs'#0), 705)^) then
             begin
               matched := false;
               break;
@@ -668,9 +710,9 @@ begin
     end;
   end;
   trashDirLen := VfsFillCStr(DelSafeMakeSpan_UInt8(@((trashDirBuf)[0]), PtrUInt(Length(trashDirBuf))), PChar('trash'#0));
-  if (VfsFindBySpan(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((trashDirBuf)[0]), PtrUInt(Length(trashDirBuf))), Int64(0), Int64(trashDirLen), PChar('vfs'#0), 680)) < 0) then
+  if (VfsFindBySpan(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((trashDirBuf)[0]), PtrUInt(Length(trashDirBuf))), Int64(0), Int64(trashDirLen), PChar('vfs'#0), 719)) < 0) then
   begin
-    if (VfsCreateDir(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((trashDirBuf)[0]), PtrUInt(Length(trashDirBuf))), Int64(0), Int64(trashDirLen), PChar('vfs'#0), 681)) < 0) then
+    if (VfsCreateDir(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((trashDirBuf)[0]), PtrUInt(Length(trashDirBuf))), Int64(0), Int64(trashDirLen), PChar('vfs'#0), 720)) < 0) then
     begin
       Exit(false);
     end;
@@ -678,7 +720,7 @@ begin
   dstLen := VfsFillCStr(DelSafeMakeSpan_UInt8(@((dstBuf)[0]), PtrUInt(Length(dstBuf))), PChar('trash/'#0));
   for k := 0 to (nLen - 1) do
   begin
-    b := DelSafeSpanAt_UInt8(nameSpan, PtrUInt(k), PChar('vfs'#0), 688)^;
+    b := DelSafeSpanAt_UInt8(nameSpan, PtrUInt(k), PChar('vfs'#0), 727)^;
     if (b = 47) then
     begin
       dstBuf[dstLen] := 126;
@@ -689,15 +731,15 @@ begin
     end;
     dstLen := (dstLen + 1);
   end;
-  existingTrash := VfsFindBySpan(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((dstBuf)[0]), PtrUInt(Length(dstBuf))), Int64(0), Int64(dstLen), PChar('vfs'#0), 697));
+  existingTrash := VfsFindBySpan(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((dstBuf)[0]), PtrUInt(Length(dstBuf))), Int64(0), Int64(dstLen), PChar('vfs'#0), 736));
   if (existingTrash >= 0) then
   begin
-    if (not VfsRemoveBySpan(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((dstBuf)[0]), PtrUInt(Length(dstBuf))), Int64(0), Int64(dstLen), PChar('vfs'#0), 699))) then
+    if (not VfsRemoveBySpan(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((dstBuf)[0]), PtrUInt(Length(dstBuf))), Int64(0), Int64(dstLen), PChar('vfs'#0), 738))) then
     begin
       Exit(false);
     end;
   end;
-  Exit(VfsRename(nameSpan, DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((dstBuf)[0]), PtrUInt(Length(dstBuf))), Int64(0), Int64(dstLen), PChar('vfs'#0), 704)));
+  Exit(VfsRename(nameSpan, DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((dstBuf)[0]), PtrUInt(Length(dstBuf))), Int64(0), Int64(dstLen), PChar('vfs'#0), 743)));
 end;
 
 function VfsRestoreFromTrash(const trashNameSpan: TDelSafeSpan_UInt8): Boolean;
@@ -723,7 +765,7 @@ begin
   lastSlash := (- 1);
   for i := 6 to (tLen - 1) do
   begin
-    b := DelSafeSpanAt_UInt8(trashNameSpan, PtrUInt(i), PChar('vfs'#0), 727)^;
+    b := DelSafeSpanAt_UInt8(trashNameSpan, PtrUInt(i), PChar('vfs'#0), 766)^;
     if (b = 126) then
     begin
       b := 47;
@@ -741,12 +783,12 @@ begin
   end;
   if (lastSlash > 0) then
   begin
-    if (VfsFindBySpan(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((origBuf)[0]), PtrUInt(Length(origBuf))), Int64(0), Int64(lastSlash), PChar('vfs'#0), 739)) < 0) then
+    if (VfsFindBySpan(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((origBuf)[0]), PtrUInt(Length(origBuf))), Int64(0), Int64(lastSlash), PChar('vfs'#0), 778)) < 0) then
     begin
-      VfsCreateDir(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((origBuf)[0]), PtrUInt(Length(origBuf))), Int64(0), Int64(lastSlash), PChar('vfs'#0), 740));
+      VfsCreateDir(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((origBuf)[0]), PtrUInt(Length(origBuf))), Int64(0), Int64(lastSlash), PChar('vfs'#0), 779));
     end;
   end;
-  Exit(VfsRename(trashNameSpan, DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((origBuf)[0]), PtrUInt(Length(origBuf))), Int64(0), Int64(origLen), PChar('vfs'#0), 744)));
+  Exit(VfsRename(trashNameSpan, DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((origBuf)[0]), PtrUInt(Length(origBuf))), Int64(0), Int64(origLen), PChar('vfs'#0), 783)));
 end;
 
 function VfsEmptyTrash(): Int32;
@@ -768,7 +810,7 @@ begin
       if (VfsNodeStartsWithCStr(i, PChar('trash/'#0)) and (not VfsIsDir(i))) then
       begin
         nLen := VfsGetNodeName(i, DelSafeMakeSpan_UInt8(@((tmpBuf)[0]), PtrUInt(Length(tmpBuf))));
-        if ((nLen > 0) and VfsRemoveBySpan(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((tmpBuf)[0]), PtrUInt(Length(tmpBuf))), Int64(0), Int64(nLen), PChar('vfs'#0), 764))) then
+        if ((nLen > 0) and VfsRemoveBySpan(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((tmpBuf)[0]), PtrUInt(Length(tmpBuf))), Int64(0), Int64(nLen), PChar('vfs'#0), 803))) then
         begin
           removed := (removed + 1);
           found := true;
@@ -786,7 +828,7 @@ begin
       if (VfsNodeStartsWithCStr(i, PChar('trash/'#0)) and VfsIsDir(i)) then
       begin
         nLen := VfsGetNodeName(i, DelSafeMakeSpan_UInt8(@((tmpBuf)[0]), PtrUInt(Length(tmpBuf))));
-        if ((nLen > 0) and VfsRemoveBySpan(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((tmpBuf)[0]), PtrUInt(Length(tmpBuf))), Int64(0), Int64(nLen), PChar('vfs'#0), 780))) then
+        if ((nLen > 0) and VfsRemoveBySpan(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((tmpBuf)[0]), PtrUInt(Length(tmpBuf))), Int64(0), Int64(nLen), PChar('vfs'#0), 819))) then
         begin
           removed := (removed + 1);
           found := true;
@@ -814,6 +856,592 @@ begin
   Exit(cnt);
 end;
 
+procedure VfsAssocInitDefaults();
+var
+  i: Int32;
+begin
+  VfsAssocCount := 0;
+  for i := 0 to (VFS_MAX_ASSOC - 1) do
+  begin
+    VfsAssocExtLen[i] := 0;
+    VfsAssocApp[i] := 0;
+  end;
+  for i := 0 to 191 do
+  begin
+    VfsAssocExt[i] := 0;
+  end;
+  VfsAssocSetCStr(PChar('dels'#0), VFS_ASSOC_IDE);
+  VfsAssocSetCStr(PChar('s'#0), VFS_ASSOC_IDE);
+  VfsAssocSetCStr(PChar('html'#0), VFS_ASSOC_BROWSER);
+  VfsAssocSetCStr(PChar('htm'#0), VFS_ASSOC_BROWSER);
+  VfsAssocSetCStr(PChar('txt'#0), VFS_ASSOC_NOTES);
+  VfsAssocSetCStr(PChar('log'#0), VFS_ASSOC_NOTES);
+  VfsAssocSetCStr(PChar('cfg'#0), VFS_ASSOC_NOTES);
+  VfsAssocSetCStr(PChar('ini'#0), VFS_ASSOC_NOTES);
+  VfsAssocSetCStr(PChar('svc'#0), VFS_ASSOC_NOTES);
+  VfsAssocSetCStr(PChar('bmp'#0), VFS_ASSOC_IMG);
+  VfsAssocSetCStr(PChar('ppm'#0), VFS_ASSOC_IMG);
+  VfsAssocSetCStr(PChar('wav'#0), VFS_ASSOC_PLAYER);
+  VfsAssocSetCStr(PChar('mel'#0), VFS_ASSOC_PLAYER);
+  VfsAssocSetCStr(PChar('elf'#0), VFS_ASSOC_EXEC);
+  VfsAssocSetCStr(PChar('sobj'#0), VFS_ASSOC_CUTTER);
+  VfsAssocSetCStr(PChar('db'#0), VFS_ASSOC_DB);
+end;
+
+function VfsAssocLoad(): Boolean;
+var
+  pBuf: array[0..23] of UInt8;
+  ioBuf: array[0..511] of UInt8;
+  nodeIdx: Int32;
+  nRead: PtrUInt;
+  ls: Int32;
+  le: Int32;
+  eqPos: Int32;
+  i: Int32;
+  appId: UInt8;
+begin
+  FillChar(pBuf, SizeOf(pBuf), 0);
+  FillChar(ioBuf, SizeOf(ioBuf), 0);
+  VfsFillNameCStr(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), PChar('sys/assoc.db'#0));
+  nodeIdx := VfsFindBySpan(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(12), PChar('vfs'#0), 1001));
+  if (nodeIdx < 0) then
+  begin
+    VfsFillNameCStr(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), PChar('assoc.db'#0));
+    nodeIdx := VfsFindBySpan(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(8), PChar('vfs'#0), 1004));
+  end;
+  if (nodeIdx < 0) then
+  begin
+    Exit(false);
+  end;
+  // unsafe block
+  begin
+    nRead := VfsRead(nodeIdx, 0, PUInt8(PtrUInt(PtrUInt((@ioBuf[0])))), 511);
+  end;
+  if (nRead = 0) then
+  begin
+    Exit(false);
+  end;
+  ls := 0;
+  while (ls < Int32(nRead)) do
+  begin
+    le := ls;
+    while (((le < Int32(nRead)) and (ioBuf[le] <> 10)) and (ioBuf[le] <> 13)) do
+    begin
+      le := (le + 1);
+    end;
+    if (le > ls) then
+    begin
+      eqPos := (- 1);
+      for i := ls to (le - 1) do
+      begin
+        if (ioBuf[i] = 61) then
+        begin
+          eqPos := i;
+          break;
+        end;
+      end;
+      if ((eqPos > ls) and (eqPos < (le - 1))) then
+      begin
+        appId := VfsAssocParseApp(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((ioBuf)[0]), PtrUInt(Length(ioBuf))), Int64((eqPos + 1)), Int64(((le - eqPos) - 1)), PChar('vfs'#0), 1029));
+        if (appId <> VFS_ASSOC_NONE) then
+        begin
+          VfsAssocSet(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((ioBuf)[0]), PtrUInt(Length(ioBuf))), Int64(ls), Int64((eqPos - ls)), PChar('vfs'#0), 1031), appId);
+        end;
+      end;
+    end;
+    ls := (le + 1);
+  end;
+  Exit(true);
+end;
+
+function VfsAssocSave(): Boolean;
+var
+  pBuf: array[0..23] of UInt8;
+  outBuf: array[0..511] of UInt8;
+  pos: Int32;
+  i: Int32;
+  j: Int32;
+  base: Int32;
+  appName: PChar;
+begin
+  FillChar(pBuf, SizeOf(pBuf), 0);
+  FillChar(outBuf, SizeOf(outBuf), 0);
+  appName := nil;
+  pos := 0;
+  for i := 0 to (VfsAssocCount - 1) do
+  begin
+    base := (i * 8);
+    for j := 0 to (Int32(VfsAssocExtLen[i]) - 1) do
+    begin
+      if (pos < 510) then
+      begin
+        outBuf[pos] := VfsAssocExt[(base + j)];
+        pos := (pos + 1);
+      end;
+    end;
+    if (pos < 510) then
+    begin
+      outBuf[pos] := 61;
+      pos := (pos + 1);
+    end;
+    appName := VfsAssocAppName(VfsAssocApp[i]);
+    j := 0;
+    while ((appName[j] <> #0) and (pos < 510)) do
+    begin
+      outBuf[pos] := UInt8(Ord(appName[j]));
+      pos := (pos + 1);
+      j := (j + 1);
+    end;
+    if (pos < 511) then
+    begin
+      outBuf[pos] := 10;
+      pos := (pos + 1);
+    end;
+  end;
+  VfsFillNameCStr(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), PChar('sys'#0));
+  VfsCreateDir(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(3), PChar('vfs'#0), 1068));
+  VfsFillNameCStr(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), PChar('sys/assoc.db'#0));
+  // unsafe block
+  begin
+    Exit((VfsCreateAndWrite(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(12), PChar('vfs'#0), 1072), PUInt8(PtrUInt(PtrUInt((@outBuf[0])))), PtrUInt(pos)) >= 0));
+  end;
+end;
+
+function VfsAssocSet(const extSpan: TDelSafeSpan_UInt8; const appId: UInt8): Boolean;
+var
+  startIdx: Int32;
+  extLen: Int32;
+  i: Int32;
+  j: Int32;
+  same: Boolean;
+  base: Int32;
+begin
+  startIdx := 0;
+  extLen := Int32(extSpan.len);
+  if ((extLen > 0) and (DelSafeSpanAt_UInt8(extSpan, PtrUInt(0), PChar('vfs'#0), 905)^ = 46)) then
+  begin
+    startIdx := 1;
+    extLen := (extLen - 1);
+  end;
+  if (((extLen <= 0) or (extLen > 7)) or (appId = VFS_ASSOC_NONE)) then
+  begin
+    Exit(false);
+  end;
+  for i := 0 to (VfsAssocCount - 1) do
+  begin
+    if (Int32(VfsAssocExtLen[i]) = extLen) then
+    begin
+      base := (i * 8);
+      same := true;
+      for j := 0 to (extLen - 1) do
+      begin
+        if (VfsAssocExt[(base + j)] <> VfsToLower(DelSafeSpanAt_UInt8(extSpan, PtrUInt((startIdx + j)), PChar('vfs'#0), 918)^)) then
+        begin
+          same := false;
+          break;
+        end;
+      end;
+      if same then
+      begin
+        VfsAssocApp[i] := appId;
+        Exit(true);
+      end;
+    end;
+  end;
+  if (VfsAssocCount >= VFS_MAX_ASSOC) then
+  begin
+    Exit(false);
+  end;
+  i := VfsAssocCount;
+  base := (i * 8);
+  for j := 0 to 7 do
+  begin
+    if (j < extLen) then
+    begin
+      VfsAssocExt[(base + j)] := VfsToLower(DelSafeSpanAt_UInt8(extSpan, PtrUInt((startIdx + j)), PChar('vfs'#0), 937)^);
+    end
+    else
+    begin
+      VfsAssocExt[(base + j)] := 0;
+    end;
+  end;
+  VfsAssocExtLen[i] := UInt8(extLen);
+  VfsAssocApp[i] := appId;
+  VfsAssocCount := (VfsAssocCount + 1);
+  Exit(true);
+end;
+
+function VfsAssocLookup(const pathSpan: TDelSafeSpan_UInt8): UInt8;
+var
+  extBuf: array[0..7] of UInt8;
+  extLen: Int32;
+  i: Int32;
+  j: Int32;
+  base: Int32;
+  same: Boolean;
+begin
+  FillChar(extBuf, SizeOf(extBuf), 0);
+  extLen := VfsExtractExt(pathSpan, DelSafeMakeSpan_UInt8(@((extBuf)[0]), PtrUInt(Length(extBuf))));
+  if (extLen <= 0) then
+  begin
+    Exit(VFS_ASSOC_NONE);
+  end;
+  for i := 0 to (VfsAssocCount - 1) do
+  begin
+    if (Int32(VfsAssocExtLen[i]) = extLen) then
+    begin
+      base := (i * 8);
+      same := true;
+      for j := 0 to (extLen - 1) do
+      begin
+        if (VfsAssocExt[(base + j)] <> extBuf[j]) then
+        begin
+          same := false;
+          break;
+        end;
+      end;
+      if same then
+      begin
+        Exit(VfsAssocApp[i]);
+      end;
+    end;
+  end;
+  Exit(VFS_ASSOC_NONE);
+end;
+
+function VfsAssocAppName(const appId: UInt8): PChar;
+begin
+  if (appId = VFS_ASSOC_EXEC) then
+  begin
+    Exit(PChar('exec'#0));
+  end
+  else
+  begin
+    if (appId = VFS_ASSOC_IDE) then
+    begin
+      Exit(PChar('ide'#0));
+    end
+    else
+    begin
+      if (appId = VFS_ASSOC_IMG) then
+      begin
+        Exit(PChar('imgview'#0));
+      end
+      else
+      begin
+        if (appId = VFS_ASSOC_PLAYER) then
+        begin
+          Exit(PChar('player'#0));
+        end
+        else
+        begin
+          if (appId = VFS_ASSOC_BROWSER) then
+          begin
+            Exit(PChar('browser'#0));
+          end
+          else
+          begin
+            if (appId = VFS_ASSOC_NOTES) then
+            begin
+              Exit(PChar('notes'#0));
+            end
+            else
+            begin
+              if (appId = VFS_ASSOC_CUTTER) then
+              begin
+                Exit(PChar('cutter'#0));
+              end
+              else
+              begin
+                if (appId = VFS_ASSOC_DB) then
+                begin
+                  Exit(PChar('db'#0));
+                end;
+              end;
+            end;
+          end;
+        end;
+      end;
+    end;
+  end;
+  Exit(PChar('none'#0));
+end;
+
+function VfsAssocParseApp(const nameSpan: TDelSafeSpan_UInt8): UInt8;
+begin
+  if VfsExtSpanEqCStr(nameSpan, PChar('exec'#0)) then
+  begin
+    Exit(VFS_ASSOC_EXEC);
+  end
+  else
+  begin
+    if VfsExtSpanEqCStr(nameSpan, PChar('ide'#0)) then
+    begin
+      Exit(VFS_ASSOC_IDE);
+    end
+    else
+    begin
+      if VfsExtSpanEqCStr(nameSpan, PChar('imgview'#0)) then
+      begin
+        Exit(VFS_ASSOC_IMG);
+      end
+      else
+      begin
+        if VfsExtSpanEqCStr(nameSpan, PChar('player'#0)) then
+        begin
+          Exit(VFS_ASSOC_PLAYER);
+        end
+        else
+        begin
+          if VfsExtSpanEqCStr(nameSpan, PChar('browser'#0)) then
+          begin
+            Exit(VFS_ASSOC_BROWSER);
+          end
+          else
+          begin
+            if VfsExtSpanEqCStr(nameSpan, PChar('notes'#0)) then
+            begin
+              Exit(VFS_ASSOC_NOTES);
+            end
+            else
+            begin
+              if VfsExtSpanEqCStr(nameSpan, PChar('cutter'#0)) then
+              begin
+                Exit(VFS_ASSOC_CUTTER);
+              end
+              else
+              begin
+                if VfsExtSpanEqCStr(nameSpan, PChar('db'#0)) then
+                begin
+                  Exit(VFS_ASSOC_DB);
+                end;
+              end;
+            end;
+          end;
+        end;
+      end;
+    end;
+  end;
+  Exit(VFS_ASSOC_NONE);
+end;
+
+function VfsAssocGetCount(): Int32;
+begin
+  Exit(VfsAssocCount);
+end;
+
+function VfsAssocGetEntry(const idx: Int32; const outExt: TDelSafeSpan_UInt8; const outAppId: PUInt8): Int32;
+var
+  base: Int32;
+  n: Int32;
+  j: Int32;
+begin
+  if ((idx < 0) or (idx >= VfsAssocCount)) then
+  begin
+    Exit(0);
+  end;
+  base := (idx * 8);
+  n := Int32(VfsAssocExtLen[idx]);
+  if (n > Int32(outExt.len)) then
+  begin
+    n := Int32(outExt.len);
+  end;
+  for j := 0 to (n - 1) do
+  begin
+    DelSafeSpanAt_UInt8(outExt, PtrUInt(j), PChar('vfs'#0), 1154)^ := VfsAssocExt[(base + j)];
+  end;
+  // unsafe block
+  begin
+    if (outAppId <> nil) then
+    begin
+      outAppId^ := VfsAssocApp[idx];
+    end;
+  end;
+  Exit(n);
+end;
+
+function VfsDetectMagic(const nodeIdx: Int32): UInt8;
+var
+  hdr: array[0..63] of UInt8;
+  nRead: PtrUInt;
+  i: Int32;
+  b: UInt8;
+  allAscii: Boolean;
+begin
+  FillChar(hdr, SizeOf(hdr), 0);
+  if ((nodeIdx < 0) or (nodeIdx >= VfsCount)) then
+  begin
+    Exit(VFS_MAGIC_UNKNOWN);
+  end;
+  if VfsIsDir(nodeIdx) then
+  begin
+    Exit(VFS_MAGIC_DIR);
+  end;
+  if (VfsGetNodeSize(nodeIdx) = 0) then
+  begin
+    Exit(VFS_MAGIC_EMPTY);
+  end;
+  // unsafe block
+  begin
+    nRead := VfsRead(nodeIdx, 0, PUInt8(PtrUInt(PtrUInt((@hdr[0])))), 64);
+  end;
+  if (nRead = 0) then
+  begin
+    Exit(VFS_MAGIC_EMPTY);
+  end;
+  if ((((((nRead >= 5) and (hdr[0] = $7F)) and (hdr[1] = 69)) and (hdr[2] = 76)) and (hdr[3] = 70)) and (hdr[4] = 2)) then
+  begin
+    Exit(VFS_MAGIC_ELF64);
+  end;
+  if (((((nRead >= 4) and (hdr[0] = 83)) and (hdr[1] = 79)) and (hdr[2] = 66)) and (hdr[3] = 74)) then
+  begin
+    Exit(VFS_MAGIC_SOBJ);
+  end;
+  if (((nRead >= 2) and (hdr[0] = 66)) and (hdr[1] = 77)) then
+  begin
+    Exit(VFS_MAGIC_BMP);
+  end;
+  if (((nRead >= 2) and (hdr[0] = 80)) and (hdr[1] = 54)) then
+  begin
+    Exit(VFS_MAGIC_PPM);
+  end;
+  if (((((((((nRead >= 12) and (hdr[0] = 82)) and (hdr[1] = 73)) and (hdr[2] = 70)) and (hdr[3] = 70)) and (hdr[8] = 87)) and (hdr[9] = 65)) and (hdr[10] = 86)) and (hdr[11] = 69)) then
+  begin
+    Exit(VFS_MAGIC_WAV);
+  end;
+  if (((nRead >= 3) and (hdr[0] = 60)) and ((((hdr[1] >= 65) and (hdr[1] <= 90)) or ((hdr[1] >= 97) and (hdr[1] <= 122))) or (hdr[1] = 33))) then
+  begin
+    Exit(VFS_MAGIC_HTML);
+  end;
+  allAscii := true;
+  for i := 0 to (Int32(nRead) - 1) do
+  begin
+    b := hdr[i];
+    if (not (((((b >= 32) and (b <= 126)) or (b = 9)) or (b = 10)) or (b = 13))) then
+    begin
+      allAscii := false;
+      break;
+    end;
+  end;
+  if allAscii then
+  begin
+    Exit(VFS_MAGIC_ASCII);
+  end;
+  Exit(VFS_MAGIC_UNKNOWN);
+end;
+
+function VfsMagicName(const kind: UInt8): PChar;
+begin
+  if (kind = VFS_MAGIC_DIR) then
+  begin
+    Exit(PChar('DIR'#0));
+  end
+  else
+  begin
+    if (kind = VFS_MAGIC_EMPTY) then
+    begin
+      Exit(PChar('EMPTY'#0));
+    end
+    else
+    begin
+      if (kind = VFS_MAGIC_ELF64) then
+      begin
+        Exit(PChar('ELF64'#0));
+      end
+      else
+      begin
+        if (kind = VFS_MAGIC_SOBJ) then
+        begin
+          Exit(PChar('SOBJ'#0));
+        end
+        else
+        begin
+          if (kind = VFS_MAGIC_BMP) then
+          begin
+            Exit(PChar('BMP'#0));
+          end
+          else
+          begin
+            if (kind = VFS_MAGIC_PPM) then
+            begin
+              Exit(PChar('PPM'#0));
+            end
+            else
+            begin
+              if (kind = VFS_MAGIC_WAV) then
+              begin
+                Exit(PChar('WAV'#0));
+              end
+              else
+              begin
+                if (kind = VFS_MAGIC_HTML) then
+                begin
+                  Exit(PChar('HTML'#0));
+                end
+                else
+                begin
+                  if (kind = VFS_MAGIC_ASCII) then
+                  begin
+                    Exit(PChar('ASCII'#0));
+                  end;
+                end;
+              end;
+            end;
+          end;
+        end;
+      end;
+    end;
+  end;
+  Exit(PChar('BINARY'#0));
+end;
+
+function VfsIsExtMismatch(const pathSpan: TDelSafeSpan_UInt8; const magicKind: UInt8): Boolean;
+var
+  extBuf: array[0..7] of UInt8;
+  extLen: Int32;
+  extSp: TDelSafeSpan_UInt8;
+  isBinMagic: Boolean;
+begin
+  FillChar(extBuf, SizeOf(extBuf), 0);
+  extSp := Default(TDelSafeSpan_UInt8);
+  if ((magicKind = VFS_MAGIC_DIR) or (magicKind = VFS_MAGIC_EMPTY)) then
+  begin
+    Exit(false);
+  end;
+  extLen := VfsExtractExt(pathSpan, DelSafeMakeSpan_UInt8(@((extBuf)[0]), PtrUInt(Length(extBuf))));
+  if (extLen <= 0) then
+  begin
+    Exit(false);
+  end;
+  extSp := DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((extBuf)[0]), PtrUInt(Length(extBuf))), Int64(0), Int64(extLen), PChar('vfs'#0), 1250);
+  if VfsExtSpanEqCStr(extSp, PChar('elf'#0)) then
+  begin
+    Exit((magicKind <> VFS_MAGIC_ELF64));
+  end;
+  if VfsExtSpanEqCStr(extSp, PChar('sobj'#0)) then
+  begin
+    Exit((magicKind <> VFS_MAGIC_SOBJ));
+  end;
+  if VfsExtSpanEqCStr(extSp, PChar('bmp'#0)) then
+  begin
+    Exit((magicKind <> VFS_MAGIC_BMP));
+  end;
+  if VfsExtSpanEqCStr(extSp, PChar('ppm'#0)) then
+  begin
+    Exit((magicKind <> VFS_MAGIC_PPM));
+  end;
+  if VfsExtSpanEqCStr(extSp, PChar('wav'#0)) then
+  begin
+    Exit((magicKind <> VFS_MAGIC_WAV));
+  end;
+  isBinMagic := (((((magicKind = VFS_MAGIC_ELF64) or (magicKind = VFS_MAGIC_SOBJ)) or (magicKind = VFS_MAGIC_BMP)) or (magicKind = VFS_MAGIC_PPM)) or (magicKind = VFS_MAGIC_WAV));
+  if (isBinMagic and ((((((((((VfsExtSpanEqCStr(extSp, PChar('txt'#0)) or VfsExtSpanEqCStr(extSp, PChar('dels'#0))) or VfsExtSpanEqCStr(extSp, PChar('s'#0))) or VfsExtSpanEqCStr(extSp, PChar('log'#0))) or VfsExtSpanEqCStr(extSp, PChar('cfg'#0))) or VfsExtSpanEqCStr(extSp, PChar('ini'#0))) or VfsExtSpanEqCStr(extSp, PChar('svc'#0))) or VfsExtSpanEqCStr(extSp, PChar('html'#0))) or VfsExtSpanEqCStr(extSp, PChar('htm'#0))) or VfsExtSpanEqCStr(extSp, PChar('db'#0))) or VfsExtSpanEqCStr(extSp, PChar('mel'#0)))) then
+  begin
+    Exit(true);
+  end;
+  Exit(false);
+end;
+
 function VfsSpanEqualsCStr(const sp: TDelSafeSpan_UInt8; const lit: PChar): Boolean;
 var
   litLen: Int32;
@@ -831,7 +1459,7 @@ begin
   i := 0;
   while (i < litLen) do
   begin
-    if (DelSafeSpanAt_UInt8(sp, PtrUInt(i), PChar('vfs'#0), 552)^ <> UInt8(Ord(lit[i]))) then
+    if (DelSafeSpanAt_UInt8(sp, PtrUInt(i), PChar('vfs'#0), 591)^ <> UInt8(Ord(lit[i]))) then
     begin
       Exit(false);
     end;
@@ -857,7 +1485,7 @@ begin
   i := 0;
   while (i < litLen) do
   begin
-    if (DelSafeSpanAt_UInt8(sp, PtrUInt(i), PChar('vfs'#0), 574)^ <> UInt8(Ord(lit[i]))) then
+    if (DelSafeSpanAt_UInt8(sp, PtrUInt(i), PChar('vfs'#0), 613)^ <> UInt8(Ord(lit[i]))) then
     begin
       Exit(false);
     end;
@@ -903,10 +1531,111 @@ begin
   i := 0;
   while ((lit[i] <> #0) and (i < Int32(dst.len))) do
   begin
-    DelSafeSpanAt_UInt8(dst, PtrUInt(i), PChar('vfs'#0), 613)^ := UInt8(Ord(lit[i]));
+    DelSafeSpanAt_UInt8(dst, PtrUInt(i), PChar('vfs'#0), 652)^ := UInt8(Ord(lit[i]));
     i := (i + 1);
   end;
   Exit(i);
+end;
+
+function VfsToLower(const b: UInt8): UInt8;
+begin
+  if ((b >= 65) and (b <= 90)) then
+  begin
+    Exit(UInt8((b + 32)));
+  end;
+  Exit(b);
+end;
+
+function VfsExtSpanEqCStr(const sp: TDelSafeSpan_UInt8; const lit: PChar): Boolean;
+var
+  i: Int32;
+  lLen: Int32;
+begin
+  lLen := 0;
+  while (lit[lLen] <> #0) do
+  begin
+    lLen := (lLen + 1);
+  end;
+  if (Int32(sp.len) <> lLen) then
+  begin
+    Exit(false);
+  end;
+  for i := 0 to (lLen - 1) do
+  begin
+    if (VfsToLower(DelSafeSpanAt_UInt8(sp, PtrUInt(i), PChar('vfs'#0), 848)^) <> VfsToLower(UInt8(Ord(lit[i])))) then
+    begin
+      Exit(false);
+    end;
+  end;
+  Exit(true);
+end;
+
+procedure VfsAssocSetCStr(const extStr: PChar; const appId: UInt8);
+var
+  buf: array[0..7] of UInt8;
+  n: Int32;
+begin
+  FillChar(buf, SizeOf(buf), 0);
+  n := 0;
+  while ((extStr[n] <> #0) and (n < 7)) do
+  begin
+    buf[n] := UInt8(Ord(extStr[n]));
+    n := (n + 1);
+  end;
+  VfsAssocSet(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((buf)[0]), PtrUInt(Length(buf))), Int64(0), Int64(n), PChar('vfs'#0), 891), appId);
+end;
+
+procedure VfsFillNameCStr(const outBuf: TDelSafeSpan_UInt8; const lit: PChar);
+var
+  i: Int32;
+begin
+  i := 0;
+  while ((lit[i] <> #0) and (i < Int32(outBuf.len))) do
+  begin
+    DelSafeSpanAt_UInt8(outBuf, PtrUInt(i), PChar('vfs'#0), 983)^ := UInt8(Ord(lit[i]));
+    i := (i + 1);
+  end;
+end;
+
+function VfsExtractExt(const pathSpan: TDelSafeSpan_UInt8; const outExt: TDelSafeSpan_UInt8): Int32;
+var
+  len: Int32;
+  lastSlash: Int32;
+  lastDot: Int32;
+  i: Int32;
+  n: Int32;
+begin
+  len := Int32(pathSpan.len);
+  lastSlash := (- 1);
+  lastDot := (- 1);
+  for i := 0 to (len - 1) do
+  begin
+    if (DelSafeSpanAt_UInt8(pathSpan, PtrUInt(i), PChar('vfs'#0), 1091)^ = 47) then
+    begin
+      lastSlash := i;
+    end
+    else
+    begin
+      if (DelSafeSpanAt_UInt8(pathSpan, PtrUInt(i), PChar('vfs'#0), 1092)^ = 46) then
+      begin
+        lastDot := i;
+      end;
+    end;
+  end;
+  if ((lastDot <= lastSlash) or (lastDot >= (len - 1))) then
+  begin
+    Exit(0);
+  end;
+  n := ((len - lastDot) - 1);
+  if (n > Int32(outExt.len)) then
+  begin
+    n := Int32(outExt.len);
+  end;
+  for i := 0 to (n - 1) do
+  begin
+    DelSafeSpanAt_UInt8(outExt, PtrUInt(i), PChar('vfs'#0), 1100)^ := VfsToLower(DelSafeSpanAt_UInt8(pathSpan, PtrUInt(((lastDot + 1) + i)), PChar('vfs'#0), 1100)^);
+  end;
+  Exit(n);
 end;
 
 end.

@@ -53,23 +53,25 @@ static inline DelSafeSpan_UInt8 DelSafeSubSpan_UInt8(DelSafeSpan_UInt8 s, int64_
 }
 static inline void DelSafeMemoryFence(void) { __atomic_thread_fence(__ATOMIC_SEQ_CST); }
 
-static bool E1000Present;
-static uintptr_t E1000MmioBase;
-static uint8_t E1000Mac[6];
-static uintptr_t E1000RxRingPhys;
-static uintptr_t E1000TxRingPhys;
-static uintptr_t E1000RxBufs[32];
-static uintptr_t E1000TxBufs[8];
-static uint32_t E1000RxCur;
-static uint32_t E1000TxCur;
-static uint64_t E1000TxCount;
-static uint64_t E1000RxCount;
+static int32_t E1000Count;
+static bool E1000Present[2];
+static uintptr_t E1000MmioBase[2];
+static uint8_t E1000Mac[12];
+static uintptr_t E1000RxRingPhys[2];
+static uintptr_t E1000TxRingPhys[2];
+static uintptr_t E1000RxBufs[64];
+static uintptr_t E1000TxBufs[16];
+static uint32_t E1000RxCur[2];
+static uint32_t E1000TxCur[2];
+static uint64_t E1000TxCount[2];
+static uint64_t E1000RxCount[2];
 static TSpinLock E1000Lock;
 
 static TSpinLock* E1000LockPtr(void);
-static uint32_t E1000ReadReg(uint32_t offset);
-static void E1000WriteReg(uint32_t offset, uint32_t val);
-static uint16_t E1000ReadEeprom(uint8_t addr);
+static uint32_t E1000ReadRegNic(int32_t nicIdx, uint32_t offset);
+static void E1000WriteRegNic(int32_t nicIdx, uint32_t offset, uint32_t val);
+static uint16_t E1000ReadEepromNic(int32_t nicIdx, uint8_t addr);
+static bool E1000InitNic(int32_t nicIdx, int32_t pciIdx);
 
 bool E1000VerifyLayout(void) {
     bool result = {0};
@@ -78,177 +80,68 @@ bool E1000VerifyLayout(void) {
 }
 
 void E1000Init(void) {
+    int32_t n;
     int32_t pciIdx;
     TPciDeviceInfo dev;
-    uintptr_t mmioPhys;
-    uintptr_t pageIdx;
-    uint32_t ral;
-    uint32_t rah;
-    uint16_t w0;
-    uint16_t w1;
-    uint16_t w2;
-    uint32_t i;
-    uintptr_t frame;
-    TE1000RxDesc* desc = NULL;
-    TE1000TxDesc* txDesc = NULL;
-    uint32_t ctrlVal;
+    bool isMatch;
     SpinLockInit(E1000LockPtr());
-    E1000Present = false;
-    E1000MmioBase = 0;
-    E1000RxCur = 0;
-    E1000TxCur = 0;
-    E1000TxCount = 0;
-    E1000RxCount = 0;
-    pciIdx = PciFindByVendorDevice(0x8086, 0x10D3);
-    if ((pciIdx < 0)) {
-        pciIdx = PciFindByVendorDevice(0x8086, 0x100E);
+    E1000Count = 0;
+    for (n = 0; n <= (E1000_MAX_NICS - 1); n++) {
+        E1000Present[n] = false;
+        E1000MmioBase[n] = 0;
+        E1000RxRingPhys[n] = 0;
+        E1000TxRingPhys[n] = 0;
+        E1000RxCur[n] = 0;
+        E1000TxCur[n] = 0;
+        E1000TxCount[n] = 0;
+        E1000RxCount[n] = 0;
     }
-    if ((pciIdx < 0)) {
-        pciIdx = PciFindByClass(0x02, 0x00);
-    }
-    if ((pciIdx < 0)) {
-        return;
-    }
-    // unsafe block
-    {
-        if ((!PciGetDevice(pciIdx, (&(dev))))) {
-            return;
+    for (pciIdx = 0; pciIdx <= (PciGetDeviceCount() - 1); pciIdx++) {
+        if ((E1000Count >= E1000_MAX_NICS)) {
+            break;
         }
-    }
-    PciEnableBusMaster(pciIdx);
-    mmioPhys = ((uintptr_t)((dev.bar0 & ((uint32_t)(0xFFFFFFF0)))));
-    if ((mmioPhys == 0)) {
-        return;
-    }
-    for (pageIdx = 0; pageIdx <= 31; pageIdx++) {
-        if ((!VmmMapPage((mmioPhys + (pageIdx << 12)), (mmioPhys + (pageIdx << 12)), (VMM_PRESENT | VMM_WRITABLE)))) {
-            return;
-        }
-    }
-    E1000MmioBase = mmioPhys;
-    E1000WriteReg(REG_IMC, 0xFFFFFFFF);
-    E1000ReadReg(REG_ICR);
-    ctrlVal = E1000ReadReg(REG_CTRL);
-    E1000WriteReg(REG_CTRL, (ctrlVal | 0x04000000));
-    for (i = 0; i <= 10000; i++) {
-        DelSafeMemoryFence();
-    }
-    ctrlVal = E1000ReadReg(REG_CTRL);
-    E1000WriteReg(REG_CTRL, (ctrlVal | CTRL_SLU));
-    for (i = 0; i <= 127; i++) {
-        E1000WriteReg((REG_MTA + (i << 2)), 0);
-    }
-    ral = E1000ReadReg(REG_RAL0);
-    rah = E1000ReadReg(REG_RAH0);
-    if (((ral != 0) || ((rah & 0xFFFF) != 0))) {
-        E1000Mac[0] = ((uint8_t)((ral & 0xFF)));
-        E1000Mac[1] = ((uint8_t)(((ral >> 8) & 0xFF)));
-        E1000Mac[2] = ((uint8_t)(((ral >> 16) & 0xFF)));
-        E1000Mac[3] = ((uint8_t)(((ral >> 24) & 0xFF)));
-        E1000Mac[4] = ((uint8_t)((rah & 0xFF)));
-        E1000Mac[5] = ((uint8_t)(((rah >> 8) & 0xFF)));
-    } else {
-        w0 = E1000ReadEeprom(0);
-        w1 = E1000ReadEeprom(1);
-        w2 = E1000ReadEeprom(2);
-        E1000Mac[0] = ((uint8_t)((w0 & 0xFF)));
-        E1000Mac[1] = ((uint8_t)(((w0 >> 8) & 0xFF)));
-        E1000Mac[2] = ((uint8_t)((w1 & 0xFF)));
-        E1000Mac[3] = ((uint8_t)(((w1 >> 8) & 0xFF)));
-        E1000Mac[4] = ((uint8_t)((w2 & 0xFF)));
-        E1000Mac[5] = ((uint8_t)(((w2 >> 8) & 0xFF)));
-    }
-    ral = (((((uint32_t)(E1000Mac[0])) | (((uint32_t)(E1000Mac[1])) << 8)) | (((uint32_t)(E1000Mac[2])) << 16)) | (((uint32_t)(E1000Mac[3])) << 24));
-    rah = ((((uint32_t)(E1000Mac[4])) | (((uint32_t)(E1000Mac[5])) << 8)) | ((uint32_t)(0x80000000)));
-    E1000WriteReg(REG_RAL0, ral);
-    E1000WriteReg(REG_RAH0, rah);
-    E1000RxRingPhys = PmmAllocFrame();
-    if ((E1000RxRingPhys == 0)) {
-        return;
-    }
-    i = 0;
-    while ((i < E1000_NUM_RX_DESC)) {
-        frame = PmmAllocFrame();
-        if ((frame == 0)) {
-            return;
-        }
-        E1000RxBufs[i] = frame;
-        E1000RxBufs[(i + 1)] = (frame + E1000_BUF_SIZE);
-        i = (i + 2);
-    }
-    for (i = 0; i <= (E1000_NUM_RX_DESC - 1); i++) {
         // unsafe block
         {
-            desc = ((TE1000RxDesc*)(uintptr_t)((E1000RxRingPhys + (((uintptr_t)(i)) * 16))));
-            (*(desc)).addr = ((uint64_t)(E1000RxBufs[i]));
-            (*(desc)).length = 0;
-            (*(desc)).checksum = 0;
-            (*(desc)).status = 0;
-            (*(desc)).errors = 0;
-            (*(desc)).special = 0;
+            if (PciGetDevice(pciIdx, (&(dev)))) {
+                isMatch = (((dev.vendorId == 0x8086) && ((dev.deviceId == 0x10D3) || (dev.deviceId == 0x100E))) || (((dev.classCode == 0x02) && (dev.subClass == 0x00)) && (dev.vendorId != 0x1AF4)));
+                if (isMatch) {
+                    if (E1000InitNic(E1000Count, pciIdx)) {
+                        E1000Count = (E1000Count + 1);
+                    }
+                }
+            }
         }
     }
-    E1000TxRingPhys = PmmAllocFrame();
-    if ((E1000TxRingPhys == 0)) {
-        return;
-    }
-    i = 0;
-    while ((i < E1000_NUM_TX_DESC)) {
-        frame = PmmAllocFrame();
-        if ((frame == 0)) {
-            return;
-        }
-        E1000TxBufs[i] = frame;
-        E1000TxBufs[(i + 1)] = (frame + E1000_BUF_SIZE);
-        i = (i + 2);
-    }
-    for (i = 0; i <= (E1000_NUM_TX_DESC - 1); i++) {
-        // unsafe block
-        {
-            txDesc = ((TE1000TxDesc*)(uintptr_t)((E1000TxRingPhys + (((uintptr_t)(i)) * 16))));
-            (*(txDesc)).addr = ((uint64_t)(E1000TxBufs[i]));
-            (*(txDesc)).length = 0;
-            (*(txDesc)).cso = 0;
-            (*(txDesc)).cmd = 0;
-            (*(txDesc)).status = 1;
-            (*(txDesc)).css = 0;
-            (*(txDesc)).special = 0;
-        }
-    }
-    E1000WriteReg(REG_RDBAL, ((uint32_t)((E1000RxRingPhys & 0xFFFFFFFF))));
-    E1000WriteReg(REG_RDBAH, ((uint32_t)(((E1000RxRingPhys >> 32) & 0xFFFFFFFF))));
-    E1000WriteReg(REG_RDLEN, ((uint32_t)((E1000_NUM_RX_DESC * 16))));
-    E1000WriteReg(REG_RDH, 0);
-    E1000WriteReg(REG_RDT, ((uint32_t)((E1000_NUM_RX_DESC - 1))));
-    E1000WriteReg(REG_RCTL, RCTL_VAL);
-    E1000WriteReg(REG_TDBAL, ((uint32_t)((E1000TxRingPhys & 0xFFFFFFFF))));
-    E1000WriteReg(REG_TDBAH, ((uint32_t)(((E1000TxRingPhys >> 32) & 0xFFFFFFFF))));
-    E1000WriteReg(REG_TDLEN, ((uint32_t)((E1000_NUM_TX_DESC * 16))));
-    E1000WriteReg(REG_TDH, 0);
-    E1000WriteReg(REG_TDT, 0);
-    E1000WriteReg(REG_TIPG, TIPG_VAL);
-    E1000WriteReg(REG_TCTL, TCTL_VAL);
-    DelSafeMemoryFence();
-    E1000Present = true;
 }
 
-bool E1000IsPresent(void) {
-    bool result = {0};
-    return E1000Present;
+int32_t E1000GetNicCount(void) {
+    int32_t result = {0};
+    return E1000Count;
     return result;
 }
 
-void E1000GetMac(DelSafeSpan_UInt8 outMac) {
+bool E1000IsNicPresent(int32_t nicIdx) {
+    bool result = {0};
+    if (((nicIdx < 0) || (nicIdx >= E1000_MAX_NICS))) {
+        return false;
+    }
+    return E1000Present[nicIdx];
+    return result;
+}
+
+void E1000GetNicMac(int32_t nicIdx, DelSafeSpan_UInt8 outMac) {
     int32_t i;
-    if ((((int32_t)(outMac.len)) < 6)) {
+    int32_t macBase;
+    if ((((nicIdx < 0) || (nicIdx >= E1000_MAX_NICS)) || (((int32_t)(outMac.len)) < 6))) {
         return;
     }
+    macBase = (nicIdx * 6);
     for (i = 0; i <= 5; i++) {
-        (*DelSafeSpanAt_UInt8(outMac, (size_t)(i), "e1000", 337)) = E1000Mac[i];
+        (*DelSafeSpanAt_UInt8(outMac, (size_t)(i), "e1000", 377)) = E1000Mac[(macBase + i)];
     }
 }
 
-bool E1000SendPacket(uintptr_t srcAddr, uintptr_t len) {
+bool E1000SendPacketOn(int32_t nicIdx, uintptr_t srcAddr, uintptr_t len) {
     bool result = {0};
     uintptr_t flags;
     uint32_t idx;
@@ -261,13 +154,18 @@ bool E1000SendPacket(uintptr_t srcAddr, uintptr_t len) {
     uint8_t* d = NULL;
     uint32_t spins;
     bool ok;
-    if (((((!E1000Present) || (srcAddr == 0)) || (len == 0)) || (len > 1514))) {
+    int32_t txBase;
+    if (((nicIdx < 0) || (nicIdx >= E1000_MAX_NICS))) {
+        return false;
+    }
+    if (((((!E1000Present[nicIdx]) || (srcAddr == 0)) || (len == 0)) || (len > 1514))) {
         return false;
     }
     flags = SpinLockAcquireIrqSave(E1000LockPtr());
-    idx = E1000TxCur;
-    bufAddr = E1000TxBufs[idx];
-    descAddr = (E1000TxRingPhys + (((uintptr_t)(idx)) * 16));
+    idx = E1000TxCur[nicIdx];
+    txBase = (nicIdx * E1000_NUM_TX_DESC);
+    bufAddr = E1000TxBufs[(txBase + ((int32_t)(idx)))];
+    descAddr = (E1000TxRingPhys[nicIdx] + (((uintptr_t)(idx)) * 16));
     // unsafe block
     {
         i = 0;
@@ -287,8 +185,8 @@ bool E1000SendPacket(uintptr_t srcAddr, uintptr_t len) {
         (*(desc)).special = 0;
     }
     DelSafeMemoryFence();
-    E1000TxCur = ((idx + 1) % E1000_NUM_TX_DESC);
-    E1000WriteReg(REG_TDT, E1000TxCur);
+    E1000TxCur[nicIdx] = ((idx + 1) % E1000_NUM_TX_DESC);
+    E1000WriteRegNic(nicIdx, REG_TDT, E1000TxCur[nicIdx]);
     ok = false;
     spins = 0;
     while ((spins < 200000)) {
@@ -303,14 +201,14 @@ bool E1000SendPacket(uintptr_t srcAddr, uintptr_t len) {
         spins = (spins + 1);
     }
     if (ok) {
-        E1000TxCount = (E1000TxCount + 1);
+        E1000TxCount[nicIdx] = (E1000TxCount[nicIdx] + 1);
     }
     SpinLockReleaseIrqRestore(E1000LockPtr(), flags);
     return ok;
     return result;
 }
 
-uintptr_t E1000PollRx(uintptr_t dstAddr, uintptr_t maxLen) {
+uintptr_t E1000PollRxOn(int32_t nicIdx, uintptr_t dstAddr, uintptr_t maxLen) {
     uintptr_t result = {0};
     uintptr_t flags;
     uint32_t idx;
@@ -323,12 +221,17 @@ uintptr_t E1000PollRx(uintptr_t dstAddr, uintptr_t maxLen) {
     uintptr_t i;
     uint8_t* s = NULL;
     uint8_t* d = NULL;
-    if ((((!E1000Present) || (dstAddr == 0)) || (maxLen == 0))) {
+    int32_t rxBase;
+    if (((nicIdx < 0) || (nicIdx >= E1000_MAX_NICS))) {
+        return 0;
+    }
+    if ((((!E1000Present[nicIdx]) || (dstAddr == 0)) || (maxLen == 0))) {
         return 0;
     }
     flags = SpinLockAcquireIrqSave(E1000LockPtr());
-    idx = E1000RxCur;
-    descAddr = (E1000RxRingPhys + (((uintptr_t)(idx)) * 16));
+    idx = E1000RxCur[nicIdx];
+    rxBase = (nicIdx * E1000_NUM_RX_DESC);
+    descAddr = (E1000RxRingPhys[nicIdx] + (((uintptr_t)(idx)) * 16));
     // unsafe block
     {
         stPtr = ((uint8_t*)(uintptr_t)((descAddr + 12)));
@@ -342,7 +245,7 @@ uintptr_t E1000PollRx(uintptr_t dstAddr, uintptr_t maxLen) {
         if ((copyLen > maxLen)) {
             copyLen = maxLen;
         }
-        bufAddr = E1000RxBufs[idx];
+        bufAddr = E1000RxBufs[(rxBase + ((int32_t)(idx)))];
         i = 0;
         while ((i < copyLen)) {
             s = ((uint8_t*)(uintptr_t)((bufAddr + i)));
@@ -353,23 +256,63 @@ uintptr_t E1000PollRx(uintptr_t dstAddr, uintptr_t maxLen) {
         ((*(volatile uint8_t*)(stPtr)) = (0));
     }
     DelSafeMemoryFence();
-    E1000WriteReg(REG_RDT, idx);
-    E1000RxCur = ((idx + 1) % E1000_NUM_RX_DESC);
-    E1000RxCount = (E1000RxCount + 1);
+    E1000WriteRegNic(nicIdx, REG_RDT, idx);
+    E1000RxCur[nicIdx] = ((idx + 1) % E1000_NUM_RX_DESC);
+    E1000RxCount[nicIdx] = (E1000RxCount[nicIdx] + 1);
     SpinLockReleaseIrqRestore(E1000LockPtr(), flags);
     return copyLen;
     return result;
 }
 
+uint64_t E1000GetNicTxCount(int32_t nicIdx) {
+    uint64_t result = {0};
+    if (((nicIdx < 0) || (nicIdx >= E1000_MAX_NICS))) {
+        return 0;
+    }
+    return E1000TxCount[nicIdx];
+    return result;
+}
+
+uint64_t E1000GetNicRxCount(int32_t nicIdx) {
+    uint64_t result = {0};
+    if (((nicIdx < 0) || (nicIdx >= E1000_MAX_NICS))) {
+        return 0;
+    }
+    return E1000RxCount[nicIdx];
+    return result;
+}
+
+bool E1000IsPresent(void) {
+    bool result = {0};
+    return E1000IsNicPresent(0);
+    return result;
+}
+
+void E1000GetMac(DelSafeSpan_UInt8 outMac) {
+    E1000GetNicMac(0, outMac);
+}
+
+bool E1000SendPacket(uintptr_t srcAddr, uintptr_t len) {
+    bool result = {0};
+    return E1000SendPacketOn(0, srcAddr, len);
+    return result;
+}
+
+uintptr_t E1000PollRx(uintptr_t dstAddr, uintptr_t maxLen) {
+    uintptr_t result = {0};
+    return E1000PollRxOn(0, dstAddr, maxLen);
+    return result;
+}
+
 uint64_t E1000GetTxCount(void) {
     uint64_t result = {0};
-    return E1000TxCount;
+    return E1000GetNicTxCount(0);
     return result;
 }
 
 uint64_t E1000GetRxCount(void) {
     uint64_t result = {0};
-    return E1000RxCount;
+    return E1000GetNicRxCount(0);
     return result;
 }
 
@@ -384,40 +327,186 @@ static TSpinLock* E1000LockPtr(void) {
     return result;
 }
 
-static uint32_t E1000ReadReg(uint32_t offset) {
+static uint32_t E1000ReadRegNic(int32_t nicIdx, uint32_t offset) {
     uint32_t result = {0};
     uint32_t* p = NULL;
     // unsafe block
     {
-        p = ((uint32_t*)(uintptr_t)((E1000MmioBase + ((uintptr_t)(offset)))));
+        p = ((uint32_t*)(uintptr_t)((E1000MmioBase[nicIdx] + ((uintptr_t)(offset)))));
         return (*(volatile uint32_t*)(p));
     }
     return result;
 }
 
-static void E1000WriteReg(uint32_t offset, uint32_t val) {
+static void E1000WriteRegNic(int32_t nicIdx, uint32_t offset, uint32_t val) {
     uint32_t* p = NULL;
     // unsafe block
     {
-        p = ((uint32_t*)(uintptr_t)((E1000MmioBase + ((uintptr_t)(offset)))));
+        p = ((uint32_t*)(uintptr_t)((E1000MmioBase[nicIdx] + ((uintptr_t)(offset)))));
         ((*(volatile uint32_t*)(p)) = (val));
     }
 }
 
-static uint16_t E1000ReadEeprom(uint8_t addr) {
+static uint16_t E1000ReadEepromNic(int32_t nicIdx, uint8_t addr) {
     uint16_t result = {0};
     uint32_t spins;
     uint32_t tmp;
-    E1000WriteReg(REG_EERD, (1 | (((uint32_t)(addr)) << 8)));
+    E1000WriteRegNic(nicIdx, REG_EERD, (1 | (((uint32_t)(addr)) << 8)));
     spins = 0;
     while ((spins < 100000)) {
-        tmp = E1000ReadReg(REG_EERD);
+        tmp = E1000ReadRegNic(nicIdx, REG_EERD);
         if (((tmp & 0x10) != 0)) {
             return ((uint16_t)(((tmp >> 16) & 0xFFFF)));
         }
         spins = (spins + 1);
     }
     return 0;
+    return result;
+}
+
+static bool E1000InitNic(int32_t nicIdx, int32_t pciIdx) {
+    bool result = {0};
+    TPciDeviceInfo dev;
+    uintptr_t mmioPhys;
+    uintptr_t pageIdx;
+    uint32_t ral;
+    uint32_t rah;
+    uint16_t w0;
+    uint16_t w1;
+    uint16_t w2;
+    uint32_t i;
+    uintptr_t frame;
+    TE1000RxDesc* desc = NULL;
+    TE1000TxDesc* txDesc = NULL;
+    uint32_t ctrlVal;
+    int32_t macBase;
+    int32_t rxBase;
+    int32_t txBase;
+    // unsafe block
+    {
+        if ((!PciGetDevice(pciIdx, (&(dev))))) {
+            return false;
+        }
+    }
+    PciEnableBusMaster(pciIdx);
+    mmioPhys = ((uintptr_t)((dev.bar0 & ((uint32_t)(0xFFFFFFF0)))));
+    if ((mmioPhys == 0)) {
+        return false;
+    }
+    for (pageIdx = 0; pageIdx <= 31; pageIdx++) {
+        if ((!VmmMapPage((mmioPhys + (pageIdx << 12)), (mmioPhys + (pageIdx << 12)), (VMM_PRESENT | VMM_WRITABLE)))) {
+            return false;
+        }
+    }
+    E1000MmioBase[nicIdx] = mmioPhys;
+    E1000WriteRegNic(nicIdx, REG_IMC, 0xFFFFFFFF);
+    E1000ReadRegNic(nicIdx, REG_ICR);
+    ctrlVal = E1000ReadRegNic(nicIdx, REG_CTRL);
+    E1000WriteRegNic(nicIdx, REG_CTRL, (ctrlVal | 0x04000000));
+    for (i = 0; i <= 10000; i++) {
+        DelSafeMemoryFence();
+    }
+    ctrlVal = E1000ReadRegNic(nicIdx, REG_CTRL);
+    E1000WriteRegNic(nicIdx, REG_CTRL, (ctrlVal | CTRL_SLU));
+    for (i = 0; i <= 127; i++) {
+        E1000WriteRegNic(nicIdx, (REG_MTA + (i << 2)), 0);
+    }
+    macBase = (nicIdx * 6);
+    ral = E1000ReadRegNic(nicIdx, REG_RAL0);
+    rah = E1000ReadRegNic(nicIdx, REG_RAH0);
+    if (((ral != 0) || ((rah & 0xFFFF) != 0))) {
+        E1000Mac[(macBase + 0)] = ((uint8_t)((ral & 0xFF)));
+        E1000Mac[(macBase + 1)] = ((uint8_t)(((ral >> 8) & 0xFF)));
+        E1000Mac[(macBase + 2)] = ((uint8_t)(((ral >> 16) & 0xFF)));
+        E1000Mac[(macBase + 3)] = ((uint8_t)(((ral >> 24) & 0xFF)));
+        E1000Mac[(macBase + 4)] = ((uint8_t)((rah & 0xFF)));
+        E1000Mac[(macBase + 5)] = ((uint8_t)(((rah >> 8) & 0xFF)));
+    } else {
+        w0 = E1000ReadEepromNic(nicIdx, 0);
+        w1 = E1000ReadEepromNic(nicIdx, 1);
+        w2 = E1000ReadEepromNic(nicIdx, 2);
+        E1000Mac[(macBase + 0)] = ((uint8_t)((w0 & 0xFF)));
+        E1000Mac[(macBase + 1)] = ((uint8_t)(((w0 >> 8) & 0xFF)));
+        E1000Mac[(macBase + 2)] = ((uint8_t)((w1 & 0xFF)));
+        E1000Mac[(macBase + 3)] = ((uint8_t)(((w1 >> 8) & 0xFF)));
+        E1000Mac[(macBase + 4)] = ((uint8_t)((w2 & 0xFF)));
+        E1000Mac[(macBase + 5)] = ((uint8_t)(((w2 >> 8) & 0xFF)));
+    }
+    ral = (((((uint32_t)(E1000Mac[(macBase + 0)])) | (((uint32_t)(E1000Mac[(macBase + 1)])) << 8)) | (((uint32_t)(E1000Mac[(macBase + 2)])) << 16)) | (((uint32_t)(E1000Mac[(macBase + 3)])) << 24));
+    rah = ((((uint32_t)(E1000Mac[(macBase + 4)])) | (((uint32_t)(E1000Mac[(macBase + 5)])) << 8)) | ((uint32_t)(0x80000000)));
+    E1000WriteRegNic(nicIdx, REG_RAL0, ral);
+    E1000WriteRegNic(nicIdx, REG_RAH0, rah);
+    rxBase = (nicIdx * E1000_NUM_RX_DESC);
+    txBase = (nicIdx * E1000_NUM_TX_DESC);
+    E1000RxRingPhys[nicIdx] = PmmAllocFrame();
+    if ((E1000RxRingPhys[nicIdx] == 0)) {
+        return false;
+    }
+    i = 0;
+    while ((i < E1000_NUM_RX_DESC)) {
+        frame = PmmAllocFrame();
+        if ((frame == 0)) {
+            return false;
+        }
+        E1000RxBufs[(rxBase + ((int32_t)(i)))] = frame;
+        E1000RxBufs[((rxBase + ((int32_t)(i))) + 1)] = (frame + E1000_BUF_SIZE);
+        i = (i + 2);
+    }
+    for (i = 0; i <= (E1000_NUM_RX_DESC - 1); i++) {
+        // unsafe block
+        {
+            desc = ((TE1000RxDesc*)(uintptr_t)((E1000RxRingPhys[nicIdx] + (((uintptr_t)(i)) * 16))));
+            (*(desc)).addr = ((uint64_t)(E1000RxBufs[(rxBase + ((int32_t)(i)))]));
+            (*(desc)).length = 0;
+            (*(desc)).checksum = 0;
+            (*(desc)).status = 0;
+            (*(desc)).errors = 0;
+            (*(desc)).special = 0;
+        }
+    }
+    E1000TxRingPhys[nicIdx] = PmmAllocFrame();
+    if ((E1000TxRingPhys[nicIdx] == 0)) {
+        return false;
+    }
+    i = 0;
+    while ((i < E1000_NUM_TX_DESC)) {
+        frame = PmmAllocFrame();
+        if ((frame == 0)) {
+            return false;
+        }
+        E1000TxBufs[(txBase + ((int32_t)(i)))] = frame;
+        E1000TxBufs[((txBase + ((int32_t)(i))) + 1)] = (frame + E1000_BUF_SIZE);
+        i = (i + 2);
+    }
+    for (i = 0; i <= (E1000_NUM_TX_DESC - 1); i++) {
+        // unsafe block
+        {
+            txDesc = ((TE1000TxDesc*)(uintptr_t)((E1000TxRingPhys[nicIdx] + (((uintptr_t)(i)) * 16))));
+            (*(txDesc)).addr = ((uint64_t)(E1000TxBufs[(txBase + ((int32_t)(i)))]));
+            (*(txDesc)).length = 0;
+            (*(txDesc)).cso = 0;
+            (*(txDesc)).cmd = 0;
+            (*(txDesc)).status = 1;
+            (*(txDesc)).css = 0;
+            (*(txDesc)).special = 0;
+        }
+    }
+    E1000WriteRegNic(nicIdx, REG_RDBAL, ((uint32_t)((E1000RxRingPhys[nicIdx] & 0xFFFFFFFF))));
+    E1000WriteRegNic(nicIdx, REG_RDBAH, ((uint32_t)(((E1000RxRingPhys[nicIdx] >> 32) & 0xFFFFFFFF))));
+    E1000WriteRegNic(nicIdx, REG_RDLEN, ((uint32_t)((E1000_NUM_RX_DESC * 16))));
+    E1000WriteRegNic(nicIdx, REG_RDH, 0);
+    E1000WriteRegNic(nicIdx, REG_RDT, ((uint32_t)((E1000_NUM_RX_DESC - 1))));
+    E1000WriteRegNic(nicIdx, REG_RCTL, RCTL_VAL);
+    E1000WriteRegNic(nicIdx, REG_TDBAL, ((uint32_t)((E1000TxRingPhys[nicIdx] & 0xFFFFFFFF))));
+    E1000WriteRegNic(nicIdx, REG_TDBAH, ((uint32_t)(((E1000TxRingPhys[nicIdx] >> 32) & 0xFFFFFFFF))));
+    E1000WriteRegNic(nicIdx, REG_TDLEN, ((uint32_t)((E1000_NUM_TX_DESC * 16))));
+    E1000WriteRegNic(nicIdx, REG_TDH, 0);
+    E1000WriteRegNic(nicIdx, REG_TDT, 0);
+    E1000WriteRegNic(nicIdx, REG_TIPG, TIPG_VAL);
+    E1000WriteRegNic(nicIdx, REG_TCTL, TCTL_VAL);
+    DelSafeMemoryFence();
+    E1000Present[nicIdx] = true;
+    return true;
     return result;
 }
 

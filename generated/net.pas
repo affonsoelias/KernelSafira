@@ -17,6 +17,10 @@ const
   IP_PROTO_UDP = 17;
   ICMP_ECHO_REQ = 8;
   ICMP_ECHO_REP = 0;
+  NET_ROLE_DEFAULT = 0;
+  NET_ROLE_RED = 1;
+  NET_ROLE_BLUE = 2;
+  NET_ROLE_ROUTER = 3;
 
 type
   PEthHeader = ^TEthHeader;
@@ -95,8 +99,21 @@ function NetVerifyLayouts(): Boolean;
 procedure NetInit();
 function NetIsReady(): Boolean;
 procedure NetGetIp(const outIp: TDelSafeSpan_UInt8);
+procedure NetGetMask(const outMask: TDelSafeSpan_UInt8);
 procedure NetGetGateway(const outGw: TDelSafeSpan_UInt8);
 procedure NetGetDnsServer(const outDns: TDelSafeSpan_UInt8);
+procedure NetGetNicIp(const nicIdx: Int32; const outIp: TDelSafeSpan_UInt8);
+procedure NetGetNicMask(const nicIdx: Int32; const outMask: TDelSafeSpan_UInt8);
+procedure NetApplyCmdline(const cmdSpan: TDelSafeSpan_UInt8);
+function NetGetRole(): UInt8;
+function NetGetRoleName(): PChar;
+procedure NetSetForwarding(const en: Boolean);
+function NetIsForwarding(): Boolean;
+function NetGetFwdCount(): UInt64;
+function NetGetFwdDropped(): UInt64;
+function NetSelectOutNic(const dst0: UInt8; const dst1: UInt8; const dst2: UInt8; const dst3: UInt8): Int32;
+function NetForwardIpv4Frame(const inNic: Int32; const frameAddr: PtrUInt; const frameLen: Int32): Int32;
+function NetRouterPollOnce(): Int32;
 function NetIsSameSubnet(const ip0: UInt8; const ip1: UInt8; const ip2: UInt8; const ip3: UInt8): Boolean;
 function NetParseIpv4(const sp: TDelSafeSpan_UInt8; const outIp: TDelSafeSpan_UInt8): Boolean;
 function NetResolveArp(const ip0: UInt8; const ip1: UInt8; const ip2: UInt8; const ip3: UInt8; const outMac: TDelSafeSpan_UInt8): Boolean;
@@ -112,13 +129,14 @@ function NetPingTtl(const ip0: UInt8; const ip1: UInt8; const ip2: UInt8; const 
 implementation
 
 const
-  ARP_CACHE_SIZE = 4;
+  ARP_CACHE_SIZE = 8;
 
 type
   PArpCacheEntry = ^TArpCacheEntry;
   PTArpCacheEntry = ^TArpCacheEntry;
   TArpCacheEntry = record
     valid: Boolean;
+    nicIdx: Int32;
     ip: array[0..3] of UInt8;
     mac: array[0..5] of UInt8;
   end;
@@ -128,10 +146,17 @@ var
   NetReady: Boolean;
   LocalMac: array[0..5] of UInt8;
   LocalIp: array[0..3] of UInt8;
+  NicMacs: array[0..11] of UInt8;
+  NicIps: array[0..7] of UInt8;
+  NicMasks: array[0..7] of UInt8;
+  NetRole: UInt8;
+  NetForwarding: Boolean;
+  NetFwdCount: UInt64;
+  NetFwdDropped: UInt64;
   GatewayIp: array[0..3] of UInt8;
   DnsServerIp: array[0..3] of UInt8;
   NextIpIdent: UInt16;
-  ArpCache: array[0..3] of TArpCacheEntry;
+  ArpCache: array[0..7] of TArpCacheEntry;
   TxFrameBuf: array[0..1535] of UInt8;
   RxFrameBuf: array[0..1535] of UInt8;
   UdpTxBuf: array[0..1479] of UInt8;
@@ -141,9 +166,13 @@ procedure DelSafePanic(const msg: PChar; const file_name: PChar; const line: Int
 
 function Htons(const v: UInt16): UInt16; forward;
 function Ntohs(const v: UInt16): UInt16; forward;
+function NetSpanEqCStr(const sp: TDelSafeSpan_UInt8; const lit: PChar): Boolean; forward;
+function ArpCacheLookupOn(const nicIdx: Int32; const ip0: UInt8; const ip1: UInt8; const ip2: UInt8; const ip3: UInt8; const outMac: TDelSafeSpan_UInt8): Boolean; forward;
 function ArpCacheLookup(const ip0: UInt8; const ip1: UInt8; const ip2: UInt8; const ip3: UInt8; const outMac: TDelSafeSpan_UInt8): Boolean; forward;
+procedure ArpCacheStoreOn(const nicIdx: Int32; const ip0: UInt8; const ip1: UInt8; const ip2: UInt8; const ip3: UInt8; const macAddr: PtrUInt); forward;
 procedure ArpCacheStore(const ip0: UInt8; const ip1: UInt8; const ip2: UInt8; const ip3: UInt8; const macAddr: PtrUInt); forward;
-procedure NetSendArpReply(const dstMacAddr: PtrUInt; const dstIp0: UInt8; const dstIp1: UInt8; const dstIp2: UInt8; const dstIp3: UInt8); forward;
+procedure NetSendArpReplyOn(const nicIdx: Int32; const dstMacAddr: PtrUInt; const dstIp0: UInt8; const dstIp1: UInt8; const dstIp2: UInt8; const dstIp3: UInt8); forward;
+procedure NetProcessIncomingArpOn(const nicIdx: Int32; const rxLen: PtrUInt); forward;
 procedure NetProcessIncomingArp(const rxLen: PtrUInt); forward;
 
 function IcmpHeader(const A_icmpType: UInt8; const A_code: UInt8; const A_checksum: UInt16; const A_ident: UInt16; const A_seq: UInt16): TIcmpHeader;
@@ -285,17 +314,34 @@ end;
 procedure NetInit();
 var
   i: Int32;
+  macTmp: array[0..5] of UInt8;
 begin
+  FillChar(macTmp, SizeOf(macTmp), 0);
   NetReady := false;
-  if (not E1000IsPresent()) then
-  begin
-    Exit;
-  end;
-  E1000GetMac(DelSafeMakeSpan_UInt8(@((LocalMac)[0]), PtrUInt(Length(LocalMac))));
+  NetRole := NET_ROLE_DEFAULT;
+  NetForwarding := false;
+  NetFwdCount := 0;
+  NetFwdDropped := 0;
   LocalIp[0] := 10;
   LocalIp[1] := 0;
   LocalIp[2] := 2;
   LocalIp[3] := 15;
+  NicIps[0] := 10;
+  NicIps[1] := 0;
+  NicIps[2] := 2;
+  NicIps[3] := 15;
+  NicMasks[0] := 255;
+  NicMasks[1] := 255;
+  NicMasks[2] := 255;
+  NicMasks[3] := 0;
+  NicIps[4] := 0;
+  NicIps[5] := 0;
+  NicIps[6] := 0;
+  NicIps[7] := 0;
+  NicMasks[4] := 255;
+  NicMasks[5] := 255;
+  NicMasks[6] := 255;
+  NicMasks[7] := 0;
   GatewayIp[0] := 10;
   GatewayIp[1] := 0;
   GatewayIp[2] := 2;
@@ -305,9 +351,31 @@ begin
   DnsServerIp[2] := 2;
   DnsServerIp[3] := 3;
   NextIpIdent := 1;
+  for i := 0 to 11 do
+  begin
+    NicMacs[i] := 0;
+  end;
   for i := 0 to (ARP_CACHE_SIZE - 1) do
   begin
     ArpCache[i].valid := false;
+    ArpCache[i].nicIdx := 0;
+  end;
+  if (not E1000IsPresent()) then
+  begin
+    Exit;
+  end;
+  E1000GetMac(DelSafeMakeSpan_UInt8(@((LocalMac)[0]), PtrUInt(Length(LocalMac))));
+  for i := 0 to 5 do
+  begin
+    NicMacs[i] := LocalMac[i];
+  end;
+  if E1000IsNicPresent(1) then
+  begin
+    E1000GetNicMac(1, DelSafeMakeSpan_UInt8(@((macTmp)[0]), PtrUInt(Length(macTmp))));
+    for i := 0 to 5 do
+    begin
+      NicMacs[(6 + i)] := macTmp[i];
+    end;
   end;
   NetReady := true;
 end;
@@ -327,7 +395,21 @@ begin
   end;
   for i := 0 to 3 do
   begin
-    DelSafeSpanAt_UInt8(outIp, PtrUInt(i), PChar('net'#0), 279)^ := LocalIp[i];
+    DelSafeSpanAt_UInt8(outIp, PtrUInt(i), PChar('net'#0), 310)^ := LocalIp[i];
+  end;
+end;
+
+procedure NetGetMask(const outMask: TDelSafeSpan_UInt8);
+var
+  i: Int32;
+begin
+  if (Int32(outMask.len) < 4) then
+  begin
+    Exit;
+  end;
+  for i := 0 to 3 do
+  begin
+    DelSafeSpanAt_UInt8(outMask, PtrUInt(i), PChar('net'#0), 343)^ := NicMasks[i];
   end;
 end;
 
@@ -341,7 +423,7 @@ begin
   end;
   for i := 0 to 3 do
   begin
-    DelSafeSpanAt_UInt8(outGw, PtrUInt(i), PChar('net'#0), 291)^ := GatewayIp[i];
+    DelSafeSpanAt_UInt8(outGw, PtrUInt(i), PChar('net'#0), 322)^ := GatewayIp[i];
   end;
 end;
 
@@ -355,16 +437,418 @@ begin
   end;
   for i := 0 to 3 do
   begin
-    DelSafeSpanAt_UInt8(outDns, PtrUInt(i), PChar('net'#0), 303)^ := DnsServerIp[i];
+    DelSafeSpanAt_UInt8(outDns, PtrUInt(i), PChar('net'#0), 334)^ := DnsServerIp[i];
   end;
 end;
 
-function NetIsSameSubnet(const ip0: UInt8; const ip1: UInt8; const ip2: UInt8; const ip3: UInt8): Boolean;
+procedure NetGetNicIp(const nicIdx: Int32; const outIp: TDelSafeSpan_UInt8);
 var
-  unusedLast: UInt8;
+  i: Int32;
+  base: Int32;
 begin
-  unusedLast := ip3;
-  Exit(((((ip0 = LocalIp[0]) and (ip1 = LocalIp[1])) and (ip2 = LocalIp[2])) and (unusedLast <= 255)));
+  if (((nicIdx < 0) or (nicIdx > 1)) or (Int32(outIp.len) < 4)) then
+  begin
+    Exit;
+  end;
+  base := (nicIdx * 4);
+  for i := 0 to 3 do
+  begin
+    DelSafeSpanAt_UInt8(outIp, PtrUInt(i), PChar('net'#0), 353)^ := NicIps[(base + i)];
+  end;
+end;
+
+procedure NetGetNicMask(const nicIdx: Int32; const outMask: TDelSafeSpan_UInt8);
+var
+  i: Int32;
+  base: Int32;
+begin
+  if (((nicIdx < 0) or (nicIdx > 1)) or (Int32(outMask.len) < 4)) then
+  begin
+    Exit;
+  end;
+  base := (nicIdx * 4);
+  for i := 0 to 3 do
+  begin
+    DelSafeSpanAt_UInt8(outMask, PtrUInt(i), PChar('net'#0), 363)^ := NicMasks[(base + i)];
+  end;
+end;
+
+procedure NetApplyCmdline(const cmdSpan: TDelSafeSpan_UInt8);
+var
+  len: Int32;
+  pos: Int32;
+  tStart: Int32;
+  tEnd: Int32;
+  eqPos: Int32;
+  kSpan: TDelSafeSpan_UInt8;
+  vSpan: TDelSafeSpan_UInt8;
+  parsed: array[0..3] of UInt8;
+  i: Int32;
+begin
+  kSpan := Default(TDelSafeSpan_UInt8);
+  vSpan := Default(TDelSafeSpan_UInt8);
+  FillChar(parsed, SizeOf(parsed), 0);
+  len := Int32(cmdSpan.len);
+  pos := 0;
+  while (pos < len) do
+  begin
+    while ((pos < len) and ((DelSafeSpanAt_UInt8(cmdSpan, PtrUInt(pos), PChar('net'#0), 395)^ = 32) or (DelSafeSpanAt_UInt8(cmdSpan, PtrUInt(pos), PChar('net'#0), 395)^ = 9))) do
+    begin
+      pos := (pos + 1);
+    end;
+    if (pos >= len) then
+    begin
+      break;
+    end;
+    tStart := pos;
+    while (((pos < len) and (DelSafeSpanAt_UInt8(cmdSpan, PtrUInt(pos), PChar('net'#0), 398)^ <> 32)) and (DelSafeSpanAt_UInt8(cmdSpan, PtrUInt(pos), PChar('net'#0), 398)^ <> 9)) do
+    begin
+      pos := (pos + 1);
+    end;
+    tEnd := pos;
+    eqPos := (- 1);
+    for i := tStart to (tEnd - 1) do
+    begin
+      if (DelSafeSpanAt_UInt8(cmdSpan, PtrUInt(i), PChar('net'#0), 402)^ = 61) then
+      begin
+        eqPos := i;
+        break;
+      end;
+    end;
+    if ((eqPos > tStart) and (eqPos < (tEnd - 1))) then
+    begin
+      kSpan := DelSafeSubSpan_UInt8(cmdSpan, Int64(tStart), Int64((eqPos - tStart)), PChar('net'#0), 405);
+      vSpan := DelSafeSubSpan_UInt8(cmdSpan, Int64((eqPos + 1)), Int64(((tEnd - eqPos) - 1)), PChar('net'#0), 406);
+      if NetSpanEqCStr(kSpan, PChar('ip'#0)) then
+      begin
+        if NetParseIpv4(vSpan, DelSafeMakeSpan_UInt8(@((parsed)[0]), PtrUInt(Length(parsed)))) then
+        begin
+          for i := 0 to 3 do
+          begin
+            LocalIp[i] := parsed[i];
+            NicIps[i] := parsed[i];
+          end;
+        end;
+      end
+      else
+      begin
+        if NetSpanEqCStr(kSpan, PChar('mask'#0)) then
+        begin
+          if NetParseIpv4(vSpan, DelSafeMakeSpan_UInt8(@((parsed)[0]), PtrUInt(Length(parsed)))) then
+          begin
+            for i := 0 to 3 do
+            begin
+              NicMasks[i] := parsed[i];
+            end;
+          end;
+        end
+        else
+        begin
+          if NetSpanEqCStr(kSpan, PChar('gw'#0)) then
+          begin
+            if NetParseIpv4(vSpan, DelSafeMakeSpan_UInt8(@((parsed)[0]), PtrUInt(Length(parsed)))) then
+            begin
+              for i := 0 to 3 do
+              begin
+                GatewayIp[i] := parsed[i];
+              end;
+            end;
+          end
+          else
+          begin
+            if NetSpanEqCStr(kSpan, PChar('dns'#0)) then
+            begin
+              if NetParseIpv4(vSpan, DelSafeMakeSpan_UInt8(@((parsed)[0]), PtrUInt(Length(parsed)))) then
+              begin
+                for i := 0 to 3 do
+                begin
+                  DnsServerIp[i] := parsed[i];
+                end;
+              end;
+            end
+            else
+            begin
+              if NetSpanEqCStr(kSpan, PChar('ip1'#0)) then
+              begin
+                if NetParseIpv4(vSpan, DelSafeMakeSpan_UInt8(@((parsed)[0]), PtrUInt(Length(parsed)))) then
+                begin
+                  for i := 0 to 3 do
+                  begin
+                    NicIps[(4 + i)] := parsed[i];
+                  end;
+                end;
+              end
+              else
+              begin
+                if NetSpanEqCStr(kSpan, PChar('mask1'#0)) then
+                begin
+                  if NetParseIpv4(vSpan, DelSafeMakeSpan_UInt8(@((parsed)[0]), PtrUInt(Length(parsed)))) then
+                  begin
+                    for i := 0 to 3 do
+                    begin
+                      NicMasks[(4 + i)] := parsed[i];
+                    end;
+                  end;
+                end
+                else
+                begin
+                  if NetSpanEqCStr(kSpan, PChar('role'#0)) then
+                  begin
+                    if NetSpanEqCStr(vSpan, PChar('red'#0)) then
+                    begin
+                      NetRole := NET_ROLE_RED;
+                    end
+                    else
+                    begin
+                      if NetSpanEqCStr(vSpan, PChar('blue'#0)) then
+                      begin
+                        NetRole := NET_ROLE_BLUE;
+                      end
+                      else
+                      begin
+                        if NetSpanEqCStr(vSpan, PChar('router'#0)) then
+                        begin
+                          NetRole := NET_ROLE_ROUTER;
+                          NetForwarding := true;
+                        end;
+                      end;
+                    end;
+                  end
+                  else
+                  begin
+                    if NetSpanEqCStr(kSpan, PChar('fwd'#0)) then
+                    begin
+                      if NetSpanEqCStr(vSpan, PChar('1'#0)) then
+                      begin
+                        NetForwarding := true;
+                      end
+                      else
+                      begin
+                        if NetSpanEqCStr(vSpan, PChar('0'#0)) then
+                        begin
+                          NetForwarding := false;
+                        end;
+                      end;
+                    end;
+                  end;
+                end;
+              end;
+            end;
+          end;
+        end;
+      end;
+    end;
+  end;
+end;
+
+function NetGetRole(): UInt8;
+begin
+  Exit(NetRole);
+end;
+
+function NetGetRoleName(): PChar;
+begin
+  if (NetRole = NET_ROLE_RED) then
+  begin
+    Exit(PChar('red'#0));
+  end
+  else
+  begin
+    if (NetRole = NET_ROLE_BLUE) then
+    begin
+      Exit(PChar('blue'#0));
+    end
+    else
+    begin
+      if (NetRole = NET_ROLE_ROUTER) then
+      begin
+        Exit(PChar('router'#0));
+      end;
+    end;
+  end;
+  Exit(PChar('default'#0));
+end;
+
+procedure NetSetForwarding(const en: Boolean);
+begin
+  NetForwarding := en;
+end;
+
+function NetIsForwarding(): Boolean;
+begin
+  Exit(NetForwarding);
+end;
+
+function NetGetFwdCount(): UInt64;
+begin
+  Exit(NetFwdCount);
+end;
+
+function NetGetFwdDropped(): UInt64;
+begin
+  Exit(NetFwdDropped);
+end;
+
+function NetSelectOutNic(const dst0: UInt8; const dst1: UInt8; const dst2: UInt8; const dst3: UInt8): Int32;
+begin
+  if ((((NicIps[4] <> 0) or (NicIps[5] <> 0)) or (NicIps[6] <> 0)) or (NicIps[7] <> 0)) then
+  begin
+    if (((((dst0 and NicMasks[4]) = (NicIps[4] and NicMasks[4])) and ((dst1 and NicMasks[5]) = (NicIps[5] and NicMasks[5]))) and ((dst2 and NicMasks[6]) = (NicIps[6] and NicMasks[6]))) and ((dst3 and NicMasks[7]) = (NicIps[7] and NicMasks[7]))) then
+    begin
+      Exit(1);
+    end;
+  end;
+  Exit(0);
+end;
+
+function NetForwardIpv4Frame(const inNic: Int32; const frameAddr: PtrUInt; const frameLen: Int32): Int32;
+var
+  eth: PTEthHeader;
+  ip: PTIpv4Header;
+  ihl: Int32;
+  dstPort: UInt16;
+  srcPort: UInt16;
+  outNic: Int32;
+  pHi: PUInt8;
+  pLo: PUInt8;
+  nextMac: array[0..5] of UInt8;
+  i: Int32;
+  macBase: Int32;
+  isMine: Boolean;
+begin
+  eth := nil;
+  ip := nil;
+  pHi := nil;
+  pLo := nil;
+  FillChar(nextMac, SizeOf(nextMac), 0);
+  if (((frameAddr = 0) or (frameLen < 34)) or (frameLen > 1514)) then
+  begin
+    Exit(0);
+  end;
+  // unsafe block
+  begin
+    eth := PTEthHeader(PtrUInt(frameAddr));
+    if (Ntohs(eth^.ethType) <> ETH_TYPE_IPV4) then
+    begin
+      Exit(0);
+    end;
+    ip := PTIpv4Header(PtrUInt((frameAddr + 14)));
+    ihl := (Int32((ip^.verIhl and $0F)) * 4);
+    if ((ihl < 20) or ((14 + ihl) > frameLen)) then
+    begin
+      Exit(0);
+    end;
+    isMine := (((((ip^.dstIp[0] = NicIps[0]) and (ip^.dstIp[1] = NicIps[1])) and (ip^.dstIp[2] = NicIps[2])) and (ip^.dstIp[3] = NicIps[3])) or ((((((NicIps[4] <> 0) or (NicIps[5] <> 0)) and (ip^.dstIp[0] = NicIps[4])) and (ip^.dstIp[1] = NicIps[5])) and (ip^.dstIp[2] = NicIps[6])) and (ip^.dstIp[3] = NicIps[7])));
+    if isMine then
+    begin
+      Exit(0);
+    end;
+    if (ip^.ttl <= 1) then
+    begin
+      NetFwdDropped := (NetFwdDropped + 1);
+      Exit(0);
+    end;
+    srcPort := 0;
+    dstPort := 0;
+    if (((ip^.proto = IP_PROTO_TCP) or (ip^.proto = IP_PROTO_UDP)) and (frameLen >= ((14 + ihl) + 4))) then
+    begin
+      pHi := PUInt8(PtrUInt((frameAddr + PtrUInt((14 + ihl)))));
+      pLo := PUInt8(PtrUInt((frameAddr + PtrUInt(((14 + ihl) + 1)))));
+      srcPort := UInt16(((UInt16(pHi^) shl 8) or UInt16(pLo^)));
+      pHi := PUInt8(PtrUInt((frameAddr + PtrUInt(((14 + ihl) + 2)))));
+      pLo := PUInt8(PtrUInt((frameAddr + PtrUInt(((14 + ihl) + 3)))));
+      dstPort := UInt16(((UInt16(pHi^) shl 8) or UInt16(pLo^)));
+    end;
+    if (not FwCheckPacket(FW_DIR_FWD, ip^.proto, ip^.dstIp[0], ip^.dstIp[1], ip^.dstIp[2], ip^.dstIp[3], dstPort)) then
+    begin
+      NetFwdDropped := (NetFwdDropped + 1);
+      Exit((- 1));
+    end;
+    ip^.ttl := (ip^.ttl - 1);
+    ip^.checksum := 0;
+    ip^.checksum := NetChecksum16((frameAddr + 14), ihl);
+    outNic := NetSelectOutNic(ip^.dstIp[0], ip^.dstIp[1], ip^.dstIp[2], ip^.dstIp[3]);
+    if ((outNic = inNic) and ((NicIps[4] <> 0) or (NicIps[5] <> 0))) then
+    begin
+      outNic := (1 - inNic);
+    end;
+    if (outNic = inNic) then
+    begin
+      NetFwdDropped := (NetFwdDropped + 1);
+      Exit(0);
+    end;
+    FwRecordCapture(FW_DIR_FWD, ip^.proto, 0, ip^.ttl, ip^.srcIp[0], ip^.srcIp[1], ip^.srcIp[2], ip^.srcIp[3], ip^.dstIp[0], ip^.dstIp[1], ip^.dstIp[2], ip^.dstIp[3], srcPort, dstPort, 0, 0);
+    if E1000IsNicPresent(outNic) then
+    begin
+      macBase := (outNic * 6);
+      if ArpCacheLookupOn(outNic, ip^.dstIp[0], ip^.dstIp[1], ip^.dstIp[2], ip^.dstIp[3], DelSafeMakeSpan_UInt8(@((nextMac)[0]), PtrUInt(Length(nextMac)))) then
+      begin
+        for i := 0 to 5 do
+        begin
+          eth^.dst[i] := nextMac[i];
+        end;
+      end
+      else
+      begin
+        for i := 0 to 5 do
+        begin
+          eth^.dst[i] := $FF;
+        end;
+      end;
+      for i := 0 to 5 do
+      begin
+        eth^.src[i] := NicMacs[(macBase + i)];
+      end;
+      E1000SendPacketOn(outNic, frameAddr, PtrUInt(frameLen));
+    end;
+  end;
+  NetFwdCount := (NetFwdCount + 1);
+  Exit(1);
+end;
+
+function NetRouterPollOnce(): Int32;
+var
+  nic: Int32;
+  rxLen: PtrUInt;
+  eth: PTEthHeader;
+  forwarded: Int32;
+begin
+  eth := nil;
+  forwarded := 0;
+  for nic := 0 to 1 do
+  begin
+    if E1000IsNicPresent(nic) then
+    begin
+      // unsafe block
+      begin
+        rxLen := E1000PollRxOn(nic, PtrUInt((@RxFrameBuf[0])), 1536);
+        if (rxLen >= 34) then
+        begin
+          eth := PTEthHeader(PtrUInt(PtrUInt((@RxFrameBuf[0]))));
+          if (Ntohs(eth^.ethType) = ETH_TYPE_ARP) then
+          begin
+            NetProcessIncomingArpOn(nic, rxLen);
+          end
+          else
+          begin
+            if ((Ntohs(eth^.ethType) = ETH_TYPE_IPV4) and NetForwarding) then
+            begin
+              if (NetForwardIpv4Frame(nic, PtrUInt((@RxFrameBuf[0])), Int32(rxLen)) = 1) then
+              begin
+                forwarded := (forwarded + 1);
+              end;
+            end;
+          end;
+        end;
+      end;
+    end;
+  end;
+  Exit(forwarded);
+end;
+
+function NetIsSameSubnet(const ip0: UInt8; const ip1: UInt8; const ip2: UInt8; const ip3: UInt8): Boolean;
+begin
+  Exit((((((ip0 and NicMasks[0]) = (LocalIp[0] and NicMasks[0])) and ((ip1 and NicMasks[1]) = (LocalIp[1] and NicMasks[1]))) and ((ip2 and NicMasks[2]) = (LocalIp[2] and NicMasks[2]))) and ((ip3 and NicMasks[3]) = (LocalIp[3] and NicMasks[3]))));
 end;
 
 function NetParseIpv4(const sp: TDelSafeSpan_UInt8; const outIp: TDelSafeSpan_UInt8): Boolean;
@@ -386,7 +870,7 @@ begin
   hasDigit := false;
   for i := 0 to (len - 1) do
   begin
-    b := DelSafeSpanAt_UInt8(sp, PtrUInt(i), PChar('net'#0), 333)^;
+    b := DelSafeSpanAt_UInt8(sp, PtrUInt(i), PChar('net'#0), 503)^;
     if ((b >= 48) and (b <= 57)) then
     begin
       val := ((val * 10) + Int32((b - 48)));
@@ -404,7 +888,7 @@ begin
         begin
           Exit(false);
         end;
-        DelSafeSpanAt_UInt8(outIp, PtrUInt(part), PChar('net'#0), 344)^ := UInt8(val);
+        DelSafeSpanAt_UInt8(outIp, PtrUInt(part), PChar('net'#0), 514)^ := UInt8(val);
         part := (part + 1);
         val := 0;
         hasDigit := false;
@@ -419,7 +903,7 @@ begin
   begin
     Exit(false);
   end;
-  DelSafeSpanAt_UInt8(outIp, PtrUInt(3), PChar('net'#0), 356)^ := UInt8(val);
+  DelSafeSpanAt_UInt8(outIp, PtrUInt(3), PChar('net'#0), 526)^ := UInt8(val);
   Exit(true);
 end;
 
@@ -698,7 +1182,7 @@ begin
     begin
       for i := 0 to 3 do
       begin
-        DelSafeSpanAt_UInt8(outSrcIp, PtrUInt(i), PChar('net'#0), 717)^ := rxIp^.srcIp[i];
+        DelSafeSpanAt_UInt8(outSrcIp, PtrUInt(i), PChar('net'#0), 910)^ := rxIp^.srcIp[i];
       end;
     end;
     i := 0;
@@ -960,20 +1444,44 @@ begin
   Exit(NetHtons(v));
 end;
 
-function ArpCacheLookup(const ip0: UInt8; const ip1: UInt8; const ip2: UInt8; const ip3: UInt8; const outMac: TDelSafeSpan_UInt8): Boolean;
+function NetSpanEqCStr(const sp: TDelSafeSpan_UInt8; const lit: PChar): Boolean;
+var
+  i: Int32;
+  lLen: Int32;
+begin
+  lLen := 0;
+  while (lit[lLen] <> #0) do
+  begin
+    lLen := (lLen + 1);
+  end;
+  if (Int32(sp.len) <> lLen) then
+  begin
+    Exit(false);
+  end;
+  for i := 0 to (lLen - 1) do
+  begin
+    if (DelSafeSpanAt_UInt8(sp, PtrUInt(i), PChar('net'#0), 375)^ <> UInt8(Ord(lit[i]))) then
+    begin
+      Exit(false);
+    end;
+  end;
+  Exit(true);
+end;
+
+function ArpCacheLookupOn(const nicIdx: Int32; const ip0: UInt8; const ip1: UInt8; const ip2: UInt8; const ip3: UInt8; const outMac: TDelSafeSpan_UInt8): Boolean;
 var
   i: Int32;
   j: Int32;
 begin
   for i := 0 to (ARP_CACHE_SIZE - 1) do
   begin
-    if ((((ArpCache[i].valid and (ArpCache[i].ip[0] = ip0)) and (ArpCache[i].ip[1] = ip1)) and (ArpCache[i].ip[2] = ip2)) and (ArpCache[i].ip[3] = ip3)) then
+    if (((((ArpCache[i].valid and (ArpCache[i].nicIdx = nicIdx)) and (ArpCache[i].ip[0] = ip0)) and (ArpCache[i].ip[1] = ip1)) and (ArpCache[i].ip[2] = ip2)) and (ArpCache[i].ip[3] = ip3)) then
     begin
       if (Int32(outMac.len) >= 6) then
       begin
         for j := 0 to 5 do
         begin
-          DelSafeSpanAt_UInt8(outMac, PtrUInt(j), PChar('net'#0), 373)^ := ArpCache[i].mac[j];
+          DelSafeSpanAt_UInt8(outMac, PtrUInt(j), PChar('net'#0), 544)^ := ArpCache[i].mac[j];
         end;
       end;
       Exit(true);
@@ -982,7 +1490,12 @@ begin
   Exit(false);
 end;
 
-procedure ArpCacheStore(const ip0: UInt8; const ip1: UInt8; const ip2: UInt8; const ip3: UInt8; const macAddr: PtrUInt);
+function ArpCacheLookup(const ip0: UInt8; const ip1: UInt8; const ip2: UInt8; const ip3: UInt8; const outMac: TDelSafeSpan_UInt8): Boolean;
+begin
+  Exit(ArpCacheLookupOn(0, ip0, ip1, ip2, ip3, outMac));
+end;
+
+procedure ArpCacheStoreOn(const nicIdx: Int32; const ip0: UInt8; const ip1: UInt8; const ip2: UInt8; const ip3: UInt8; const macAddr: PtrUInt);
 var
   slot: Int32;
   i: Int32;
@@ -992,13 +1505,14 @@ begin
   slot := 0;
   for i := 0 to (ARP_CACHE_SIZE - 1) do
   begin
-    if ((not ArpCache[i].valid) or ((((ArpCache[i].ip[0] = ip0) and (ArpCache[i].ip[1] = ip1)) and (ArpCache[i].ip[2] = ip2)) and (ArpCache[i].ip[3] = ip3))) then
+    if ((not ArpCache[i].valid) or (((((ArpCache[i].nicIdx = nicIdx) and (ArpCache[i].ip[0] = ip0)) and (ArpCache[i].ip[1] = ip1)) and (ArpCache[i].ip[2] = ip2)) and (ArpCache[i].ip[3] = ip3))) then
     begin
       slot := i;
       break;
     end;
   end;
   ArpCache[slot].valid := true;
+  ArpCache[slot].nicIdx := nicIdx;
   ArpCache[slot].ip[0] := ip0;
   ArpCache[slot].ip[1] := ip1;
   ArpCache[slot].ip[2] := ip2;
@@ -1013,16 +1527,25 @@ begin
   end;
 end;
 
-procedure NetSendArpReply(const dstMacAddr: PtrUInt; const dstIp0: UInt8; const dstIp1: UInt8; const dstIp2: UInt8; const dstIp3: UInt8);
+procedure ArpCacheStore(const ip0: UInt8; const ip1: UInt8; const ip2: UInt8; const ip3: UInt8; const macAddr: PtrUInt);
+begin
+  ArpCacheStoreOn(0, ip0, ip1, ip2, ip3, macAddr);
+end;
+
+procedure NetSendArpReplyOn(const nicIdx: Int32; const dstMacAddr: PtrUInt; const dstIp0: UInt8; const dstIp1: UInt8; const dstIp2: UInt8; const dstIp3: UInt8);
 var
   eth: PTEthHeader;
   arp: PTArpPacket;
   i: Int32;
   p: PUInt8;
+  macBase: Int32;
+  ipBase: Int32;
 begin
   eth := nil;
   arp := nil;
   p := nil;
+  macBase := (nicIdx * 6);
+  ipBase := (nicIdx * 4);
   // unsafe block
   begin
     eth := PTEthHeader(PtrUInt(PtrUInt((@TxFrameBuf[0]))));
@@ -1031,8 +1554,8 @@ begin
     begin
       p := PUInt8(PtrUInt((dstMacAddr + PtrUInt(i))));
       eth^.dst[i] := p^;
-      eth^.src[i] := LocalMac[i];
-      arp^.sha[i] := LocalMac[i];
+      eth^.src[i] := NicMacs[(macBase + i)];
+      arp^.sha[i] := NicMacs[(macBase + i)];
       arp^.tha[i] := p^;
     end;
     eth^.ethType := Htons(ETH_TYPE_ARP);
@@ -1043,26 +1566,28 @@ begin
     arp^.oper := Htons(2);
     for i := 0 to 3 do
     begin
-      arp^.spa[i] := LocalIp[i];
+      arp^.spa[i] := NicIps[(ipBase + i)];
     end;
     arp^.tpa[0] := dstIp0;
     arp^.tpa[1] := dstIp1;
     arp^.tpa[2] := dstIp2;
     arp^.tpa[3] := dstIp3;
-    E1000SendPacket(PtrUInt((@TxFrameBuf[0])), 42);
+    E1000SendPacketOn(nicIdx, PtrUInt((@TxFrameBuf[0])), 42);
   end;
 end;
 
-procedure NetProcessIncomingArp(const rxLen: PtrUInt);
+procedure NetProcessIncomingArpOn(const nicIdx: Int32; const rxLen: PtrUInt);
 var
   arp: PTArpPacket;
   oper: UInt16;
+  ipBase: Int32;
 begin
   arp := nil;
   if (rxLen < 42) then
   begin
     Exit;
   end;
+  ipBase := (nicIdx * 4);
   // unsafe block
   begin
     arp := PTArpPacket(PtrUInt(PtrUInt((@RxFrameBuf[14]))));
@@ -1073,20 +1598,25 @@ begin
     end;
     if (oper = 2) then
     begin
-      ArpCacheStore(arp^.spa[0], arp^.spa[1], arp^.spa[2], arp^.spa[3], PtrUInt((@arp^.sha[0])));
+      ArpCacheStoreOn(nicIdx, arp^.spa[0], arp^.spa[1], arp^.spa[2], arp^.spa[3], PtrUInt((@arp^.sha[0])));
     end
     else
     begin
       if (oper = 1) then
       begin
-        if ((((arp^.tpa[0] = LocalIp[0]) and (arp^.tpa[1] = LocalIp[1])) and (arp^.tpa[2] = LocalIp[2])) and (arp^.tpa[3] = LocalIp[3])) then
+        if ((((arp^.tpa[0] = NicIps[(ipBase + 0)]) and (arp^.tpa[1] = NicIps[(ipBase + 1)])) and (arp^.tpa[2] = NicIps[(ipBase + 2)])) and (arp^.tpa[3] = NicIps[(ipBase + 3)])) then
         begin
-          ArpCacheStore(arp^.spa[0], arp^.spa[1], arp^.spa[2], arp^.spa[3], PtrUInt((@arp^.sha[0])));
-          NetSendArpReply(PtrUInt((@arp^.sha[0])), arp^.spa[0], arp^.spa[1], arp^.spa[2], arp^.spa[3]);
+          ArpCacheStoreOn(nicIdx, arp^.spa[0], arp^.spa[1], arp^.spa[2], arp^.spa[3], PtrUInt((@arp^.sha[0])));
+          NetSendArpReplyOn(nicIdx, PtrUInt((@arp^.sha[0])), arp^.spa[0], arp^.spa[1], arp^.spa[2], arp^.spa[3]);
         end;
       end;
     end;
   end;
+end;
+
+procedure NetProcessIncomingArp(const rxLen: PtrUInt);
+begin
+  NetProcessIncomingArpOn(0, rxLen);
 end;
 
 end.

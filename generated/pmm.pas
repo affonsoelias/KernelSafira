@@ -15,6 +15,12 @@ const
   PMM_MAX_FRAMES = 32768;
   PMM_BITMAP_WORDS = 512;
 
+type
+  PDelSafeSpanElem_UInt8 = multiboot.PDelSafeSpanElem_UInt8;
+  TDelSafeSpan_UInt8 = multiboot.TDelSafeSpan_UInt8;
+
+
+
 procedure PmmInit(const mbMagic: UInt32; const mbInfoAddr: PtrUInt);
 procedure PmmMarkRangeUsed(const startAddr: UInt64; const length: UInt64);
 procedure PmmMarkRangeFree(const startAddr: UInt64; const length: UInt64);
@@ -39,6 +45,8 @@ var
   PmmUsedFrames: PtrUInt;
   PmmKernelEnd: PtrUInt;
 
+procedure DelSafePanic(const msg: PChar; const file_name: PChar; const line: Int32); cdecl; external name 'DelSafePanic';
+
 function KernelEndAddr(): PtrUInt; cdecl; external name 'kernel_end_addr';
 function PmmReadWord(const wordIdx: PtrUInt): UInt64; forward;
 procedure PmmWriteWord(const wordIdx: PtrUInt; const val: UInt64); forward;
@@ -50,6 +58,30 @@ procedure PmmZeroFrame(const physAddr: PtrUInt); forward;
 {$PUSH}{$OPTIMIZATION OFF}
 procedure DelSafeVolatileWrite_UInt64(const P: PUInt64; const V: UInt64); begin P^ := V; end;
 {$POP}
+
+function DelSafeMakeSpan_UInt8(const p: PDelSafeSpanElem_UInt8; const n: PtrUInt): TDelSafeSpan_UInt8;
+begin
+  Result.ptr := p;
+  Result.len := n;
+end;
+
+function DelSafeSpanAt_UInt8(const s: TDelSafeSpan_UInt8; const idx: PtrUInt; const f: PChar; const ln: Int32): PDelSafeSpanElem_UInt8;
+begin
+  if idx >= s.len then
+    DelSafePanic(PChar('Span index out of bounds'#0), f, ln);
+  Result := PDelSafeSpanElem_UInt8(PtrUInt(s.ptr) + idx * SizeOf(UInt8));
+end;
+
+function DelSafeSubSpan_UInt8(const s: TDelSafeSpan_UInt8; const startIdx: Int64; const subLen: Int64; const f: PChar; const ln: Int32): TDelSafeSpan_UInt8;
+begin
+  if (startIdx < 0) or (subLen < 0) or (PtrUInt(startIdx) > s.len) or (PtrUInt(subLen) > (s.len - PtrUInt(startIdx))) then
+    DelSafePanic(PChar('SubSpan out of bounds'#0), f, ln);
+  if subLen > 0 then
+    Result.ptr := PDelSafeSpanElem_UInt8(PtrUInt(s.ptr) + PtrUInt(startIdx) * SizeOf(UInt8))
+  else
+    Result.ptr := nil;
+  Result.len := PtrUInt(subLen);
+end;
 
 function DelSafeBitMask(const w: UInt32): UInt64;
 begin

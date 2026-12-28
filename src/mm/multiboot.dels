@@ -5,6 +5,7 @@ interface
 const
     MULTIBOOT_MAGIC  = $2BADB002;
     MB_FLAG_MEM      = 1;
+    MB_FLAG_CMDLINE  = $04;
     MB_FLAG_MODS     = $08;
     MB_FLAG_MMAP     = $40;
     MB_MEM_AVAILABLE = 1;
@@ -43,6 +44,8 @@ type
 function MbIsValid(mbMagic: UInt32; mbInfoAddr: USize) return Bool;
 function MbHasMemoryInfo(info: ^MultibootInfo) return Bool;
 function MbHasMmap(info: ^MultibootInfo) return Bool;
+function MbHasCmdline(info: ^MultibootInfo) return Bool;
+function MbReadCmdline(info: ^MultibootInfo; outBuf: Span<UInt8>) return Int32;
 function MbHasModules(info: ^MultibootInfo) return Bool;
 function MbGetModuleCount(info: ^MultibootInfo) return UInt32;
 function MbGetModulePtr(info: ^MultibootInfo; idx: UInt32) return ^MultibootModule;
@@ -101,13 +104,60 @@ end MbTotalRamBytes;
 
 function MbVerifyLayout return Bool is
 begin
-    return (OffsetOf(MultibootInfo, mmapLength) = 44) and
+    return (OffsetOf(MultibootInfo, cmdline) = 16) and
+           (OffsetOf(MultibootInfo, mmapLength) = 44) and
            (OffsetOf(MultibootInfo, mmapAddr) = 48) and
            (OffsetOf(MultibootMmapEntry, addr) = 4) and
            (OffsetOf(MultibootMmapEntry, entryType) = 20) and
            (SizeOf(MultibootModule) = 16) and
            (OffsetOf(MultibootModule, modEnd) = 4);
 end MbVerifyLayout;
+
+function MbHasCmdline(info: ^MultibootInfo) return Bool is
+var
+    flags: UInt32;
+    cmdAddr: UInt32;
+begin
+    if info = nil then
+        return false;
+    end if;
+    unsafe
+        flags := info^.flags;
+        cmdAddr := info^.cmdline;
+    end unsafe;
+    return ((flags and MB_FLAG_CMDLINE) <> 0) and (cmdAddr <> 0);
+end MbHasCmdline;
+
+function MbReadCmdline(info: ^MultibootInfo; outBuf: Span<UInt8>) return Int32 is
+var
+    baseAddr: USize;
+    maxLen: Int32;
+    i: Int32;
+    p: ^UInt8;
+    b: UInt8;
+begin
+    maxLen := (outBuf.len as Int32) - 1;
+    if (not MbHasCmdline(info)) or (maxLen <= 0) then
+        return 0;
+    end if;
+    unsafe
+        baseAddr := info^.cmdline as USize;
+    end unsafe;
+    i := 0;
+    while i < maxLen do
+        unsafe
+            p := PtrFromAddr<UInt8>(baseAddr + (i as USize));
+            b := p^;
+        end unsafe;
+        if b = 0 then
+            break;
+        end if;
+        outBuf[i] := b;
+        i := i + 1;
+    end while;
+    outBuf[i] := 0;
+    return i;
+end MbReadCmdline;
 
 function MbHasModules(info: ^MultibootInfo) return Bool is
 var

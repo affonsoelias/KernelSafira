@@ -31,7 +31,7 @@ static uint8_t TcpTxBuf[1460];
 static uint8_t TcpRxBuf[1480];
 static uint8_t TcpReqBuf[512];
 static uint16_t TcpNextPort;
-static TTcpSocket TcpSocks[8];
+static TTcpSocket TcpSocks[12];
 static TSpinLock TcpLock;
 static bool TcpInitialized;
 
@@ -204,7 +204,7 @@ bool TcpHttpGet(DelSafeSpan_UInt8 host, DelSafeSpan_UInt8 path, uint16_t port, D
                                 }
                                 i = 0;
                                 while ((i < copyN)) {
-                                    (*DelSafeSpanAt_UInt8(dstBuf, (size_t)((totalBytes + i)), "tcp", 341)) = TcpRxBuf[(hdrBytes + i)];
+                                    (*DelSafeSpanAt_UInt8(dstBuf, (size_t)((totalBytes + i)), "tcp", 345)) = TcpRxBuf[(hdrBytes + i)];
                                     i = (i + 1);
                                 }
                                 totalBytes = (totalBytes + copyN);
@@ -323,6 +323,7 @@ int32_t TcpSockConnect(uint8_t ip0, uint8_t ip1, uint8_t ip2, uint8_t ip3, uint1
     TcpNextPort = (TcpNextPort + 1);
     srcPort = (52000 + (TcpNextPort & 0x0FFF));
     if (isLocal) {
+        FwRecordCapture(FW_DIR_OUT, IP_PROTO_TCP, TCP_SYN, 64, ip0, ip1, ip2, ip3, ip0, ip1, ip2, ip3, srcPort, port, 0, 0);
         flags = SpinLockAcquireIrqSave(TcpLockPtr());
         lIdx = (-1);
         for (i = 0; i <= (TCP_MAX_SOCKS - 1); i++) {
@@ -366,7 +367,6 @@ int32_t TcpSockConnect(uint8_t ip0, uint8_t ip1, uint8_t ip2, uint8_t ip3, uint1
         TcpSocks[sIdx].remoteIp[3] = ip3;
         TcpSocks[lIdx].pendingChild = sIdx;
         SpinLockReleaseIrqRestore(TcpLockPtr(), flags);
-        FwRecordCapture(FW_DIR_OUT, IP_PROTO_TCP, TCP_SYN, 64, ip0, ip1, ip2, ip3, ip0, ip1, ip2, ip3, srcPort, port, 0, 0);
         return (cIdx + 1);
     }
     if ((!NetIsReady())) {
@@ -597,6 +597,49 @@ int32_t TcpProbePort(uint8_t ip0, uint8_t ip1, uint8_t ip2, uint8_t ip3, uint16_
     return result;
 }
 
+void TcpSetSockOwner(int32_t sockId, int32_t tid) {
+    int32_t idx;
+    uintptr_t flags;
+    idx = (sockId - 1);
+    if ((((!TcpInitialized) || (idx < 0)) || (idx >= TCP_MAX_SOCKS))) {
+        return;
+    }
+    flags = SpinLockAcquireIrqSave(TcpLockPtr());
+    if ((TcpSocks[idx].state != SOCK_FREE)) {
+        TcpSocks[idx].ownerTid = tid;
+    }
+    SpinLockReleaseIrqRestore(TcpLockPtr(), flags);
+}
+
+void TcpCloseByOwner(int32_t tid) {
+    int32_t i;
+    int32_t j;
+    int32_t peer;
+    uintptr_t flags;
+    if (((!TcpInitialized) || (tid < 0))) {
+        return;
+    }
+    flags = SpinLockAcquireIrqSave(TcpLockPtr());
+    for (i = 0; i <= (TCP_MAX_SOCKS - 1); i++) {
+        if (((TcpSocks[i].state != SOCK_FREE) && (TcpSocks[i].ownerTid == tid))) {
+            peer = TcpSocks[i].peerSock;
+            if ((((TcpSocks[i].isLoopback != 0) && (peer >= 0)) && (peer < TCP_MAX_SOCKS))) {
+                TcpSocks[peer].peerSock = (-1);
+                if ((TcpSocks[peer].state == SOCK_ESTABLISHED)) {
+                    TcpSocks[peer].state = SOCK_CLOSED;
+                }
+            }
+            for (j = 0; j <= (TCP_MAX_SOCKS - 1); j++) {
+                if (((TcpSocks[j].state == SOCK_LISTEN) && (TcpSocks[j].pendingChild == i))) {
+                    TcpSocks[j].pendingChild = (-1);
+                }
+            }
+            TcpClearSock(i);
+        }
+    }
+    SpinLockReleaseIrqRestore(TcpLockPtr(), flags);
+}
+
 static TSpinLock* TcpLockPtr(void) {
     TSpinLock* result = {0};
     TSpinLock* p = NULL;
@@ -611,6 +654,7 @@ static TSpinLock* TcpLockPtr(void) {
 static void TcpClearSock(int32_t idx) {
     TcpSocks[idx].state = SOCK_FREE;
     TcpSocks[idx].isLoopback = 0;
+    TcpSocks[idx].ownerTid = (-1);
     TcpSocks[idx].peerSock = (-1);
     TcpSocks[idx].pendingChild = (-1);
     TcpSocks[idx].localPort = 0;
@@ -635,7 +679,7 @@ static void TcpAppendCStr(DelSafeSpan_UInt8 buf, int32_t* pos, const char* s) {
     }
     i = 0;
     while (((s[i] != '\0') && (p < ((int32_t)(buf.len))))) {
-        (*DelSafeSpanAt_UInt8(buf, (size_t)(p), "tcp", 184)) = ((uint8_t)(s[i]));
+        (*DelSafeSpanAt_UInt8(buf, (size_t)(p), "tcp", 188)) = ((uint8_t)(s[i]));
         p = (p + 1);
         i = (i + 1);
     }
@@ -654,7 +698,7 @@ static void TcpAppendSpan(DelSafeSpan_UInt8 buf, int32_t* pos, DelSafeSpan_UInt8
     }
     i = 0;
     while (((i < ((int32_t)(sp.len))) && (p < ((int32_t)(buf.len))))) {
-        (*DelSafeSpanAt_UInt8(buf, (size_t)(p), "tcp", 203)) = (*DelSafeSpanAt_UInt8(sp, (size_t)(i), "tcp", 203));
+        (*DelSafeSpanAt_UInt8(buf, (size_t)(p), "tcp", 207)) = (*DelSafeSpanAt_UInt8(sp, (size_t)(i), "tcp", 207));
         p = (p + 1);
         i = (i + 1);
     }

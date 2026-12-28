@@ -8,6 +8,7 @@ import vmm;
 import spinlock;
 
 const
+    E1000_MAX_NICS    = 2;
     E1000_NUM_RX_DESC = 32;
     E1000_NUM_TX_DESC = 8;
     E1000_BUF_SIZE    = 2048;
@@ -34,6 +35,13 @@ type
 
 function E1000VerifyLayout return Bool;
 procedure E1000Init;
+function E1000GetNicCount return Int32;
+function E1000IsNicPresent(nicIdx: Int32) return Bool;
+procedure E1000GetNicMac(nicIdx: Int32; outMac: Span<UInt8>);
+function E1000SendPacketOn(nicIdx: Int32; srcAddr: USize; len: USize) return Bool;
+function E1000PollRxOn(nicIdx: Int32; dstAddr: USize; maxLen: USize) return USize;
+function E1000GetNicTxCount(nicIdx: Int32) return UInt64;
+function E1000GetNicRxCount(nicIdx: Int32) return UInt64;
 function E1000IsPresent return Bool;
 procedure E1000GetMac(outMac: Span<UInt8>);
 function E1000SendPacket(srcAddr: USize; len: USize) return Bool;
@@ -71,17 +79,18 @@ const
     TIPG_VAL = $0060200A;
 
 var
-    E1000Present: Bool;
-    E1000MmioBase: USize;
-    E1000Mac: array[6] of UInt8;
-    E1000RxRingPhys: USize;
-    E1000TxRingPhys: USize;
-    E1000RxBufs: array[32] of USize;
-    E1000TxBufs: array[8] of USize;
-    E1000RxCur: UInt32;
-    E1000TxCur: UInt32;
-    E1000TxCount: UInt64;
-    E1000RxCount: UInt64;
+    E1000Count: Int32;
+    E1000Present: array[2] of Bool;
+    E1000MmioBase: array[2] of USize;
+    E1000Mac: array[12] of UInt8;
+    E1000RxRingPhys: array[2] of USize;
+    E1000TxRingPhys: array[2] of USize;
+    E1000RxBufs: array[64] of USize;
+    E1000TxBufs: array[16] of USize;
+    E1000RxCur: array[2] of UInt32;
+    E1000TxCur: array[2] of UInt32;
+    E1000TxCount: array[2] of UInt64;
+    E1000RxCount: array[2] of UInt64;
     E1000Lock: SpinLock;
 
 function E1000LockPtr return ^SpinLock is
@@ -99,46 +108,45 @@ begin
     return (SizeOf(E1000RxDesc) = 16) and (SizeOf(E1000TxDesc) = 16);
 end E1000VerifyLayout;
 
-function E1000ReadReg(offset: UInt32) return UInt32 is
+function E1000ReadRegNic(nicIdx: Int32; offset: UInt32) return UInt32 is
 var
     p: ^UInt32;
 begin
     unsafe
-        p := PtrFromAddr<UInt32>(E1000MmioBase + (offset as USize));
+        p := PtrFromAddr<UInt32>(E1000MmioBase[nicIdx] + (offset as USize));
         return VolatileRead<UInt32>(p);
     end unsafe;
-end E1000ReadReg;
+end E1000ReadRegNic;
 
-procedure E1000WriteReg(offset: UInt32; val: UInt32) is
+procedure E1000WriteRegNic(nicIdx: Int32; offset: UInt32; val: UInt32) is
 var
     p: ^UInt32;
 begin
     unsafe
-        p := PtrFromAddr<UInt32>(E1000MmioBase + (offset as USize));
+        p := PtrFromAddr<UInt32>(E1000MmioBase[nicIdx] + (offset as USize));
         VolatileWrite<UInt32>(p, val);
     end unsafe;
-end E1000WriteReg;
+end E1000WriteRegNic;
 
-function E1000ReadEeprom(addr: UInt8) return UInt16 is
+function E1000ReadEepromNic(nicIdx: Int32; addr: UInt8) return UInt16 is
 var
     spins: UInt32;
     tmp: UInt32;
 begin
-    E1000WriteReg(REG_EERD, 1 or ((addr as UInt32) shl 8));
+    E1000WriteRegNic(nicIdx, REG_EERD, 1 or ((addr as UInt32) shl 8));
     spins := 0;
     while spins < 100000 do
-        tmp := E1000ReadReg(REG_EERD);
+        tmp := E1000ReadRegNic(nicIdx, REG_EERD);
         if (tmp and $10) <> 0 then
             return ((tmp shr 16) and $FFFF) as UInt16;
         end if;
         spins := spins + 1;
     end while;
     return 0;
-end E1000ReadEeprom;
+end E1000ReadEepromNic;
 
-procedure E1000Init is
+function E1000InitNic(nicIdx: Int32; pciIdx: Int32) return Bool is
 var
-    pciIdx: Int32;
     dev: PciDeviceInfo;
     mmioPhys: USize;
     pageIdx: USize;
@@ -152,29 +160,13 @@ var
     desc: ^E1000RxDesc;
     txDesc: ^E1000TxDesc;
     ctrlVal: UInt32;
+    macBase: Int32;
+    rxBase: Int32;
+    txBase: Int32;
 begin
-    SpinLockInit(E1000LockPtr());
-    E1000Present := false;
-    E1000MmioBase := 0;
-    E1000RxCur := 0;
-    E1000TxCur := 0;
-    E1000TxCount := 0;
-    E1000RxCount := 0;
-
-    pciIdx := PciFindByVendorDevice($8086, $10D3);
-    if pciIdx < 0 then
-        pciIdx := PciFindByVendorDevice($8086, $100E);
-    end if;
-    if pciIdx < 0 then
-        pciIdx := PciFindByClass($02, $00);
-    end if;
-    if pciIdx < 0 then
-        return;
-    end if;
-
     unsafe
         if not PciGetDevice(pciIdx, @dev) then
-            return;
+            return false;
         end if;
     end unsafe;
 
@@ -182,87 +174,89 @@ begin
 
     mmioPhys := (dev.bar0 and ($FFFFFFF0 as UInt32)) as USize;
     if mmioPhys = 0 then
-        return;
+        return false;
     end if;
 
     // Identity-map 128 KB (32 x 4 KB pages) of E1000 BAR0 MMIO space
     for pageIdx := 0 to 31 do
         if not VmmMapPage(mmioPhys + (pageIdx shl 12), mmioPhys + (pageIdx shl 12), VMM_PRESENT or VMM_WRITABLE) then
-            return;
+            return false;
         end if;
     end for;
-    E1000MmioBase := mmioPhys;
+    E1000MmioBase[nicIdx] := mmioPhys;
 
     // Disable NIC interrupts (we poll deterministically) and clear pending causes
-    E1000WriteReg(REG_IMC, $FFFFFFFF);
-    E1000ReadReg(REG_ICR);
+    E1000WriteRegNic(nicIdx, REG_IMC, $FFFFFFFF);
+    E1000ReadRegNic(nicIdx, REG_ICR);
 
-    // Bring link up (after software reset so QEMU initializes RX/TX cleanly)
-    ctrlVal := E1000ReadReg(REG_CTRL);
-    E1000WriteReg(REG_CTRL, ctrlVal or $04000000);
+    // Software reset and bring link up
+    ctrlVal := E1000ReadRegNic(nicIdx, REG_CTRL);
+    E1000WriteRegNic(nicIdx, REG_CTRL, ctrlVal or $04000000);
     for i := 0 to 10000 do
         MemoryFence();
     end for;
-    ctrlVal := E1000ReadReg(REG_CTRL);
-    E1000WriteReg(REG_CTRL, ctrlVal or CTRL_SLU);
+    ctrlVal := E1000ReadRegNic(nicIdx, REG_CTRL);
+    E1000WriteRegNic(nicIdx, REG_CTRL, ctrlVal or CTRL_SLU);
 
     // Clear multicast table array
     for i := 0 to 127 do
-        E1000WriteReg(REG_MTA + (i shl 2), 0);
+        E1000WriteRegNic(nicIdx, REG_MTA + (i shl 2), 0);
     end for;
 
-    // Read MAC address from RAL0/RAH0 (or fallback to EEPROM)
-    ral := E1000ReadReg(REG_RAL0);
-    rah := E1000ReadReg(REG_RAH0);
+    macBase := nicIdx * 6;
+    ral := E1000ReadRegNic(nicIdx, REG_RAL0);
+    rah := E1000ReadRegNic(nicIdx, REG_RAH0);
     if (ral <> 0) or ((rah and $FFFF) <> 0) then
-        E1000Mac[0] := (ral and $FF) as UInt8;
-        E1000Mac[1] := ((ral shr 8) and $FF) as UInt8;
-        E1000Mac[2] := ((ral shr 16) and $FF) as UInt8;
-        E1000Mac[3] := ((ral shr 24) and $FF) as UInt8;
-        E1000Mac[4] := (rah and $FF) as UInt8;
-        E1000Mac[5] := ((rah shr 8) and $FF) as UInt8;
+        E1000Mac[macBase + 0] := (ral and $FF) as UInt8;
+        E1000Mac[macBase + 1] := ((ral shr 8) and $FF) as UInt8;
+        E1000Mac[macBase + 2] := ((ral shr 16) and $FF) as UInt8;
+        E1000Mac[macBase + 3] := ((ral shr 24) and $FF) as UInt8;
+        E1000Mac[macBase + 4] := (rah and $FF) as UInt8;
+        E1000Mac[macBase + 5] := ((rah shr 8) and $FF) as UInt8;
     else
-        w0 := E1000ReadEeprom(0);
-        w1 := E1000ReadEeprom(1);
-        w2 := E1000ReadEeprom(2);
-        E1000Mac[0] := (w0 and $FF) as UInt8;
-        E1000Mac[1] := ((w0 shr 8) and $FF) as UInt8;
-        E1000Mac[2] := (w1 and $FF) as UInt8;
-        E1000Mac[3] := ((w1 shr 8) and $FF) as UInt8;
-        E1000Mac[4] := (w2 and $FF) as UInt8;
-        E1000Mac[5] := ((w2 shr 8) and $FF) as UInt8;
+        w0 := E1000ReadEepromNic(nicIdx, 0);
+        w1 := E1000ReadEepromNic(nicIdx, 1);
+        w2 := E1000ReadEepromNic(nicIdx, 2);
+        E1000Mac[macBase + 0] := (w0 and $FF) as UInt8;
+        E1000Mac[macBase + 1] := ((w0 shr 8) and $FF) as UInt8;
+        E1000Mac[macBase + 2] := (w1 and $FF) as UInt8;
+        E1000Mac[macBase + 3] := ((w1 shr 8) and $FF) as UInt8;
+        E1000Mac[macBase + 4] := (w2 and $FF) as UInt8;
+        E1000Mac[macBase + 5] := ((w2 shr 8) and $FF) as UInt8;
     end if;
 
-    ral := (E1000Mac[0] as UInt32) or
-           ((E1000Mac[1] as UInt32) shl 8) or
-           ((E1000Mac[2] as UInt32) shl 16) or
-           ((E1000Mac[3] as UInt32) shl 24);
-    rah := (E1000Mac[4] as UInt32) or
-           ((E1000Mac[5] as UInt32) shl 8) or
+    ral := (E1000Mac[macBase + 0] as UInt32) or
+           ((E1000Mac[macBase + 1] as UInt32) shl 8) or
+           ((E1000Mac[macBase + 2] as UInt32) shl 16) or
+           ((E1000Mac[macBase + 3] as UInt32) shl 24);
+    rah := (E1000Mac[macBase + 4] as UInt32) or
+           ((E1000Mac[macBase + 5] as UInt32) shl 8) or
            ($80000000 as UInt32);
-    E1000WriteReg(REG_RAL0, ral);
-    E1000WriteReg(REG_RAH0, rah);
+    E1000WriteRegNic(nicIdx, REG_RAL0, ral);
+    E1000WriteRegNic(nicIdx, REG_RAH0, rah);
 
-    // Allocate RX descriptor ring (1 page) and 32 x 2048 B buffers (16 pages)
-    E1000RxRingPhys := PmmAllocFrame();
-    if E1000RxRingPhys = 0 then
-        return;
+    rxBase := nicIdx * E1000_NUM_RX_DESC;
+    txBase := nicIdx * E1000_NUM_TX_DESC;
+
+    E1000RxRingPhys[nicIdx] := PmmAllocFrame();
+    if E1000RxRingPhys[nicIdx] = 0 then
+        return false;
     end if;
     i := 0;
     while i < E1000_NUM_RX_DESC do
         frame := PmmAllocFrame();
         if frame = 0 then
-            return;
+            return false;
         end if;
-        E1000RxBufs[i] := frame;
-        E1000RxBufs[i + 1] := frame + E1000_BUF_SIZE;
+        E1000RxBufs[rxBase + (i as Int32)] := frame;
+        E1000RxBufs[rxBase + (i as Int32) + 1] := frame + E1000_BUF_SIZE;
         i := i + 2;
     end while;
 
     for i := 0 to E1000_NUM_RX_DESC - 1 do
         unsafe
-            desc := PtrFromAddr<E1000RxDesc>(E1000RxRingPhys + ((i as USize) * 16));
-            desc^.addr := E1000RxBufs[i] as UInt64;
+            desc := PtrFromAddr<E1000RxDesc>(E1000RxRingPhys[nicIdx] + ((i as USize) * 16));
+            desc^.addr := E1000RxBufs[rxBase + (i as Int32)] as UInt64;
             desc^.length := 0;
             desc^.checksum := 0;
             desc^.status := 0;
@@ -271,26 +265,25 @@ begin
         end unsafe;
     end for;
 
-    // Allocate TX descriptor ring (1 page) and 8 x 2048 B buffers (4 pages)
-    E1000TxRingPhys := PmmAllocFrame();
-    if E1000TxRingPhys = 0 then
-        return;
+    E1000TxRingPhys[nicIdx] := PmmAllocFrame();
+    if E1000TxRingPhys[nicIdx] = 0 then
+        return false;
     end if;
     i := 0;
     while i < E1000_NUM_TX_DESC do
         frame := PmmAllocFrame();
         if frame = 0 then
-            return;
+            return false;
         end if;
-        E1000TxBufs[i] := frame;
-        E1000TxBufs[i + 1] := frame + E1000_BUF_SIZE;
+        E1000TxBufs[txBase + (i as Int32)] := frame;
+        E1000TxBufs[txBase + (i as Int32) + 1] := frame + E1000_BUF_SIZE;
         i := i + 2;
     end while;
 
     for i := 0 to E1000_NUM_TX_DESC - 1 do
         unsafe
-            txDesc := PtrFromAddr<E1000TxDesc>(E1000TxRingPhys + ((i as USize) * 16));
-            txDesc^.addr := E1000TxBufs[i] as UInt64;
+            txDesc := PtrFromAddr<E1000TxDesc>(E1000TxRingPhys[nicIdx] + ((i as USize) * 16));
+            txDesc^.addr := E1000TxBufs[txBase + (i as Int32)] as UInt64;
             txDesc^.length := 0;
             txDesc^.cso := 0;
             txDesc^.cmd := 0;
@@ -300,45 +293,92 @@ begin
         end unsafe;
     end for;
 
-    // Program RX registers
-    E1000WriteReg(REG_RDBAL, (E1000RxRingPhys and $FFFFFFFF) as UInt32);
-    E1000WriteReg(REG_RDBAH, ((E1000RxRingPhys shr 32) and $FFFFFFFF) as UInt32);
-    E1000WriteReg(REG_RDLEN, (E1000_NUM_RX_DESC * 16) as UInt32);
-    E1000WriteReg(REG_RDH, 0);
-    E1000WriteReg(REG_RDT, (E1000_NUM_RX_DESC - 1) as UInt32);
-    E1000WriteReg(REG_RCTL, RCTL_VAL);
+    E1000WriteRegNic(nicIdx, REG_RDBAL, (E1000RxRingPhys[nicIdx] and $FFFFFFFF) as UInt32);
+    E1000WriteRegNic(nicIdx, REG_RDBAH, ((E1000RxRingPhys[nicIdx] shr 32) and $FFFFFFFF) as UInt32);
+    E1000WriteRegNic(nicIdx, REG_RDLEN, (E1000_NUM_RX_DESC * 16) as UInt32);
+    E1000WriteRegNic(nicIdx, REG_RDH, 0);
+    E1000WriteRegNic(nicIdx, REG_RDT, (E1000_NUM_RX_DESC - 1) as UInt32);
+    E1000WriteRegNic(nicIdx, REG_RCTL, RCTL_VAL);
 
-    // Program TX registers
-    E1000WriteReg(REG_TDBAL, (E1000TxRingPhys and $FFFFFFFF) as UInt32);
-    E1000WriteReg(REG_TDBAH, ((E1000TxRingPhys shr 32) and $FFFFFFFF) as UInt32);
-    E1000WriteReg(REG_TDLEN, (E1000_NUM_TX_DESC * 16) as UInt32);
-    E1000WriteReg(REG_TDH, 0);
-    E1000WriteReg(REG_TDT, 0);
-    E1000WriteReg(REG_TIPG, TIPG_VAL);
-    E1000WriteReg(REG_TCTL, TCTL_VAL);
+    E1000WriteRegNic(nicIdx, REG_TDBAL, (E1000TxRingPhys[nicIdx] and $FFFFFFFF) as UInt32);
+    E1000WriteRegNic(nicIdx, REG_TDBAH, ((E1000TxRingPhys[nicIdx] shr 32) and $FFFFFFFF) as UInt32);
+    E1000WriteRegNic(nicIdx, REG_TDLEN, (E1000_NUM_TX_DESC * 16) as UInt32);
+    E1000WriteRegNic(nicIdx, REG_TDH, 0);
+    E1000WriteRegNic(nicIdx, REG_TDT, 0);
+    E1000WriteRegNic(nicIdx, REG_TIPG, TIPG_VAL);
+    E1000WriteRegNic(nicIdx, REG_TCTL, TCTL_VAL);
 
     MemoryFence();
-    E1000Present := true;
+    E1000Present[nicIdx] := true;
+    return true;
+end E1000InitNic;
+
+procedure E1000Init is
+var
+    n: Int32;
+    pciIdx: Int32;
+    dev: PciDeviceInfo;
+    isMatch: Bool;
+begin
+    SpinLockInit(E1000LockPtr());
+    E1000Count := 0;
+    for n := 0 to E1000_MAX_NICS - 1 do
+        E1000Present[n] := false;
+        E1000MmioBase[n] := 0;
+        E1000RxRingPhys[n] := 0;
+        E1000TxRingPhys[n] := 0;
+        E1000RxCur[n] := 0;
+        E1000TxCur[n] := 0;
+        E1000TxCount[n] := 0;
+        E1000RxCount[n] := 0;
+    end for;
+
+    for pciIdx := 0 to PciGetDeviceCount() - 1 do
+        if E1000Count >= E1000_MAX_NICS then
+            break;
+        end if;
+        unsafe
+            if PciGetDevice(pciIdx, @dev) then
+                isMatch := ((dev.vendorId = $8086) and ((dev.deviceId = $10D3) or (dev.deviceId = $100E))) or
+                           ((dev.classCode = $02) and (dev.subClass = $00) and (dev.vendorId <> $1AF4));
+                if isMatch then
+                    if E1000InitNic(E1000Count, pciIdx) then
+                        E1000Count := E1000Count + 1;
+                    end if;
+                end if;
+            end if;
+        end unsafe;
+    end for;
 end E1000Init;
 
-function E1000IsPresent return Bool is
+function E1000GetNicCount return Int32 is
 begin
-    return E1000Present;
-end E1000IsPresent;
+    return E1000Count;
+end E1000GetNicCount;
 
-procedure E1000GetMac(outMac: Span<UInt8>) is
+function E1000IsNicPresent(nicIdx: Int32) return Bool is
+begin
+    if (nicIdx < 0) or (nicIdx >= E1000_MAX_NICS) then
+        return false;
+    end if;
+    return E1000Present[nicIdx];
+end E1000IsNicPresent;
+
+procedure E1000GetNicMac(nicIdx: Int32; outMac: Span<UInt8>) is
 var
     i: Int32;
+    macBase: Int32;
 begin
-    if (outMac.len as Int32) < 6 then
+    if (nicIdx < 0) or (nicIdx >= E1000_MAX_NICS) or ((outMac.len as Int32) < 6) then
         return;
     end if;
+    macBase := nicIdx * 6;
     for i := 0 to 5 do
-        outMac[i] := E1000Mac[i];
+        outMac[i] := E1000Mac[macBase + i];
     end for;
-end E1000GetMac;
+end E1000GetNicMac;
 
-function E1000SendPacket(srcAddr: USize; len: USize) return Bool is
+function E1000SendPacketOn(nicIdx: Int32; srcAddr: USize; len: USize) return Bool is
 var
     flags: USize;
     idx: UInt32;
@@ -351,15 +391,20 @@ var
     d: ^UInt8;
     spins: UInt32;
     ok: Bool;
+    txBase: Int32;
 begin
-    if (not E1000Present) or (srcAddr = 0) or (len = 0) or (len > 1514) then
+    if (nicIdx < 0) or (nicIdx >= E1000_MAX_NICS) then
+        return false;
+    end if;
+    if (not E1000Present[nicIdx]) or (srcAddr = 0) or (len = 0) or (len > 1514) then
         return false;
     end if;
 
     flags := SpinLockAcquireIrqSave(E1000LockPtr());
-    idx := E1000TxCur;
-    bufAddr := E1000TxBufs[idx];
-    descAddr := E1000TxRingPhys + ((idx as USize) * 16);
+    idx := E1000TxCur[nicIdx];
+    txBase := nicIdx * E1000_NUM_TX_DESC;
+    bufAddr := E1000TxBufs[txBase + (idx as Int32)];
+    descAddr := E1000TxRingPhys[nicIdx] + ((idx as USize) * 16);
 
     unsafe
         i := 0;
@@ -381,8 +426,8 @@ begin
     end unsafe;
 
     MemoryFence();
-    E1000TxCur := (idx + 1) mod E1000_NUM_TX_DESC;
-    E1000WriteReg(REG_TDT, E1000TxCur);
+    E1000TxCur[nicIdx] := (idx + 1) mod E1000_NUM_TX_DESC;
+    E1000WriteRegNic(nicIdx, REG_TDT, E1000TxCur[nicIdx]);
 
     ok := false;
     spins := 0;
@@ -398,14 +443,14 @@ begin
     end while;
 
     if ok then
-        E1000TxCount := E1000TxCount + 1;
+        E1000TxCount[nicIdx] := E1000TxCount[nicIdx] + 1;
     end if;
 
     SpinLockReleaseIrqRestore(E1000LockPtr(), flags);
     return ok;
-end E1000SendPacket;
+end E1000SendPacketOn;
 
-function E1000PollRx(dstAddr: USize; maxLen: USize) return USize is
+function E1000PollRxOn(nicIdx: Int32; dstAddr: USize; maxLen: USize) return USize is
 var
     flags: USize;
     idx: UInt32;
@@ -418,14 +463,19 @@ var
     i: USize;
     s: ^UInt8;
     d: ^UInt8;
+    rxBase: Int32;
 begin
-    if (not E1000Present) or (dstAddr = 0) or (maxLen = 0) then
+    if (nicIdx < 0) or (nicIdx >= E1000_MAX_NICS) then
+        return 0;
+    end if;
+    if (not E1000Present[nicIdx]) or (dstAddr = 0) or (maxLen = 0) then
         return 0;
     end if;
 
     flags := SpinLockAcquireIrqSave(E1000LockPtr());
-    idx := E1000RxCur;
-    descAddr := E1000RxRingPhys + ((idx as USize) * 16);
+    idx := E1000RxCur[nicIdx];
+    rxBase := nicIdx * E1000_NUM_RX_DESC;
+    descAddr := E1000RxRingPhys[nicIdx] + ((idx as USize) * 16);
 
     unsafe
         stPtr := PtrFromAddr<UInt8>(descAddr + 12);
@@ -441,7 +491,7 @@ begin
             copyLen := maxLen;
         end if;
 
-        bufAddr := E1000RxBufs[idx];
+        bufAddr := E1000RxBufs[rxBase + (idx as Int32)];
         i := 0;
         while i < copyLen do
             s := PtrFromAddr<UInt8>(bufAddr + i);
@@ -454,22 +504,58 @@ begin
     end unsafe;
 
     MemoryFence();
-    E1000WriteReg(REG_RDT, idx);
-    E1000RxCur := (idx + 1) mod E1000_NUM_RX_DESC;
-    E1000RxCount := E1000RxCount + 1;
+    E1000WriteRegNic(nicIdx, REG_RDT, idx);
+    E1000RxCur[nicIdx] := (idx + 1) mod E1000_NUM_RX_DESC;
+    E1000RxCount[nicIdx] := E1000RxCount[nicIdx] + 1;
 
     SpinLockReleaseIrqRestore(E1000LockPtr(), flags);
     return copyLen;
+end E1000PollRxOn;
+
+function E1000GetNicTxCount(nicIdx: Int32) return UInt64 is
+begin
+    if (nicIdx < 0) or (nicIdx >= E1000_MAX_NICS) then
+        return 0;
+    end if;
+    return E1000TxCount[nicIdx];
+end E1000GetNicTxCount;
+
+function E1000GetNicRxCount(nicIdx: Int32) return UInt64 is
+begin
+    if (nicIdx < 0) or (nicIdx >= E1000_MAX_NICS) then
+        return 0;
+    end if;
+    return E1000RxCount[nicIdx];
+end E1000GetNicRxCount;
+
+function E1000IsPresent return Bool is
+begin
+    return E1000IsNicPresent(0);
+end E1000IsPresent;
+
+procedure E1000GetMac(outMac: Span<UInt8>) is
+begin
+    E1000GetNicMac(0, outMac);
+end E1000GetMac;
+
+function E1000SendPacket(srcAddr: USize; len: USize) return Bool is
+begin
+    return E1000SendPacketOn(0, srcAddr, len);
+end E1000SendPacket;
+
+function E1000PollRx(dstAddr: USize; maxLen: USize) return USize is
+begin
+    return E1000PollRxOn(0, dstAddr, maxLen);
 end E1000PollRx;
 
 function E1000GetTxCount return UInt64 is
 begin
-    return E1000TxCount;
+    return E1000GetNicTxCount(0);
 end E1000GetTxCount;
 
 function E1000GetRxCount return UInt64 is
 begin
-    return E1000RxCount;
+    return E1000GetNicRxCount(0);
 end E1000GetRxCount;
 
 end e1000.

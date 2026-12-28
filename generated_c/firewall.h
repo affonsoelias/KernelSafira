@@ -24,6 +24,7 @@ static const int32_t FW_CAP_MAX = 32;
 static const int32_t FW_DIR_ANY = 0;
 static const int32_t FW_DIR_IN = 1;
 static const int32_t FW_DIR_OUT = 2;
+static const int32_t FW_DIR_FWD = 3;
 static const int32_t FW_PROTO_ANY = 0;
 static const int32_t FW_PROTO_ICMP = 1;
 static const int32_t FW_PROTO_TCP = 6;

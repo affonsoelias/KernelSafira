@@ -7,7 +7,7 @@ unit browser;
 interface
 
 uses
-  fb, tcp, keyboard, clipboard;
+  fb, vfs, tcp, keyboard, clipboard;
 
 const
   BR_URL_MAX = 64;
@@ -16,14 +16,25 @@ const
   BR_BUF_BYTES = 3712;
 
 type
-  PDelSafeSpanElem_UInt8 = tcp.PDelSafeSpanElem_UInt8;
-  TDelSafeSpan_UInt8 = tcp.TDelSafeSpan_UInt8;
+  TDelSafeCFn_P4_400F366A = vfs.TDelSafeCFn_P4_400F366A;
+
+  TDelSafeCFn_P4_DED78E1C = vfs.TDelSafeCFn_P4_DED78E1C;
+
+  TDelSafeCFn_P1_D28C2F06 = vfs.TDelSafeCFn_P1_D28C2F06;
+
+  TDelSafeCFn_P2_5867960C = vfs.TDelSafeCFn_P2_5867960C;
+
+  TDelSafeCFn_P3_94CB94FC = vfs.TDelSafeCFn_P3_94CB94FC;
+
+  PDelSafeSpanElem_UInt8 = vfs.PDelSafeSpanElem_UInt8;
+  TDelSafeSpan_UInt8 = vfs.TDelSafeSpan_UInt8;
 
 
 
 procedure BrowserInit();
 procedure BrowserLoadHome();
 procedure BrowserLoadHtmlBuffer(const bufAddr: PtrUInt; const len: Int32);
+function BrowserLoadFile(const pathSpan: TDelSafeSpan_UInt8): Boolean;
 procedure BrowserSetUrl(const url: PChar);
 function BrowserNavigate(): Boolean;
 procedure BrowserRender(const wx: Int32; const wy: Int32; const ww: Int32; const wh: Int32; const focused: Boolean);
@@ -416,6 +427,42 @@ begin
   end;
 end;
 
+function BrowserLoadFile(const pathSpan: TDelSafeSpan_UInt8): Boolean;
+var
+  nodeIdx: Int32;
+  nRead: PtrUInt;
+  nLen: Int32;
+  i: Int32;
+begin
+  nodeIdx := VfsFindBySpan(pathSpan);
+  if ((nodeIdx < 0) or VfsIsDir(nodeIdx)) then
+  begin
+    BrSetStatus(PChar('File not found'#0), true);
+    Exit(false);
+  end;
+  // unsafe block
+  begin
+    nRead := VfsRead(nodeIdx, 0, PUInt8(PtrUInt(PtrUInt((@BrRawBuf[0])))), 2047);
+  end;
+  nLen := Int32(pathSpan.len);
+  if (nLen >= BR_URL_MAX) then
+  begin
+    nLen := (BR_URL_MAX - 1);
+  end;
+  for i := 0 to (nLen - 1) do
+  begin
+    BrUrl[i] := DelSafeSpanAt_UInt8(pathSpan, PtrUInt(i), PChar('browser'#0), 114)^;
+  end;
+  BrUrl[nLen] := 0;
+  BrUrlLen := nLen;
+  // unsafe block
+  begin
+    BrowserLoadHtmlBuffer(PtrUInt((@BrRawBuf[0])), Int32(nRead));
+  end;
+  BrSetStatus(PChar('Loaded local HTML file.'#0), false);
+  Exit(true);
+end;
+
 procedure BrowserSetUrl(const url: PChar);
 var
   i: Int32;
@@ -508,7 +555,7 @@ begin
   rawLen := 0;
   // unsafe block
   begin
-    ok := TcpHttpGet(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((BrUrl)[0]), PtrUInt(Length(BrUrl))), Int64(hostStart), Int64(hostLen), PChar('browser'#0), 503), DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pathBuf)[0]), PtrUInt(Length(pathBuf))), Int64(0), Int64(pathLen), PChar('browser'#0), 504), port, DelSafeMakeSpan_UInt8(@((BrRawBuf)[0]), PtrUInt(Length(BrRawBuf))), (@rawLen));
+    ok := TcpHttpGet(tcp.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((BrUrl)[0]), PtrUInt(Length(BrUrl))), Int64(hostStart), Int64(hostLen), PChar('browser'#0), 534)), tcp.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pathBuf)[0]), PtrUInt(Length(pathBuf))), Int64(0), Int64(pathLen), PChar('browser'#0), 535)), port, tcp.TDelSafeSpan_UInt8(DelSafeMakeSpan_UInt8(@((BrRawBuf)[0]), PtrUInt(Length(BrRawBuf)))), (@rawLen));
   end;
   if (ok and (rawLen > 0)) then
   begin
@@ -1075,7 +1122,7 @@ begin
     Exit;
   end;
   n := curLen;
-  while ((n > 0) and (DelSafeSpanAt_UInt8(curBuf, PtrUInt((n - 1)), PChar('browser'#0), 204)^ = 32)) do
+  while ((n > 0) and (DelSafeSpanAt_UInt8(curBuf, PtrUInt((n - 1)), PChar('browser'#0), 235)^ = 32)) do
   begin
     n := (n - 1);
   end;
@@ -1084,7 +1131,7 @@ begin
   i := 0;
   while (i < n) do
   begin
-    BrLines[(base + i)] := DelSafeSpanAt_UInt8(curBuf, PtrUInt(i), PChar('browser'#0), 211)^;
+    BrLines[(base + i)] := DelSafeSpanAt_UInt8(curBuf, PtrUInt(i), PChar('browser'#0), 242)^;
     i := (i + 1);
   end;
   BrLineLen[idx] := n;

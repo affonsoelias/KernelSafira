@@ -3,6 +3,7 @@ module browser;
 interface
 
 import fb;
+import vfs;
 import tcp;
 import keyboard;
 import clipboard;
@@ -16,6 +17,7 @@ const
 procedure BrowserInit;
 procedure BrowserLoadHome;
 procedure BrowserLoadHtmlBuffer(bufAddr: USize; len: Int32);
+function BrowserLoadFile(pathSpan: Span<UInt8>) return Bool;
 procedure BrowserSetUrl(url: CStr);
 function BrowserNavigate return Bool;
 procedure BrowserRender(wx: Int32; wy: Int32; ww: Int32; wh: Int32; focused: Bool);
@@ -90,6 +92,35 @@ begin
     BrTitle[i] := 0;
     BrTitleLen := i;
 end BrSetTitleCStr;
+
+function BrowserLoadFile(pathSpan: Span<UInt8>) return Bool is
+var
+    nodeIdx: Int32;
+    nRead: USize;
+    nLen: Int32;
+    i: Int32;
+begin
+    nodeIdx := VfsFindBySpan(pathSpan);
+    if (nodeIdx < 0) or VfsIsDir(nodeIdx) then
+        BrSetStatus("File not found", true);
+        return false;
+    end if;
+    unsafe
+        nRead := VfsRead(nodeIdx, 0, PtrFromAddr<UInt8>(AddrOf(@BrRawBuf[0])), 2047);
+    end unsafe;
+    nLen := pathSpan.len as Int32;
+    if nLen >= BR_URL_MAX then nLen := BR_URL_MAX - 1; end if;
+    for i := 0 to nLen - 1 do
+        BrUrl[i] := pathSpan[i];
+    end for;
+    BrUrl[nLen] := 0;
+    BrUrlLen := nLen;
+    unsafe
+        BrowserLoadHtmlBuffer(AddrOf(@BrRawBuf[0]), nRead as Int32);
+    end unsafe;
+    BrSetStatus("Loaded local HTML file.", false);
+    return true;
+end BrowserLoadFile;
 
 procedure BrowserSetUrl(url: CStr) is
 var

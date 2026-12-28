@@ -1,0 +1,6 @@
+name=httpd
+exec=bin/safira_httpd.elf
+args=--lab
+autostart=1
+restart=on-failure
+depends=

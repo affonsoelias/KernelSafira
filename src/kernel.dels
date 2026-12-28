@@ -3245,12 +3245,396 @@ begin
     Assert(PmmGetFreeFrames() = freeBefore, "PMM leak after Phase 47 self-test");
 end RunPhase47SelfTests;
 
+procedure RunPhase48SelfTests is
+var
+    pBuf: array[32] of UInt8 := Default(array[32] of UInt8);
+    freeBefore: USize;
+    startTick: UInt64;
+    nIdx: Int32;
+begin
+    freeBefore := PmmGetFreeFrames();
+
+    // 1. Create directories and compile supervisor + client + target daemons
+    VfsFillTestName(SpanFromArray(pBuf), "bin"); Assert(VfsCreateDir(SubSpan(SpanFromArray(pBuf), 0, 3)) >= 0, "mkdir bin");
+    VfsFillTestName(SpanFromArray(pBuf), "sys"); Assert(VfsCreateDir(SubSpan(SpanFromArray(pBuf), 0, 3)) >= 0, "mkdir sys");
+    VfsFillTestName(SpanFromArray(pBuf), "sys/services"); Assert(VfsCreateDir(SubSpan(SpanFromArray(pBuf), 0, 12)) >= 0, "mkdir sys/services");
+
+    Assert(CompileOnlyExactHelper("safirad.dels", "safirad.elf"), "compile safirad.dels failed");
+    Assert(CompileOnlyExactHelper("svcctl.dels", "svcctl.elf"), "compile svcctl.dels failed");
+    Assert(CompileOnlyExactHelper("snc.dels", "snc.elf"), "compile snc.dels failed");
+    Assert(CompileOnlyExactHelper("safira_db.dels", "safira_db.elf"), "compile safira_db.dels failed");
+    Assert(CompileOnlyExactHelper("safira_httpd.dels", "bin/safira_httpd.elf"), "compile safira_httpd.dels failed");
+    Assert(CompileOnlyExactHelper("safira_maild.dels", "bin/safira_maild.elf"), "compile safira_maild.dels failed");
+    Assert(CompileOnlyExactHelper("honeypot.dels", "bin/honeypot.elf"), "compile honeypot.dels failed");
+
+    // 2. Seed plain DB user for HTTP login and copy .svc units into sys/services/
+    Assert(RunElfExactHelper("safira_db.elf", "init plain", 0), "db init plain failed");
+    Assert(RunElfExactHelper("safira_db.elf", "useradd alice secret123", 0), "db useradd alice failed");
+    Assert(CopyVfsFileHelper("httpd.svc", "sys/services/httpd.svc"), "copy httpd.svc failed");
+    Assert(CopyVfsFileHelper("maild.svc", "sys/services/maild.svc"), "copy maild.svc failed");
+    Assert(CopyVfsFileHelper("honeypot.svc", "sys/services/honeypot.svc"), "copy honeypot.svc failed");
+
+    // 3. Boot all 3 target services via safirad.elf and allow them to bind sockets
+    Assert(RunElfExactHelper("safirad.elf", "--boot", 0), "safirad --boot failed");
+    startTick := PitGetTicks();
+    SchedSetPreempt(true);
+    while (PitGetTicks() - startTick) < 12 do
+        HaltCpu();
+    end while;
+    SchedSetPreempt(false);
+    Assert(RunElfExactHelper("svcctl.elf", "list", 3), "svcctl list expected 3 units");
+
+    // 4. Exercise HTTP target (GET /, lab path traversal, POST /login)
+    Assert(RunElfExactHelper("snc.elf", "127.0.0.1 80 GET / HTTP/1.0", 0), "http GET / failed");
+    Assert(RunElfExactHelper("snc.elf", "127.0.0.1 80 GET /../version.txt HTTP/1.0", 0), "http traversal failed");
+    Assert(RunElfExactHelper("snc.elf", "127.0.0.1 80 POST /login user=alice&pass=secret123", 0), "http POST /login failed");
+
+    // 5. Exercise Mail target (SMTP SEND port 25 + POP3 RETR port 110)
+    Assert(RunElfExactHelper("snc.elf", "127.0.0.1 25 SEND eve bob Alert Check_Logs", 0), "smtp SEND failed");
+    Assert(RunElfExactHelper("snc.elf", "127.0.0.1 110 RETR bob", 0), "pop3 RETR failed");
+
+    // 6. Exercise Honeypot decoys (Telnet port 23 + fake SSH port 2222)
+    Assert(RunElfExactHelper("snc.elf", "127.0.0.1 23 admin:1234", 0), "honeypot 23 failed");
+    Assert(RunElfExactHelper("snc.elf", "127.0.0.1 2222 SSH-2.0-RedTeam", 0), "honeypot 2222 failed");
+
+    // 7. Stop all services cleanly (releasing owner sockets) and confirm audit logs exist
+    Assert(RunElfExactHelper("safirad.elf", "--stop-all", 0), "safirad --stop-all failed");
+    Assert(SchedReapFinished() = 0, "Unreaped task left after Phase 48");
+
+    VfsFillTestName(SpanFromArray(pBuf), "sys/httpd.log");
+    nIdx := VfsFindBySpan(SubSpan(SpanFromArray(pBuf), 0, 13));
+    Assert((nIdx >= 0) and (VfsGetNodeSize(nIdx) > 0), "sys/httpd.log missing/empty");
+    VfsFillTestName(SpanFromArray(pBuf), "sys/mail.log");
+    nIdx := VfsFindBySpan(SubSpan(SpanFromArray(pBuf), 0, 12));
+    Assert((nIdx >= 0) and (VfsGetNodeSize(nIdx) > 0), "sys/mail.log missing/empty");
+    VfsFillTestName(SpanFromArray(pBuf), "sys/honeypot.log");
+    nIdx := VfsFindBySpan(SubSpan(SpanFromArray(pBuf), 0, 16));
+    Assert((nIdx >= 0) and (VfsGetNodeSize(nIdx) > 0), "sys/honeypot.log missing/empty");
+
+    // 8. Clean up all temporary files/dirs/ELFs and verify zero PMM leak
+    VfsFillTestName(SpanFromArray(pBuf), "sys/httpd.log"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 13)), "rm httpd.log");
+    VfsFillTestName(SpanFromArray(pBuf), "sys/mail.log"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 12)), "rm mail.log");
+    VfsFillTestName(SpanFromArray(pBuf), "sys/honeypot.log"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 16)), "rm honeypot.log");
+    VfsFillTestName(SpanFromArray(pBuf), "sys/service.log"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 15)), "rm service.log");
+    VfsFillTestName(SpanFromArray(pBuf), "sys/services/state.db"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 21)), "rm state.db");
+    VfsFillTestName(SpanFromArray(pBuf), "sys/services/httpd.svc"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 22)), "rm httpd.svc");
+    VfsFillTestName(SpanFromArray(pBuf), "sys/services/maild.svc"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 22)), "rm maild.svc");
+    VfsFillTestName(SpanFromArray(pBuf), "sys/services/honeypot.svc"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 25)), "rm honeypot.svc");
+    VfsFillTestName(SpanFromArray(pBuf), "sys/services"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 12)), "rm sys/services");
+    VfsFillTestName(SpanFromArray(pBuf), "sys/db/mode.cfg"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 15)), "rm mode.cfg");
+    VfsFillTestName(SpanFromArray(pBuf), "sys/db/users.db"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 15)), "rm users.db");
+    VfsFillTestName(SpanFromArray(pBuf), "sys/db/messages.db"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 18)), "rm messages.db");
+    VfsFillTestName(SpanFromArray(pBuf), "sys/db"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 6)), "rm sys/db");
+    VfsFillTestName(SpanFromArray(pBuf), "sys"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 3)), "rm sys");
+    VfsFillTestName(SpanFromArray(pBuf), "bin/safira_httpd.elf"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 20)), "rm safira_httpd.elf");
+    VfsFillTestName(SpanFromArray(pBuf), "bin/safira_maild.elf"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 20)), "rm safira_maild.elf");
+    VfsFillTestName(SpanFromArray(pBuf), "bin/honeypot.elf"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 16)), "rm honeypot.elf");
+    VfsFillTestName(SpanFromArray(pBuf), "bin"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 3)), "rm bin");
+    VfsFillTestName(SpanFromArray(pBuf), "safirad.elf"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 11)), "rm safirad.elf");
+    VfsFillTestName(SpanFromArray(pBuf), "svcctl.elf"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 10)), "rm svcctl.elf");
+    VfsFillTestName(SpanFromArray(pBuf), "snc.elf"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 7)), "rm snc.elf");
+    VfsFillTestName(SpanFromArray(pBuf), "safira_db.elf"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 13)), "rm safira_db.elf");
+
+    Assert(PmmGetFreeFrames() = freeBefore, "PMM leak after Phase 48 self-test");
+end RunPhase48SelfTests;
+
+procedure SeedVfsLineHelper(pathStr: CStr; lineStr: CStr) is
+var
+    pBuf: array[32] of UInt8 := Default(array[32] of UInt8);
+    dBuf: array[96] of UInt8 := Default(array[96] of UInt8);
+    pLen: Int32;
+    dLen: Int32;
+begin
+    pLen := 0; while (pathStr[pLen] <> '\0') and (pLen < 31) do pBuf[pLen] := pathStr[pLen] as UInt8; pLen := pLen + 1; end while;
+    dLen := 0; while (lineStr[dLen] <> '\0') and (dLen < 94) do dBuf[dLen] := lineStr[dLen] as UInt8; dLen := dLen + 1; end while;
+    dBuf[dLen] := 10; dLen := dLen + 1;
+    unsafe
+        Assert(VfsCreateAndWrite(SubSpan(SpanFromArray(pBuf), 0, pLen), PtrFromAddr<UInt8>(AddrOf(@dBuf[0])), dLen as USize) >= 0, "seed log failed");
+    end unsafe;
+end SeedVfsLineHelper;
+
+procedure RunPhase49SelfTests is
+var
+    pBuf: array[32] of UInt8 := Default(array[32] of UInt8);
+    freeBefore: USize;
+    playsBefore: UInt32;
+    dropsBefore: UInt64;
+    nIdx: Int32;
+begin
+    freeBefore := PmmGetFreeFrames();
+    playsBefore := Ac97GetPlayCount();
+
+    // 1. Compile Blue Team SOC tools + Red Team scan helper
+    Assert(CompileOnlyExactHelper("safira_ids.dels", "safira_ids.elf"), "compile safira_ids.dels failed");
+    Assert(CompileOnlyExactHelper("safira_audit.dels", "safira_audit.elf"), "compile safira_audit.dels failed");
+    Assert(CompileOnlyExactHelper("sniffer.dels", "sniffer.elf"), "compile sniffer.dels failed");
+    Assert(CompileOnlyExactHelper("portscan.dels", "portscan.elf"), "compile portscan.dels failed");
+
+    // 2. Clean firewall/sniffer state and seed SOC log sources
+    Assert(RunElfExactHelper("sniffer.elf", "clear", 0), "sniffer clear failed");
+    FwClearRules();
+    VfsFillTestName(SpanFromArray(pBuf), "sys"); Assert(VfsCreateDir(SubSpan(SpanFromArray(pBuf), 0, 3)) >= 0, "mkdir sys");
+    SeedVfsLineHelper("sys/service.log", "[SAFIRAD] START httpd");
+    SeedVfsLineHelper("sys/httpd.log", "GET /.. 200 LAB_TRAVERSAL");
+    SeedVfsLineHelper("sys/mail.log", "SMTP SEND to=bob");
+    SeedVfsLineHelper("sys/honeypot.log", "[HONEYPOT] TRAP port=23 data=admin:1234");
+    SeedVfsLineHelper("sys/av_db.txt", "lab/doc1.txt|123456");
+
+    // 3. Simulate Red Team port scan (4 distinct loopback TCP SYNs)
+    Assert(RunElfExactHelper("portscan.elf", "127.0.0.1 8079 8082", 0), "portscan 8079..8082 failed");
+
+    // 4. Run safira_ids --scan --ban (expects 3 alerts: PORTSCAN, HONEYPOT_HIT, WEB_ATTACK)
+    Assert(RunElfExactHelper("safira_ids.elf", "--scan --ban", 3), "safira_ids expected 3 alerts");
+    Assert(Ac97GetPlayCount() > playsBefore, "safira_ids did not play AC97 alert chime");
+    Assert(not Ac97IsPlaying(), "safira_ids did not stop AC97 chime");
+    Assert(FwGetRuleCount() >= 1, "safira_ids --ban did not inject firewall DENY rule");
+
+    // 5. Verify Fail2Ban auto-ban actively drops follow-up traffic from 127.0.0.1
+    dropsBefore := FwGetDroppedPackets();
+    Assert(RunElfExactHelper("portscan.elf", "127.0.0.1 8080 8080", 0), "banned portscan probe failed");
+    Assert(FwGetDroppedPackets() > dropsBefore, "Fail2Ban DENY rule did not drop probe");
+
+    // 6. Run SOC log aggregator (summary + report)
+    Assert(RunElfExactHelper("safira_audit.elf", "summary", 0), "safira_audit summary failed");
+    Assert(RunElfExactHelper("safira_audit.elf", "report", 0), "safira_audit report failed");
+    Assert(SchedReapFinished() = 0, "Unreaped task left after Phase 49");
+
+    VfsFillTestName(SpanFromArray(pBuf), "sys/ids.log");
+    nIdx := VfsFindBySpan(SubSpan(SpanFromArray(pBuf), 0, 11));
+    Assert((nIdx >= 0) and (VfsGetNodeSize(nIdx) > 0), "sys/ids.log missing/empty");
+    VfsFillTestName(SpanFromArray(pBuf), "sys/audit_report.txt");
+    nIdx := VfsFindBySpan(SubSpan(SpanFromArray(pBuf), 0, 20));
+    Assert((nIdx >= 0) and (VfsGetNodeSize(nIdx) > 0), "sys/audit_report.txt missing/empty");
+
+    // 7. Restore firewall/sniffer, clean temp files/ELFs, and confirm zero PMM leak
+    FwClearRules();
+    FwClearCaptures();
+    VfsFillTestName(SpanFromArray(pBuf), "sys/ids.log"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 11)), "rm ids.log");
+    VfsFillTestName(SpanFromArray(pBuf), "sys/audit_report.txt"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 20)), "rm audit_report.txt");
+    VfsFillTestName(SpanFromArray(pBuf), "sys/service.log"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 15)), "rm service.log");
+    VfsFillTestName(SpanFromArray(pBuf), "sys/httpd.log"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 13)), "rm httpd.log");
+    VfsFillTestName(SpanFromArray(pBuf), "sys/mail.log"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 12)), "rm mail.log");
+    VfsFillTestName(SpanFromArray(pBuf), "sys/honeypot.log"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 16)), "rm honeypot.log");
+    VfsFillTestName(SpanFromArray(pBuf), "sys/av_db.txt"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 13)), "rm av_db.txt");
+    VfsFillTestName(SpanFromArray(pBuf), "sys"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 3)), "rm sys");
+    VfsFillTestName(SpanFromArray(pBuf), "safira_ids.elf"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 14)), "rm safira_ids.elf");
+    VfsFillTestName(SpanFromArray(pBuf), "safira_audit.elf"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 16)), "rm safira_audit.elf");
+    VfsFillTestName(SpanFromArray(pBuf), "sniffer.elf"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 11)), "rm sniffer.elf");
+    VfsFillTestName(SpanFromArray(pBuf), "portscan.elf"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 12)), "rm portscan.elf");
+
+    Assert(PmmGetFreeFrames() = freeBefore, "PMM leak after Phase 49 self-test");
+end RunPhase49SelfTests;
+
+procedure RunPhase50SelfTests is
+var
+    freeBefore: USize;
+    cmdBuf: array[128] of UInt8 := Default(array[128] of UInt8);
+    cmdLen: Int32;
+    ip0: array[4] of UInt8 := Default(array[4] of UInt8);
+    ip1: array[4] of UInt8 := Default(array[4] of UInt8);
+    frame: array[64] of UInt8 := Default(array[64] of UInt8);
+    eth: ^EthHeader;
+    ip: ^Ipv4Header;
+    res: Int32;
+begin
+    freeBefore := PmmGetFreeFrames();
+
+    // 1. Multiboot cmdline layout & Dual-NIC E1000 baseline
+    Assert(MbVerifyLayout(), "Invalid MultibootInfo cmdline layout");
+    Assert((E1000GetNicCount() >= 1) and E1000IsNicPresent(0), "Primary E1000 NIC missing");
+
+    // 2. Apply router Multiboot -append configuration
+    VfsFillTestName(SpanFromArray(cmdBuf), "ip=10.10.10.1 mask=255.255.255.0 gw=10.10.10.254 ip1=10.10.20.1 mask1=255.255.255.0 role=router");
+    cmdLen := 95;
+    NetApplyCmdline(SubSpan(SpanFromArray(cmdBuf), 0, cmdLen));
+
+    NetGetNicIp(0, SpanFromArray(ip0));
+    NetGetNicIp(1, SpanFromArray(ip1));
+    Assert((ip0[0] = 10) and (ip0[1] = 10) and (ip0[2] = 10) and (ip0[3] = 1), "eth0 IP apply failed");
+    Assert((ip1[0] = 10) and (ip1[1] = 10) and (ip1[2] = 20) and (ip1[3] = 1), "eth1 IP apply failed");
+    Assert((NetGetRole() = NET_ROLE_ROUTER) and NetIsForwarding(), "router role/fwd auto-enable failed");
+    Assert(NetSelectOutNic(10, 10, 20, 10) = 1, "NetSelectOutNic blue subnet failed");
+    Assert(NetSelectOutNic(10, 10, 10, 10) = 0, "NetSelectOutNic red subnet failed");
+
+    // 3. Synthetic 54-byte Eth + IPv4 + TCP frame (10.10.10.10:50000 -> 10.10.20.10:80, TTL=64)
+    unsafe
+        eth := PtrFromAddr<EthHeader>(AddrOf(@frame[0]));
+        eth^.ethType := NetHtons(ETH_TYPE_IPV4);
+        ip := PtrFromAddr<Ipv4Header>(AddrOf(@frame[14]));
+        ip^.verIhl := $45;
+        ip^.tos := 0;
+        ip^.totalLen := NetHtons(40);
+        ip^.ident := NetHtons(1);
+        ip^.flagsFrag := 0;
+        ip^.ttl := 64;
+        ip^.proto := IP_PROTO_TCP;
+        ip^.checksum := 0;
+        ip^.srcIp[0] := 10; ip^.srcIp[1] := 10; ip^.srcIp[2] := 10; ip^.srcIp[3] := 10;
+        ip^.dstIp[0] := 10; ip^.dstIp[1] := 10; ip^.dstIp[2] := 20; ip^.dstIp[3] := 10;
+        ip^.checksum := NetChecksum16(AddrOf(@frame[14]), 20);
+        // TCP src=50000 ($C350), dst=80 ($0050)
+        frame[34] := $C3; frame[35] := $50;
+        frame[36] := $00; frame[37] := $50;
+
+        // 3a. Forward allowed -> TTL decremented 64->63, checksum valid, fwdCount=1
+        res := NetForwardIpv4Frame(0, AddrOf(@frame[0]), 54);
+        Assert((res = 1) and (ip^.ttl = 63) and (NetChecksum16(AddrOf(@frame[14]), 20) = 0) and (NetGetFwdCount() = 1),
+               "L3 IPv4 forward failed");
+
+        // 3b. TTL expired -> dropped
+        ip^.ttl := 1;
+        ip^.checksum := 0;
+        ip^.checksum := NetChecksum16(AddrOf(@frame[14]), 20);
+        res := NetForwardIpv4Frame(0, AddrOf(@frame[0]), 54);
+        Assert((res = 0) and (NetGetFwdDropped() = 1), "L3 TTL drop check failed");
+
+        // 3c. FW_DIR_FWD DENY rule -> blocked
+        ip^.ttl := 64;
+        ip^.checksum := 0;
+        ip^.checksum := NetChecksum16(AddrOf(@frame[14]), 20);
+        Assert(FwAddRule(FW_DIR_FWD, FW_PROTO_TCP, FW_ACT_DENY, 10, 10, 20, 10, 80) >= 0, "Add FW_DIR_FWD rule failed");
+        res := NetForwardIpv4Frame(0, AddrOf(@frame[0]), 54);
+        Assert((res = -1) and (NetGetFwdDropped() = 2), "FW_DIR_FWD DENY check failed");
+    end unsafe;
+
+    // 4. Restore default SLIRP network state and confirm zero PMM leak
+    FwClearRules();
+    FwClearCaptures();
+    NetInit();
+    Assert(PmmGetFreeFrames() = freeBefore, "PMM leak after Phase 50 self-test");
+end RunPhase50SelfTests;
+
+function VfsAssocLookupCStr(s: CStr) return UInt8 is
+var
+    buf: array[32] of UInt8 := Default(array[32] of UInt8);
+    n: Int32;
+begin
+    n := 0;
+    while (s[n] <> '\0') and (n < 31) do buf[n] := s[n] as UInt8; n := n + 1; end while;
+    return VfsAssocLookup(SubSpan(SpanFromArray(buf), 0, n));
+end VfsAssocLookupCStr;
+
+function VfsFindCStrHelper(s: CStr) return Int32 is
+var
+    buf: array[32] of UInt8 := Default(array[32] of UInt8);
+    n: Int32;
+begin
+    n := 0;
+    while (s[n] <> '\0') and (n < 31) do buf[n] := s[n] as UInt8; n := n + 1; end while;
+    return VfsFindBySpan(SubSpan(SpanFromArray(buf), 0, n));
+end VfsFindCStrHelper;
+
+procedure RunPhase51SelfTests is
+var
+    freeBefore: USize;
+    pBuf: array[32] of UInt8 := Default(array[32] of UInt8);
+    cmdBuf: array[32] of UInt8 := Default(array[32] of UInt8);
+    outBuf: array[512] of UInt8 := Default(array[512] of UInt8);
+    fakeHdr: array[8] of UInt8 := Default(array[8] of UInt8);
+    extBuf: array[8] of UInt8 := Default(array[8] of UInt8);
+    outLen: Int32;
+    nIdx: Int32;
+    wFiles: Int32;
+begin
+    freeBefore := PmmGetFreeFrames();
+
+    // 1. Default extension associations (sys/assoc.db / InitRD assoc.db)
+    Assert(VfsAssocLookupCStr("demo.dels") = VFS_ASSOC_IDE, "assoc demo.dels failed");
+    Assert(VfsAssocLookupCStr("index.html") = VFS_ASSOC_BROWSER, "assoc index.html failed");
+    Assert(VfsAssocLookupCStr("logo.bmp") = VFS_ASSOC_IMG, "assoc logo.bmp failed");
+    Assert(VfsAssocLookupCStr("chime.wav") = VFS_ASSOC_PLAYER, "assoc chime.wav failed");
+    Assert(VfsAssocLookupCStr("hello.elf") = VFS_ASSOC_EXEC, "assoc hello.elf failed");
+    Assert(VfsAssocLookupCStr("version.txt") = VFS_ASSOC_NOTES, "assoc version.txt failed");
+    Assert(VfsAssocLookupCStr("users.db") = VFS_ASSOC_DB, "assoc users.db failed");
+    Assert(VfsAssocLookupCStr("math.sobj") = VFS_ASSOC_CUTTER, "assoc math.sobj failed");
+
+    // 2. Persist custom override to sys/assoc.db and reload
+    VfsFillTestName(SpanFromArray(extBuf), "txt");
+    Assert(VfsAssocSet(SubSpan(SpanFromArray(extBuf), 0, 3), VFS_ASSOC_IDE), "VfsAssocSet txt failed");
+    Assert(VfsAssocSave(), "VfsAssocSave failed");
+    VfsAssocInitDefaults();
+    Assert(VfsAssocLookupCStr("note.txt") = VFS_ASSOC_NOTES, "Reset default txt failed");
+    Assert(VfsAssocLoad(), "VfsAssocLoad sys/assoc.db failed");
+    Assert(VfsAssocLookupCStr("note.txt") = VFS_ASSOC_IDE, "Reloaded txt->ide failed");
+    VfsFillTestName(SpanFromArray(pBuf), "sys/assoc.db"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 12)), "rm sys/assoc.db");
+    VfsFillTestName(SpanFromArray(pBuf), "sys"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 3)), "rm sys");
+    VfsAssocInitDefaults();
+
+    // 3. Magic-byte detection & spoofed extension mismatch check
+    nIdx := VfsFindCStrHelper("hello.elf");
+    Assert((VfsDetectMagic(nIdx) = VFS_MAGIC_ELF64) and (not VfsIsExtMismatch(SubSpan(SpanFromArray(pBuf), 0, 0), VFS_MAGIC_ELF64)),
+           "hello.elf magic check failed");
+    Assert(VfsDetectMagic(VfsFindCStrHelper("logo.bmp")) = VFS_MAGIC_BMP, "logo.bmp magic failed");
+    Assert(VfsDetectMagic(VfsFindCStrHelper("pattern.ppm")) = VFS_MAGIC_PPM, "pattern.ppm magic failed");
+    Assert(VfsDetectMagic(VfsFindCStrHelper("chime.wav")) = VFS_MAGIC_WAV, "chime.wav magic failed");
+    Assert(VfsDetectMagic(VfsFindCStrHelper("index.html")) = VFS_MAGIC_HTML, "index.html magic failed");
+    Assert(VfsDetectMagic(VfsFindCStrHelper("demo.dels")) = VFS_MAGIC_ASCII, "demo.dels magic failed");
+
+    fakeHdr[0] := $7F; fakeHdr[1] := 69; fakeHdr[2] := 76; fakeHdr[3] := 70; fakeHdr[4] := 2; fakeHdr[5] := 1; fakeHdr[6] := 1; fakeHdr[7] := 0;
+    VfsFillTestName(SpanFromArray(pBuf), "fake.txt");
+    unsafe
+        nIdx := VfsCreateAndWrite(SubSpan(SpanFromArray(pBuf), 0, 8), PtrFromAddr<UInt8>(AddrOf(@fakeHdr[0])), 8);
+    end unsafe;
+    Assert((nIdx >= 0) and (VfsDetectMagic(nIdx) = VFS_MAGIC_ELF64) and VfsIsExtMismatch(SubSpan(SpanFromArray(pBuf), 0, 8), VFS_MAGIC_ELF64),
+           "Spoofed ELF as .txt mismatch check failed");
+
+    // 4. Shell commands: file, assoc, open
+    VfsFillTestName(SpanFromArray(cmdBuf), "file hello.elf");
+    unsafe outLen := ShellExecCaptured(AddrOf(@cmdBuf[0]), 14, AddrOf(@outBuf[0]), 512); end unsafe;
+    Assert(StrBufContainsCStr(SpanFromArray(outBuf), outLen, "ELF64"), "shell 'file hello.elf' failed");
+
+    VfsFillTestName(SpanFromArray(cmdBuf), "file fake.txt");
+    unsafe outLen := ShellExecCaptured(AddrOf(@cmdBuf[0]), 13, AddrOf(@outBuf[0]), 512); end unsafe;
+    Assert(StrBufContainsCStr(SpanFromArray(outBuf), outLen, "MISMATCH"), "shell 'file fake.txt' mismatch failed");
+
+    VfsFillTestName(SpanFromArray(cmdBuf), "assoc");
+    unsafe outLen := ShellExecCaptured(AddrOf(@cmdBuf[0]), 5, AddrOf(@outBuf[0]), 512); end unsafe;
+    Assert(StrBufContainsCStr(SpanFromArray(outBuf), outLen, "html=browser"), "shell 'assoc' failed");
+
+    VfsFillTestName(SpanFromArray(cmdBuf), "open version.txt");
+    unsafe outLen := ShellExecCaptured(AddrOf(@cmdBuf[0]), 16, AddrOf(@outBuf[0]), 512); end unsafe;
+    Assert(StrBufContainsCStr(SpanFromArray(outBuf), outLen, "[OPEN]"), "shell 'open version.txt' failed");
+
+    VfsFillTestName(SpanFromArray(pBuf), "fake.txt");
+    Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 8)), "rm fake.txt failed");
+
+    // 5. GUI File Manager association routing, Open With Cutter, and color badge render
+    FbSetDoubleBuffer(true);
+    WmInit();
+    wFiles := WmOpenApp(WM_APP_FILES);
+    Assert(wFiles >= 0, "Failed to open File Manager in Phase 51");
+
+    VfsFillTestName(SpanFromArray(pBuf), "index.html");
+    FilesSelectFullPath(SubSpan(SpanFromArray(pBuf), 0, 10));
+    Assert(FilesEnterOrOpenSelected() = FILES_ACT_OPEN_BROWSER, "index.html should open Browser");
+    Assert(BrowserLoadFile(SubSpan(SpanFromArray(pBuf), 0, 10)) and BrowserContainsText("Safira HTTPd"),
+           "BrowserLoadFile index.html failed");
+
+    VfsFillTestName(SpanFromArray(pBuf), "version.txt");
+    FilesSelectFullPath(SubSpan(SpanFromArray(pBuf), 0, 11));
+    Assert(FilesEnterOrOpenSelected() = FILES_ACT_OPEN_NOTES, "version.txt should open Notes");
+    Assert(NotesLoadFile(SubSpan(SpanFromArray(pBuf), 0, 11)) and (NotesGetLineCount() >= 1),
+           "NotesLoadFile version.txt failed");
+
+    VfsFillTestName(SpanFromArray(pBuf), "hello.elf");
+    FilesSelectFullPath(SubSpan(SpanFromArray(pBuf), 0, 9));
+    Assert(FilesOpenSelectedWith(VFS_ASSOC_CUTTER) = FILES_ACT_RUN_CMD, "Open With Cutter failed");
+
+    WmRenderFrame();
+    FbSetDoubleBuffer(false);
+    ConsoleClear();
+
+    Assert(PmmGetFreeFrames() = freeBefore, "PMM leak after Phase 51 self-test");
+end RunPhase51SelfTests;
+
 export extern c procedure kmain(mbMagic: UInt32; mbInfoAddr: USize) is
 var
     vgaAddr: USize;
     kmainAddr: USize;
     shellTid: Int32;
     vfsMounted: Int32;
+    mbCmdBuf: array[128] of UInt8 := Default(array[128] of UInt8);
+    mbCmdLen: Int32;
 begin
     SerialInit();
     ConsoleInit();
@@ -3286,6 +3670,7 @@ begin
     Ac97Init();
     AtaInit();
     DiskFsMount();
+    VfsAssocLoad();
     RunPhase13SelfTests();
     SerialWriteLn("[INFO] PCI bus, ATA PIO disk, and persistent writable DiskFS (write/rm) verified.");
 
@@ -3366,6 +3751,16 @@ begin
     E1000Init();
     FwInit();
     NetInit();
+    if MbIsValid(mbMagic, mbInfoAddr) then
+        unsafe
+            if MbHasCmdline(PtrFromAddr<MultibootInfo>(mbInfoAddr)) then
+                mbCmdLen := MbReadCmdline(PtrFromAddr<MultibootInfo>(mbInfoAddr), SpanFromArray(mbCmdBuf));
+                if mbCmdLen > 0 then
+                    NetApplyCmdline(SubSpan(SpanFromArray(mbCmdBuf), 0, mbCmdLen));
+                end if;
+            end if;
+        end unsafe;
+    end if;
     TcpInit();
     RunPhase14SelfTests();
     SerialWriteLn("[INFO] E1000 NIC, Ethernet/ARP/IPv4/ICMP stack, and SLIRP ping (10.0.2.2) verified.");
@@ -3478,9 +3873,21 @@ begin
     RunPhase47SelfTests();
     SerialWriteLn("[INFO] Phase 47 (v5.4) Applied Cryptography (SHA-256, salt, XOR, ChaCha20) & Structured DB (safira_db) verified.");
 
+    RunPhase48SelfTests();
+    SerialWriteLn("[INFO] Phase 48 (v5.5) Target Services (safira_httpd, safira_maild SMTP/POP3, honeypot Telnet/SSH) verified.");
+
+    RunPhase49SelfTests();
+    SerialWriteLn("[INFO] Phase 49 (v5.6) Blue Team SOC (safira_ids Fail2Ban + AC97 alert, safira_audit) verified.");
+
+    RunPhase50SelfTests();
+    SerialWriteLn("[INFO] Phase 50 (v6.0) Cyber Range (Multiboot -append, Dual-NIC E1000, L3 IPv4 Forward & FW_DIR_FWD) verified.");
+
+    RunPhase51SelfTests();
+    SerialWriteLn("[INFO] Phase 51 (v6.1) File Extensions (sys/assoc.db, assoc/open, magic-byte file & GUI badges) verified.");
+
     ConsoleSetColor(COLOR_LIGHT_CYAN, COLOR_BLUE);
     ConsoleWriteLn(" ==============================================================================");
-    ConsoleWriteLn("          KERNEL SAFIRA v5.4 (x86_64 Bare-Metal DelSafe -> FPC / C99)        ");
+    ConsoleWriteLn("          KERNEL SAFIRA v6.1 (x86_64 Bare-Metal DelSafe -> FPC / C99)        ");
     ConsoleWriteLn(" ==============================================================================");
     ConsoleWriteLn("");
 
@@ -3523,7 +3930,7 @@ begin
     ConsoleSetColor(COLOR_WHITE, COLOR_BLUE);
     ConsoleWriteLn(" Kernel Safira running in Ring 0 with Interactive Shell (type 'help').");
 
-    SerialWriteLn("[INFO] Phase 47 (v5.4) initialization complete. Interactive shell running in dedicated task.");
+    SerialWriteLn("[INFO] Phase 51 (v6.1) initialization complete. Interactive shell running in dedicated task.");
 
     SchedSetPreempt(true);
     shellTid := TaskSpawn(ShellTaskMain, 0);

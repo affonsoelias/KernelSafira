@@ -12,6 +12,8 @@
 #endif
 #endif
 
+extern void DelSafePanic(const char* msg, const char* fileName, int32_t line);
+
 static const int32_t CAL_BG = 0x000F172A;
 static const int32_t CAL_BAR_BG = 0x00162236;
 static const int32_t CAL_BTN_BG = 0x001E293B;
@@ -22,6 +24,23 @@ static const int32_t CAL_TEXT_DIM = 0x0094A3B8;
 static const int32_t CAL_ACCENT = 0x0038BDF8;
 static const int32_t CAL_GREEN = 0x004ADE80;
 static const int32_t CAL_AMBER = 0x00F59E0B;
+
+#ifndef DELSAFE_SPAN_UInt8_DEFINED
+#define DELSAFE_SPAN_UInt8_DEFINED
+typedef struct { uint8_t* ptr; size_t len; } DelSafeSpan_UInt8;
+#endif
+static inline uint8_t* DelSafeSpanAt_UInt8(DelSafeSpan_UInt8 s, size_t idx, const char* file, int32_t line) {
+    if (idx >= s.len) {
+        DelSafePanic("Span index out of bounds", file, line);
+    }
+    return &s.ptr[idx];
+}
+static inline DelSafeSpan_UInt8 DelSafeSubSpan_UInt8(DelSafeSpan_UInt8 s, int64_t start, int64_t len, const char* file, int32_t line) {
+    if (start < 0 || len < 0 || (size_t)start > s.len || (size_t)len > (s.len - (size_t)start)) {
+        DelSafePanic("SubSpan out of bounds", file, line);
+    }
+    return (DelSafeSpan_UInt8){ (len > 0) ? (s.ptr + (size_t)start) : NULL, (size_t)len };
+}
 
 static int32_t CalViewYear;
 static int32_t CalViewMonth;

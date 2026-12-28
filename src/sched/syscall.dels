@@ -1015,6 +1015,7 @@ begin
         return $FFFFFFFFFFFFFFFF;
     end if;
     if SchedKillTask(tid) then
+        TcpCloseByOwner(tid);
         return 0;
     end if;
     return $FFFFFFFFFFFFFFFF;
@@ -1138,6 +1139,7 @@ begin
     if sid < 0 then
         return $FFFFFFFFFFFFFFFF;
     end if;
+    TcpSetSockOwner(sid, SchedGetCurrentId());
     return sid as UInt64;
 end SyscallHandleTcpListen;
 
@@ -1153,6 +1155,7 @@ begin
     if op = 0 then
         res := TcpSockAccept(a1 as Int32);
         if res < 0 then return $FFFFFFFFFFFFFFFF; end if;
+        if res > 0 then TcpSetSockOwner(res, SchedGetCurrentId()); end if;
         return res as UInt64;
     else if op = 1 then
         ip0 := ((a1 shr 24) and $FF) as UInt8;
@@ -1166,6 +1169,7 @@ begin
         DisableInterrupts();
         SchedSetPreempt(wasPreempt);
         if res < 0 then return $FFFFFFFFFFFFFFFF; end if;
+        if res > 0 then TcpSetSockOwner(res, SchedGetCurrentId()); end if;
         return res as UInt64;
     else if op = 2 then
         nLen := a3 as Int32;
@@ -1459,6 +1463,7 @@ begin
     else if sysNum = SYS_EXIT then
         SyscallExitCount := SyscallExitCount + 1;
         LastUserExitCode := arg0 as Int32;
+        TcpCloseByOwner(SchedGetCurrentId());
         SchedMarkCurrentFinished(LastUserExitCode);
         return SchedOnYield(frameAddr);
     else if sysNum = SYS_GETPID then

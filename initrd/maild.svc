@@ -1,0 +1,6 @@
+name=maild
+exec=bin/safira_maild.elf
+args=
+autostart=1
+restart=on-failure
+depends=

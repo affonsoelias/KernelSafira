@@ -68,11 +68,11 @@ type
 
   TDelSafeCFn_P3_94CB94FC = function(const _p0: Int32; const _p1: PUInt8; const _p2: Int32): Boolean; cdecl;
 
-  PDelSafeSpanElem_USize = sched.PDelSafeSpanElem_USize;
-  TDelSafeSpan_USize = sched.TDelSafeSpan_USize;
-
   PDelSafeSpanElem_UInt8 = sched.PDelSafeSpanElem_UInt8;
   TDelSafeSpan_UInt8 = sched.TDelSafeSpan_UInt8;
+
+  PDelSafeSpanElem_USize = sched.PDelSafeSpanElem_USize;
+  TDelSafeSpan_USize = sched.TDelSafeSpan_USize;
 
   PDelSafeSpanElem_UInt64 = sched.PDelSafeSpanElem_UInt64;
   TDelSafeSpan_UInt64 = sched.TDelSafeSpan_UInt64;
@@ -146,30 +146,6 @@ begin
   Result.ss := A_ss;
 end;
 
-function DelSafeMakeSpan_USize(const p: PDelSafeSpanElem_USize; const n: PtrUInt): TDelSafeSpan_USize;
-begin
-  Result.ptr := p;
-  Result.len := n;
-end;
-
-function DelSafeSpanAt_USize(const s: TDelSafeSpan_USize; const idx: PtrUInt; const f: PChar; const ln: Int32): PDelSafeSpanElem_USize;
-begin
-  if idx >= s.len then
-    DelSafePanic(PChar('Span index out of bounds'#0), f, ln);
-  Result := PDelSafeSpanElem_USize(PtrUInt(s.ptr) + idx * SizeOf(PtrUInt));
-end;
-
-function DelSafeSubSpan_USize(const s: TDelSafeSpan_USize; const startIdx: Int64; const subLen: Int64; const f: PChar; const ln: Int32): TDelSafeSpan_USize;
-begin
-  if (startIdx < 0) or (subLen < 0) or (PtrUInt(startIdx) > s.len) or (PtrUInt(subLen) > (s.len - PtrUInt(startIdx))) then
-    DelSafePanic(PChar('SubSpan out of bounds'#0), f, ln);
-  if subLen > 0 then
-    Result.ptr := PDelSafeSpanElem_USize(PtrUInt(s.ptr) + PtrUInt(startIdx) * SizeOf(PtrUInt))
-  else
-    Result.ptr := nil;
-  Result.len := PtrUInt(subLen);
-end;
-
 function DelSafeMakeSpan_UInt8(const p: PDelSafeSpanElem_UInt8; const n: PtrUInt): TDelSafeSpan_UInt8;
 begin
   Result.ptr := p;
@@ -189,6 +165,30 @@ begin
     DelSafePanic(PChar('SubSpan out of bounds'#0), f, ln);
   if subLen > 0 then
     Result.ptr := PDelSafeSpanElem_UInt8(PtrUInt(s.ptr) + PtrUInt(startIdx) * SizeOf(UInt8))
+  else
+    Result.ptr := nil;
+  Result.len := PtrUInt(subLen);
+end;
+
+function DelSafeMakeSpan_USize(const p: PDelSafeSpanElem_USize; const n: PtrUInt): TDelSafeSpan_USize;
+begin
+  Result.ptr := p;
+  Result.len := n;
+end;
+
+function DelSafeSpanAt_USize(const s: TDelSafeSpan_USize; const idx: PtrUInt; const f: PChar; const ln: Int32): PDelSafeSpanElem_USize;
+begin
+  if idx >= s.len then
+    DelSafePanic(PChar('Span index out of bounds'#0), f, ln);
+  Result := PDelSafeSpanElem_USize(PtrUInt(s.ptr) + idx * SizeOf(PtrUInt));
+end;
+
+function DelSafeSubSpan_USize(const s: TDelSafeSpan_USize; const startIdx: Int64; const subLen: Int64; const f: PChar; const ln: Int32): TDelSafeSpan_USize;
+begin
+  if (startIdx < 0) or (subLen < 0) or (PtrUInt(startIdx) > s.len) or (PtrUInt(subLen) > (s.len - PtrUInt(startIdx))) then
+    DelSafePanic(PChar('SubSpan out of bounds'#0), f, ln);
+  if subLen > 0 then
+    Result.ptr := PDelSafeSpanElem_USize(PtrUInt(s.ptr) + PtrUInt(startIdx) * SizeOf(PtrUInt))
   else
     Result.ptr := nil;
   Result.len := PtrUInt(subLen);

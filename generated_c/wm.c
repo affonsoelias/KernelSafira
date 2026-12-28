@@ -54,14 +54,16 @@ static const int32_t WM_CTX_W = 144;
 static const int32_t WM_CTX_ITEM_H = 20;
 static const int32_t WM_CTX_ITEMS = 4;
 static const int32_t WM_CTX_H = 88;
+static const int32_t WM_CTX_FILES_ITEMS = 6;
+static const int32_t WM_CTX_FILES_H = 128;
 
-#ifndef DELSAFE_CFN_P1_2776E65A_DEFINED
-#define DELSAFE_CFN_P1_2776E65A_DEFINED
-typedef void (*DelSafeCFn_P1_2776E65A)(uintptr_t);
-#endif
 #ifndef DELSAFE_CFN_P4_400F366A_DEFINED
 #define DELSAFE_CFN_P4_400F366A_DEFINED
 typedef uintptr_t (*DelSafeCFn_P4_400F366A)(int32_t, uintptr_t, uint8_t*, uintptr_t);
+#endif
+#ifndef DELSAFE_CFN_P1_2776E65A_DEFINED
+#define DELSAFE_CFN_P1_2776E65A_DEFINED
+typedef void (*DelSafeCFn_P1_2776E65A)(uintptr_t);
 #endif
 #ifndef DELSAFE_CFN_P4_DED78E1C_DEFINED
 #define DELSAFE_CFN_P4_DED78E1C_DEFINED
@@ -87,18 +89,6 @@ typedef struct { uintptr_t* ptr; size_t len; } DelSafeSpan_USize;
 #define DELSAFE_SPAN_UInt64_DEFINED
 typedef struct { uint64_t* ptr; size_t len; } DelSafeSpan_UInt64;
 #endif
-static inline uintptr_t* DelSafeSpanAt_USize(DelSafeSpan_USize s, size_t idx, const char* file, int32_t line) {
-    if (idx >= s.len) {
-        DelSafePanic("Span index out of bounds", file, line);
-    }
-    return &s.ptr[idx];
-}
-static inline DelSafeSpan_USize DelSafeSubSpan_USize(DelSafeSpan_USize s, int64_t start, int64_t len, const char* file, int32_t line) {
-    if (start < 0 || len < 0 || (size_t)start > s.len || (size_t)len > (s.len - (size_t)start)) {
-        DelSafePanic("SubSpan out of bounds", file, line);
-    }
-    return (DelSafeSpan_USize){ (len > 0) ? (s.ptr + (size_t)start) : NULL, (size_t)len };
-}
 static inline uint8_t* DelSafeSpanAt_UInt8(DelSafeSpan_UInt8 s, size_t idx, const char* file, int32_t line) {
     if (idx >= s.len) {
         DelSafePanic("Span index out of bounds", file, line);
@@ -110,6 +100,18 @@ static inline DelSafeSpan_UInt8 DelSafeSubSpan_UInt8(DelSafeSpan_UInt8 s, int64_
         DelSafePanic("SubSpan out of bounds", file, line);
     }
     return (DelSafeSpan_UInt8){ (len > 0) ? (s.ptr + (size_t)start) : NULL, (size_t)len };
+}
+static inline uintptr_t* DelSafeSpanAt_USize(DelSafeSpan_USize s, size_t idx, const char* file, int32_t line) {
+    if (idx >= s.len) {
+        DelSafePanic("Span index out of bounds", file, line);
+    }
+    return &s.ptr[idx];
+}
+static inline DelSafeSpan_USize DelSafeSubSpan_USize(DelSafeSpan_USize s, int64_t start, int64_t len, const char* file, int32_t line) {
+    if (start < 0 || len < 0 || (size_t)start > s.len || (size_t)len > (s.len - (size_t)start)) {
+        DelSafePanic("SubSpan out of bounds", file, line);
+    }
+    return (DelSafeSpan_USize){ (len > 0) ? (s.ptr + (size_t)start) : NULL, (size_t)len };
 }
 static inline uint64_t* DelSafeSpanAt_UInt64(DelSafeSpan_UInt64 s, size_t idx, const char* file, int32_t line) {
     if (idx >= s.len) {
@@ -178,6 +180,9 @@ static void WmRunFilesPendingCmd(void);
 static void WmOpenFilesPendingInIde(void);
 static void WmOpenFilesPendingInImgView(void);
 static void WmOpenFilesPendingInPlayer(void);
+static void WmOpenFilesPendingInBrowser(void);
+static void WmOpenFilesPendingInNotes(void);
+static void WmDispatchFilesAction(int32_t act);
 static void WmHandleIdeAction(int32_t act);
 static void WmHandleSettingsAction(int32_t act);
 static void WmHandleTaskMgrAction(int32_t act);
@@ -494,7 +499,7 @@ int32_t WmOpenApp(uint8_t appKind) {
                 slot = WmCreateWindow(140, 88, 360, 184, "About Safira", WM_ACCENT_PURPLE);
                 if ((slot >= 0)) {
                     WmWindows[slot].appKind = WM_APP_ABOUT;
-                    WmSetWindowLine(slot, 0, "Kernel Safira v5.4 (x86_64)");
+                    WmSetWindowLine(slot, 0, "Kernel Safira v6.1 (x86_64)");
                     WmSetWindowLine(slot, 1, "DelSafe v0.7.0 -> FPC / C99");
                     WmSetWindowLine(slot, 2, "AC97 PCM Audio + ImgView");
                     WmSetWindowLine(slot, 3, "Web Browser + Boot-GUI + Audio");
@@ -737,6 +742,8 @@ void WmHandleMouseEvent(int32_t mx, int32_t my, uint8_t buttons) {
     int32_t tabX;
     int32_t menuIdx;
     int32_t ctxKind;
+    int32_t ctxH;
+    int32_t ctxItems;
     int32_t iconY;
     int32_t wx;
     int32_t wy;
@@ -772,13 +779,17 @@ void WmHandleMouseEvent(int32_t mx, int32_t my, uint8_t buttons) {
             } else {
                 WmCtxKind = WM_CTX_DESKTOP;
             }
+            ctxH = WM_CTX_H;
+            if ((WmCtxKind == WM_CTX_FILES)) {
+                ctxH = WM_CTX_FILES_H;
+            }
             nx = mx;
             ny = my;
             if ((nx > (WmCurW() - WM_CTX_W))) {
                 nx = (WmCurW() - WM_CTX_W);
             }
-            if ((ny > (WmCurDesktopH() - WM_CTX_H))) {
-                ny = (WmCurDesktopH() - WM_CTX_H);
+            if ((ny > (WmCurDesktopH() - ctxH))) {
+                ny = (WmCurDesktopH() - ctxH);
             }
             if ((nx < 0)) {
                 nx = 0;
@@ -794,10 +805,16 @@ void WmHandleMouseEvent(int32_t mx, int32_t my, uint8_t buttons) {
             if ((WmCtxKind != WM_CTX_NONE)) {
                 ctxKind = WmCtxKind;
                 WmCtxKind = WM_CTX_NONE;
-                if (((((mx >= WmCtxX) && (mx < (WmCtxX + WM_CTX_W))) && (my >= WmCtxY)) && (my < (WmCtxY + WM_CTX_H)))) {
+                ctxH = WM_CTX_H;
+                ctxItems = WM_CTX_ITEMS;
+                if ((ctxKind == WM_CTX_FILES)) {
+                    ctxH = WM_CTX_FILES_H;
+                    ctxItems = WM_CTX_FILES_ITEMS;
+                }
+                if (((((mx >= WmCtxX) && (mx < (WmCtxX + WM_CTX_W))) && (my >= WmCtxY)) && (my < (WmCtxY + ctxH)))) {
                     if ((my >= (WmCtxY + 4))) {
                         menuIdx = ((my - (WmCtxY + 4)) / WM_CTX_ITEM_H);
-                        if (((menuIdx >= 0) && (menuIdx < WM_CTX_ITEMS))) {
+                        if (((menuIdx >= 0) && (menuIdx < ctxItems))) {
                             WmDispatchContextItem(ctxKind, menuIdx);
                         }
                     }
@@ -906,25 +923,7 @@ void WmHandleMouseEvent(int32_t mx, int32_t my, uint8_t buttons) {
                                 if ((WmWindows[hit].appKind == WM_APP_FILES)) {
                                     wh = WmWindows[hit].h;
                                     menuIdx = FilesHandleClick(wx, wy, ww, wh, mx, my);
-                                    if ((menuIdx == FILES_ACT_OPEN_TRASH)) {
-                                        WmOpenApp(WM_APP_TRASH);
-                                    } else {
-                                        if ((menuIdx == FILES_ACT_RUN_CMD)) {
-                                            WmRunFilesPendingCmd();
-                                        } else {
-                                            if ((menuIdx == FILES_ACT_OPEN_IDE)) {
-                                                WmOpenFilesPendingInIde();
-                                            } else {
-                                                if ((menuIdx == FILES_ACT_OPEN_IMG)) {
-                                                    WmOpenFilesPendingInImgView();
-                                                } else {
-                                                    if ((menuIdx == FILES_ACT_OPEN_MEL)) {
-                                                        WmOpenFilesPendingInPlayer();
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
+                                    WmDispatchFilesAction(menuIdx);
                                 } else {
                                     if ((WmWindows[hit].appKind == WM_APP_TRASH)) {
                                         wh = WmWindows[hit].h;
@@ -1091,25 +1090,7 @@ void WmHandleKey(char ch) {
     code = ((uint8_t)(ch));
     if ((WmWindows[fid].appKind == WM_APP_FILES)) {
         cand = FilesHandleKey(ch);
-        if ((cand == FILES_ACT_OPEN_TRASH)) {
-            WmOpenApp(WM_APP_TRASH);
-        } else {
-            if ((cand == FILES_ACT_RUN_CMD)) {
-                WmRunFilesPendingCmd();
-            } else {
-                if ((cand == FILES_ACT_OPEN_IDE)) {
-                    WmOpenFilesPendingInIde();
-                } else {
-                    if ((cand == FILES_ACT_OPEN_IMG)) {
-                        WmOpenFilesPendingInImgView();
-                    } else {
-                        if ((cand == FILES_ACT_OPEN_MEL)) {
-                            WmOpenFilesPendingInPlayer();
-                        }
-                    }
-                }
-            }
-        }
+        WmDispatchFilesAction(cand);
         return;
     } else {
         if ((WmWindows[fid].appKind == WM_APP_TRASH)) {
@@ -1470,7 +1451,7 @@ int32_t WmLaunchElfCStr(const char* elfName, const char* argsStr) {
         aBuf[aLen] = ((uint8_t)(argsStr[aLen]));
         aLen = (aLen + 1);
     }
-    return WmLaunchElf(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((eBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(eLen), "wm", 2698), DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((aBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(aLen), "wm", 2698));
+    return WmLaunchElf(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((eBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(eLen), "wm", 2727), DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((aBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(aLen), "wm", 2727));
     return result;
 }
 
@@ -2000,9 +1981,9 @@ static void WmBufAppendChar(DelSafeSpan_UInt8 buf, int32_t* pos, char c) {
         p = (*(pos));
     }
     if ((p < (((int32_t)(buf.len)) - 1))) {
-        (*DelSafeSpanAt_UInt8(buf, (size_t)(p), "wm", 1128)) = ((uint8_t)(c));
+        (*DelSafeSpanAt_UInt8(buf, (size_t)(p), "wm", 1131)) = ((uint8_t)(c));
         p = (p + 1);
-        (*DelSafeSpanAt_UInt8(buf, (size_t)(p), "wm", 1130)) = 0;
+        (*DelSafeSpanAt_UInt8(buf, (size_t)(p), "wm", 1133)) = 0;
         // unsafe block
         {
             (*(pos)) = p;
@@ -2116,7 +2097,7 @@ static void WmOpenFilesPendingInIde(void) {
         return;
     }
     WmOpenApp(WM_APP_IDE);
-    IdeLoadFile(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pathBuf)[0]), (size_t)80 }), (int64_t)(0), (int64_t)(pathLen), "wm", 1359));
+    IdeLoadFile(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pathBuf)[0]), (size_t)80 }), (int64_t)(0), (int64_t)(pathLen), "wm", 1362));
 }
 
 static void WmOpenFilesPendingInImgView(void) {
@@ -2127,7 +2108,7 @@ static void WmOpenFilesPendingInImgView(void) {
         return;
     }
     WmOpenApp(WM_APP_IMGVIEW);
-    ImgViewLoadFile(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pathBuf)[0]), (size_t)80 }), (int64_t)(0), (int64_t)(pathLen), "wm", 1372));
+    ImgViewLoadFile(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pathBuf)[0]), (size_t)80 }), (int64_t)(0), (int64_t)(pathLen), "wm", 1375));
 }
 
 static void WmOpenFilesPendingInPlayer(void) {
@@ -2138,8 +2119,60 @@ static void WmOpenFilesPendingInPlayer(void) {
         return;
     }
     WmOpenApp(WM_APP_PLAYER);
-    if (PlayerLoadFile(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pathBuf)[0]), (size_t)80 }), (int64_t)(0), (int64_t)(pathLen), "wm", 1385))) {
+    if (PlayerLoadFile(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pathBuf)[0]), (size_t)80 }), (int64_t)(0), (int64_t)(pathLen), "wm", 1388))) {
         PlayerPlay();
+    }
+}
+
+static void WmOpenFilesPendingInBrowser(void) {
+    uint8_t pathBuf[80] = {0};
+    int32_t pathLen;
+    pathLen = FilesGetPendingCmd(((DelSafeSpan_UInt8){ &((pathBuf)[0]), (size_t)80 }));
+    if ((pathLen <= 0)) {
+        return;
+    }
+    WmOpenApp(WM_APP_BROWSER);
+    BrowserLoadFile(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pathBuf)[0]), (size_t)80 }), (int64_t)(0), (int64_t)(pathLen), "wm", 1401));
+}
+
+static void WmOpenFilesPendingInNotes(void) {
+    uint8_t pathBuf[80] = {0};
+    int32_t pathLen;
+    pathLen = FilesGetPendingCmd(((DelSafeSpan_UInt8){ &((pathBuf)[0]), (size_t)80 }));
+    if ((pathLen <= 0)) {
+        return;
+    }
+    WmOpenApp(WM_APP_NOTES);
+    NotesLoadFile(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pathBuf)[0]), (size_t)80 }), (int64_t)(0), (int64_t)(pathLen), "wm", 1412));
+}
+
+static void WmDispatchFilesAction(int32_t act) {
+    if ((act == FILES_ACT_OPEN_TRASH)) {
+        WmOpenApp(WM_APP_TRASH);
+    } else {
+        if ((act == FILES_ACT_RUN_CMD)) {
+            WmRunFilesPendingCmd();
+        } else {
+            if ((act == FILES_ACT_OPEN_IDE)) {
+                WmOpenFilesPendingInIde();
+            } else {
+                if ((act == FILES_ACT_OPEN_IMG)) {
+                    WmOpenFilesPendingInImgView();
+                } else {
+                    if ((act == FILES_ACT_OPEN_MEL)) {
+                        WmOpenFilesPendingInPlayer();
+                    } else {
+                        if ((act == FILES_ACT_OPEN_BROWSER)) {
+                            WmOpenFilesPendingInBrowser();
+                        } else {
+                            if ((act == FILES_ACT_OPEN_NOTES)) {
+                                WmOpenFilesPendingInNotes();
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -2347,7 +2380,6 @@ static void WmDispatchStartMenuItem(int32_t idx) {
 }
 
 static void WmDispatchContextItem(int32_t kind, int32_t idx) {
-    int32_t act;
     if ((kind == WM_CTX_DESKTOP)) {
         if ((idx == 0)) {
             WmOpenApp(WM_APP_TERMINAL);
@@ -2367,36 +2399,24 @@ static void WmDispatchContextItem(int32_t kind, int32_t idx) {
     } else {
         if ((kind == WM_CTX_FILES)) {
             if ((idx == 0)) {
-                act = FilesEnterOrOpenSelected();
-                if ((act == FILES_ACT_OPEN_TRASH)) {
-                    WmOpenApp(WM_APP_TRASH);
-                } else {
-                    if ((act == FILES_ACT_RUN_CMD)) {
-                        WmRunFilesPendingCmd();
-                    } else {
-                        if ((act == FILES_ACT_OPEN_IDE)) {
-                            WmOpenFilesPendingInIde();
-                        } else {
-                            if ((act == FILES_ACT_OPEN_IMG)) {
-                                WmOpenFilesPendingInImgView();
-                            } else {
-                                if ((act == FILES_ACT_OPEN_MEL)) {
-                                    WmOpenFilesPendingInPlayer();
-                                }
-                            }
-                        }
-                    }
-                }
+                WmDispatchFilesAction(FilesEnterOrOpenSelected());
             } else {
                 if ((idx == 1)) {
-                    FilesCopySelectedPath();
+                    WmDispatchFilesAction(FilesOpenSelectedWith(VFS_ASSOC_IDE));
                 } else {
                     if ((idx == 2)) {
-                        FilesDeleteSelected();
+                        WmDispatchFilesAction(FilesOpenSelectedWith(VFS_ASSOC_CUTTER));
                     } else {
                         if ((idx == 3)) {
-                            FilesRefresh();
-                            TrashRefresh();
+                            WmDispatchFilesAction(FilesInspectSelected());
+                        } else {
+                            if ((idx == 4)) {
+                                FilesCopySelectedPath();
+                            } else {
+                                if ((idx == 5)) {
+                                    FilesDeleteSelected();
+                                }
+                            }
                         }
                     }
                 }
@@ -2918,10 +2938,15 @@ static void WmRenderStartMenu(void) {
 
 static void WmRenderContextMenu(void) {
     uint32_t accCol;
+    int32_t menuH;
     accCol = SettingsGetAccentRgb();
-    FbFillRect((WmCtxX + 4), (WmCtxY + 4), WM_CTX_W, WM_CTX_H, WM_SHADOW_BG);
-    FbFillRect(WmCtxX, WmCtxY, WM_CTX_W, WM_CTX_H, WM_MENU_BG);
-    FbDrawRectBorder(WmCtxX, WmCtxY, WM_CTX_W, WM_CTX_H, accCol);
+    menuH = WM_CTX_H;
+    if ((WmCtxKind == WM_CTX_FILES)) {
+        menuH = WM_CTX_FILES_H;
+    }
+    FbFillRect((WmCtxX + 4), (WmCtxY + 4), WM_CTX_W, menuH, WM_SHADOW_BG);
+    FbFillRect(WmCtxX, WmCtxY, WM_CTX_W, menuH, WM_MENU_BG);
+    FbDrawRectBorder(WmCtxX, WmCtxY, WM_CTX_W, menuH, accCol);
     if ((WmCtxKind == WM_CTX_DESKTOP)) {
         FbDrawText((WmCtxX + 10), (WmCtxY + 6), "New Terminal", WM_TEXT_FG, WM_MENU_BG);
         FbDrawText((WmCtxX + 10), (WmCtxY + 26), "DelSafe IDE", accCol, WM_MENU_BG);
@@ -2929,10 +2954,12 @@ static void WmRenderContextMenu(void) {
         FbDrawText((WmCtxX + 10), (WmCtxY + 66), "Control Panel", WM_ACCENT_GREEN, WM_MENU_BG);
     } else {
         if ((WmCtxKind == WM_CTX_FILES)) {
-            FbDrawText((WmCtxX + 10), (WmCtxY + 6), "Open Selected", WM_TEXT_FG, WM_MENU_BG);
-            FbDrawText((WmCtxX + 10), (WmCtxY + 26), "Copy Path", accCol, WM_MENU_BG);
-            FbDrawText((WmCtxX + 10), (WmCtxY + 46), "Move to Trash", WM_CLOSE_RED, WM_MENU_BG);
-            FbDrawText((WmCtxX + 10), (WmCtxY + 66), "Refresh", WM_TEXT_DIM, WM_MENU_BG);
+            FbDrawText((WmCtxX + 10), (WmCtxY + 6), "Open (Default)", WM_TEXT_FG, WM_MENU_BG);
+            FbDrawText((WmCtxX + 10), (WmCtxY + 26), "Open in IDE", accCol, WM_MENU_BG);
+            FbDrawText((WmCtxX + 10), (WmCtxY + 46), "Open in Cutter", 0x00F59E0B, WM_MENU_BG);
+            FbDrawText((WmCtxX + 10), (WmCtxY + 66), "Inspect (file)", WM_ACCENT_GREEN, WM_MENU_BG);
+            FbDrawText((WmCtxX + 10), (WmCtxY + 86), "Copy Path", WM_TEXT_DIM, WM_MENU_BG);
+            FbDrawText((WmCtxX + 10), (WmCtxY + 106), "Move to Trash", WM_CLOSE_RED, WM_MENU_BG);
         } else {
             if ((WmCtxKind == WM_CTX_IDE)) {
                 FbDrawText((WmCtxX + 10), (WmCtxY + 6), "Copy Line", accCol, WM_MENU_BG);

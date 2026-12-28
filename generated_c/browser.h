@@ -7,6 +7,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include "fb.h"
+#include "vfs.h"
 #include "tcp.h"
 #include "keyboard.h"
 #include "clipboard.h"
@@ -26,9 +27,15 @@ static const int32_t BR_MAX_LINES = 64;
 static const int32_t BR_LINE_COLS = 58;
 static const int32_t BR_BUF_BYTES = 3712;
 
+#ifndef DELSAFE_SPAN_UInt8_DEFINED
+#define DELSAFE_SPAN_UInt8_DEFINED
+typedef struct { uint8_t* ptr; size_t len; } DelSafeSpan_UInt8;
+#endif
+
 void BrowserInit(void);
 void BrowserLoadHome(void);
 void BrowserLoadHtmlBuffer(uintptr_t bufAddr, int32_t len);
+bool BrowserLoadFile(DelSafeSpan_UInt8 pathSpan);
 void BrowserSetUrl(const char* url);
 bool BrowserNavigate(void);
 void BrowserRender(int32_t wx, int32_t wy, int32_t ww, int32_t wh, bool focused);

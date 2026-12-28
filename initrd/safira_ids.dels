@@ -1,0 +1,341 @@
+module safira_ids;
+
+// Blue Team Mini IDS / Fail2Ban daemon compiled natively by delscc.elf v3.
+// Flags:
+//   --scan   : run 1 inspection pass and exit with alert count (default)
+//   --ban    : auto-inject DENY rule into kernel firewall for offending IPs
+//   --daemon : continuous safirad.elf loop polling every 50 ticks
+
+const
+    LOG_CAP  = 512;
+    FILE_CAP = 512;
+
+var
+    argsBuf: array[64] of UInt8;
+    tBuf: array[16] of UInt8;
+    capBuf: array[48] of UInt8;
+    fileBuf: array[512] of UInt8;
+    logBuf: array[512] of UInt8;
+    ruleBuf: array[16] of UInt8;
+    chkRule: array[16] of UInt8;
+    numBuf: array[16] of UInt8;
+    ipList: array[8] of Int64;
+    pktCnt: array[8] of Int64;
+    portList: array[64] of Int64;
+    portCnt: array[8] of Int64;
+    argLen: Int64;
+    banMode: Int64;
+    daemonMode: Int64;
+    logLen: Int64;
+    ipCount: Int64;
+    banIp: Int64;
+    hasBanIp: Int64;
+    alerts: Int64;
+    banned: Int64;
+
+function MemEq(a: Int64; aLen: Int64; b: Int64; bLen: Int64) return Int64 is
+var j: Int64;
+begin
+    if aLen <> bLen then return 0; end if;
+    for j := 0 to bLen - 1 do
+        if Peek8(a + j) <> Peek8(b + j) then return 0; end if;
+    end for;
+    return 1;
+end MemEq;
+
+function ReadTok(posAddr: Int64; dstAddr: Int64; maxLen: Int64) return Int64 is
+var
+    p: Int64;
+    n: Int64;
+begin
+    p := Peek64(posAddr);
+    while (p < argLen) and (argsBuf[p] = ' ') do p := p + 1; end while;
+    n := 0;
+    while (p < argLen) and (argsBuf[p] <> ' ') and (n < (maxLen - 1)) do
+        Poke8(dstAddr + n, argsBuf[p]);
+        n := n + 1; p := p + 1;
+    end while;
+    Poke8(dstAddr + n, 0);
+    Poke64(posAddr, p);
+    return n;
+end ReadTok;
+
+function ContainsSub(srcAddr: Int64; srcLen: Int64; ndlAddr: Int64; ndlLen: Int64) return Int64 is
+var
+    i: Int64;
+    j: Int64;
+    ok: Int64;
+begin
+    if srcLen < ndlLen then return 0; end if;
+    for i := 0 to srcLen - ndlLen do
+        ok := 1;
+        for j := 0 to ndlLen - 1 do
+            if Peek8(srcAddr + i + j) <> Peek8(ndlAddr + j) then ok := 0; break; end if;
+        end for;
+        if ok = 1 then return 1; end if;
+    end for;
+    return 0;
+end ContainsSub;
+
+function CountLinesWith(pathAddr: Int64; pathLen: Int64; ndl1: Int64; len1: Int64; ndl2: Int64; len2: Int64) return Int64 is
+var
+    fLen: Int64;
+    ls: Int64;
+    le: Int64;
+    cnt: Int64;
+    hit: Int64;
+begin
+    fLen := FileRead(pathAddr, pathLen, AddrOf(fileBuf), FILE_CAP - 1);
+    if fLen <= 0 then return 0; end if;
+    cnt := 0; ls := 0;
+    while ls < fLen do
+        le := ls;
+        while (le < fLen) and (fileBuf[le] <> 10) do le := le + 1; end while;
+        if le > ls then
+            hit := ContainsSub(AddrOf(fileBuf) + ls, le - ls, ndl1, len1);
+            if (hit = 0) and (len2 > 0) then
+                hit := ContainsSub(AddrOf(fileBuf) + ls, le - ls, ndl2, len2);
+            end if;
+            if hit = 1 then cnt := cnt + 1; end if;
+        end if;
+        ls := le + 1;
+    end while;
+    return cnt;
+end CountLinesWith;
+
+procedure LogAdd(srcAddr: Int64; len: Int64) is
+var j: Int64;
+begin
+    for j := 0 to len - 1 do
+        if logLen < (LOG_CAP - 1) then logBuf[logLen] := Peek8(srcAddr + j); logLen := logLen + 1; end if;
+    end for;
+end LogAdd;
+
+procedure LogAddDec(val: Int64) is
+var
+    v: Int64;
+    n: Int64;
+    i: Int64;
+begin
+    v := val;
+    if v = 0 then
+        if logLen < (LOG_CAP - 1) then logBuf[logLen] := '0'; logLen := logLen + 1; end if;
+        return;
+    end if;
+    n := 0;
+    while v > 0 do numBuf[n] := '0' + (v mod 10); n := n + 1; v := v div 10; end while;
+    for i := n - 1 downto 0 do
+        if logLen < (LOG_CAP - 1) then logBuf[logLen] := numBuf[i]; logLen := logLen + 1; end if;
+    end for;
+end LogAddDec;
+
+procedure LogAddIp(ipVal: Int64) is
+begin
+    LogAddDec(BitAnd(ipVal shr 24, $FF)); LogAdd(StrPtr("."), 1);
+    LogAddDec(BitAnd(ipVal shr 16, $FF)); LogAdd(StrPtr("."), 1);
+    LogAddDec(BitAnd(ipVal shr 8, $FF));  LogAdd(StrPtr("."), 1);
+    LogAddDec(BitAnd(ipVal, $FF));
+end LogAddIp;
+
+procedure PrintIp(ipVal: Int64) is
+begin
+    PrintDec(BitAnd(ipVal shr 24, $FF)); Print(".");
+    PrintDec(BitAnd(ipVal shr 16, $FF)); Print(".");
+    PrintDec(BitAnd(ipVal shr 8, $FF));  Print(".");
+    PrintDec(BitAnd(ipVal, $FF));
+end PrintIp;
+
+procedure AppendLogLine(tagAddr: Int64; tagLen: Int64; ipVal: Int64; useIp: Int64; val: Int64) is
+begin
+    logLen := FileRead(StrPtr("sys/ids.log"), 11, AddrOf(logBuf), LOG_CAP - 1);
+    if logLen < 0 then logLen := 0; end if;
+    if (logLen + tagLen + 32) >= LOG_CAP then logLen := 0; end if;
+    LogAdd(tagAddr, tagLen);
+    if useIp = 1 then
+        LogAddIp(ipVal);
+        LogAdd(StrPtr(" n="), 3);
+    end if;
+    if val >= 0 then LogAddDec(val); end if;
+    if logLen < (LOG_CAP - 1) then logBuf[logLen] := 10; logLen := logLen + 1; end if;
+    FileWrite(StrPtr("sys/ids.log"), 11, AddrOf(logBuf), logLen);
+end AppendLogLine;
+
+function FindOrAddIp(ipVal: Int64) return Int64 is
+var i: Int64;
+begin
+    for i := 0 to ipCount - 1 do
+        if ipList[i] = ipVal then return i; end if;
+    end for;
+    if ipCount >= 8 then return -1; end if;
+    ipList[ipCount] := ipVal;
+    pktCnt[ipCount] := 0;
+    portCnt[ipCount] := 0;
+    ipCount := ipCount + 1;
+    return ipCount - 1;
+end FindOrAddIp;
+
+procedure AddPort(slot: Int64; port: Int64) is
+var
+    base: Int64;
+    k: Int64;
+begin
+    base := slot * 8;
+    for k := 0 to portCnt[slot] - 1 do
+        if portList[base + k] = port then return; end if;
+    end for;
+    if portCnt[slot] < 8 then
+        portList[base + portCnt[slot]] := port;
+        portCnt[slot] := portCnt[slot] + 1;
+    end if;
+end AddPort;
+
+function IsIpBanned(ipVal: Int64) return Int64 is
+var
+    r: Int64;
+    ip0: Int64; ip1: Int64; ip2: Int64; ip3: Int64;
+begin
+    ip0 := BitAnd(ipVal shr 24, $FF);
+    ip1 := BitAnd(ipVal shr 16, $FF);
+    ip2 := BitAnd(ipVal shr 8, $FF);
+    ip3 := BitAnd(ipVal, $FF);
+    for r := 0 to 15 do
+        if FwCtl(6, r, AddrOf(chkRule)) = 1 then
+            if (chkRule[0] = 1) and (chkRule[2] = 6) and (chkRule[3] = 1) and
+               (chkRule[4] = ip0) and (chkRule[5] = ip1) and (chkRule[6] = ip2) and (chkRule[7] = ip3) then
+                return 1;
+            end if;
+        end if;
+    end for;
+    return 0;
+end IsIpBanned;
+
+procedure RunScanPass is
+var
+    n: Int64;
+    i: Int64;
+    proto: Int64;
+    flags: Int64;
+    dstP: Int64;
+    ipVal: Int64;
+    slot: Int64;
+    hCnt: Int64;
+    wCnt: Int64;
+    rIdx: Int64;
+begin
+    ipCount := 0;
+    hasBanIp := 0;
+    banIp := 0;
+    alerts := 0;
+    banned := 0;
+
+    n := NetSniff(0, 0, 0);
+    for i := 0 to n - 1 do
+        if NetSniff(1, i, AddrOf(capBuf)) <> 1 then continue; end if;
+        proto := capBuf[1];
+        flags := capBuf[2];
+        dstP := Peek16(AddrOf(capBuf) + 14);
+        ipVal := (capBuf[4] shl 24) + (capBuf[5] shl 16) + (capBuf[6] shl 8) + capBuf[7];
+        slot := FindOrAddIp(ipVal);
+        if slot >= 0 then
+            pktCnt[slot] := pktCnt[slot] + 1;
+            if (proto = 6) and (BitAnd(flags, 2) <> 0) then
+                AddPort(slot, dstP);
+            end if;
+        end if;
+    end for;
+
+    MkDir(StrPtr("sys"), 3);
+
+    // 1. Port scan detection (>= 3 distinct TCP SYN destination ports per IP)
+    for i := 0 to ipCount - 1 do
+        if portCnt[i] >= 3 then
+            alerts := alerts + 1;
+            banIp := ipList[i];
+            hasBanIp := 1;
+            Print("[IDS] ALERT PORTSCAN src="); PrintIp(ipList[i]);
+            Print(" ports="); PrintDec(portCnt[i]); PrintLn("");
+            AppendLogLine(StrPtr("ALERT PORTSCAN src="), 19, ipList[i], 1, portCnt[i]);
+        end if;
+        if pktCnt[i] >= 8 then
+            alerts := alerts + 1;
+            banIp := ipList[i];
+            hasBanIp := 1;
+            Print("[IDS] ALERT FLOOD src="); PrintIp(ipList[i]);
+            Print(" pkts="); PrintDec(pktCnt[i]); PrintLn("");
+            AppendLogLine(StrPtr("ALERT FLOOD src="), 16, ipList[i], 1, pktCnt[i]);
+        end if;
+    end for;
+
+    // 2. Honeypot trap hits
+    hCnt := CountLinesWith(StrPtr("sys/honeypot.log"), 16, StrPtr("TRAP"), 4, StrPtr(""), 0);
+    if hCnt > 0 then
+        alerts := alerts + 1;
+        Print("[IDS] ALERT HONEYPOT_HIT traps="); PrintDec(hCnt); PrintLn("");
+        AppendLogLine(StrPtr("ALERT HONEYPOT_HIT traps="), 25, 0, 0, hCnt);
+    end if;
+
+    // 3. Web path traversal or unauthorized login hits
+    wCnt := CountLinesWith(StrPtr("sys/httpd.log"), 13, StrPtr("TRAVERSAL"), 9, StrPtr("401"), 3);
+    if wCnt > 0 then
+        alerts := alerts + 1;
+        Print("[IDS] ALERT WEB_ATTACK hits="); PrintDec(wCnt); PrintLn("");
+        AppendLogLine(StrPtr("ALERT WEB_ATTACK hits="), 22, 0, 0, wCnt);
+    end if;
+
+    if alerts > 0 then
+        AudioPlay(StrPtr("chime.wav"));
+        Sleep(5);
+        AudioStop();
+        if (banMode = 1) and (hasBanIp = 1) and (IsIpBanned(banIp) = 0) then
+            ruleBuf[0] := 1; // used
+            ruleBuf[1] := 2; // FW_DIR_OUT
+            ruleBuf[2] := 6; // FW_PROTO_TCP
+            ruleBuf[3] := 1; // FW_ACT_DENY
+            ruleBuf[4] := BitAnd(banIp shr 24, $FF);
+            ruleBuf[5] := BitAnd(banIp shr 16, $FF);
+            ruleBuf[6] := BitAnd(banIp shr 8, $FF);
+            ruleBuf[7] := BitAnd(banIp, $FF);
+            Poke16(AddrOf(ruleBuf) + 8, 0);
+            rIdx := FwCtl(3, AddrOf(ruleBuf), 0);
+            if rIdx >= 0 then
+                banned := banned + 1;
+                Print("[IDS] BANNED "); PrintIp(banIp);
+                Print(" rule="); PrintDec(rIdx); PrintLn("");
+                AppendLogLine(StrPtr("BAN "), 4, banIp, 1, rIdx);
+            end if;
+        end if;
+    end if;
+end RunScanPass;
+
+program Main;
+var
+    pos: Int64;
+    tLen: Int64;
+begin
+    banMode := 0;
+    daemonMode := 0;
+    argLen := GetArgs(AddrOf(argsBuf), 64);
+    if argLen < 0 then argLen := 0; end if;
+    pos := 0;
+    while pos < argLen do
+        tLen := ReadTok(AddrOf(pos), AddrOf(tBuf), 16);
+        if tLen = 0 then break; end if;
+        if MemEq(AddrOf(tBuf), tLen, StrPtr("--ban"), 5) = 1 then
+            banMode := 1;
+        else if MemEq(AddrOf(tBuf), tLen, StrPtr("--daemon"), 8) = 1 then
+            daemonMode := 1;
+        end if;
+    end while;
+
+    if daemonMode = 1 then
+        while true do
+            RunScanPass();
+            Sleep(50);
+        end while;
+    end if;
+
+    RunScanPass();
+    Print("[IDS] alerts="); PrintDec(alerts);
+    Print(" banned="); PrintDec(banned); PrintLn("");
+    Exit(alerts);
+end safira_ids.

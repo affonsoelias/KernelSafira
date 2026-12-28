@@ -13,10 +13,10 @@ const
     SOCK_CLOSE   = 4;
 
 var
-    argsBuf: array[96] of UInt8;
+    argsBuf: array[128] of UInt8;
     t1Buf: array[24] of UInt8;
     t2Buf: array[24] of UInt8;
-    t3Buf: array[48] of UInt8;
+    t3Buf: array[96] of UInt8;
     rxBuf: array[256] of UInt8;
     argLen: Int64;
     t1Len: Int64;
@@ -95,13 +95,16 @@ end ParseIpv4;
 program Main;
 var
     pos: Int64;
+    posAfterT2: Int64;
+    p: Int64;
 begin
-    argLen := GetArgs(AddrOf(argsBuf), 96);
+    argLen := GetArgs(AddrOf(argsBuf), 128);
     if argLen < 0 then argLen := 0; end if;
     pos := 0;
     t1Len := ReadTok(AddrOf(pos), AddrOf(t1Buf), 24);
     t2Len := ReadTok(AddrOf(pos), AddrOf(t2Buf), 24);
-    t3Len := ReadTok(AddrOf(pos), AddrOf(t3Buf), 48);
+    posAfterT2 := pos;
+    t3Len := ReadTok(AddrOf(pos), AddrOf(t3Buf), 96);
 
     if (t1Len = 0) or (t2Len = 0) then
         PrintLn("Usage: snc -l <port> [--echo] | snc <ipv4> <port> <msg>");
@@ -148,6 +151,17 @@ begin
         TcpSock(SOCK_CLOSE, ls, 0, 0);
         Exit(1);
     end if;
+
+    // Client mode: capture the entire remaining message (supports spaces in HTTP/SMTP/POP3)
+    p := posAfterT2;
+    while (p < argLen) and (argsBuf[p] = ' ') do p := p + 1; end while;
+    t3Len := 0;
+    while (p < argLen) and (t3Len < 95) do
+        t3Buf[t3Len] := argsBuf[p];
+        t3Len := t3Len + 1;
+        p := p + 1;
+    end while;
+    t3Buf[t3Len] := 0;
 
     ipPacked := ParseIpv4(AddrOf(t1Buf), t1Len);
     port := ParseDec(AddrOf(t2Buf), t2Len);

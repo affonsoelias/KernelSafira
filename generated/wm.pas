@@ -7,7 +7,7 @@ unit wm;
 interface
 
 uses
-  ports, pit, rtc, pmm, acpi, apic, keyboard, serial, mouse, fb, console, sched, elf64, clipboard, files, ide, settings, calendar, calc, taskmgr, notes, browser, imgview, player;
+  ports, pit, rtc, pmm, acpi, apic, keyboard, serial, mouse, fb, vfs, console, sched, elf64, clipboard, files, ide, settings, calendar, calc, taskmgr, notes, browser, imgview, player;
 
 const
   WM_MAX_WINDOWS = 15;
@@ -77,9 +77,9 @@ type
     textBuf: array[0..319] of UInt8;
   end;
 
-  TDelSafeCFn_P1_2776E65A = sched.TDelSafeCFn_P1_2776E65A;
+  TDelSafeCFn_P4_400F366A = vfs.TDelSafeCFn_P4_400F366A;
 
-  TDelSafeCFn_P4_400F366A = function(const _p0: Int32; const _p1: PtrUInt; const _p2: PUInt8; const _p3: PtrUInt): PtrUInt; cdecl;
+  TDelSafeCFn_P1_2776E65A = sched.TDelSafeCFn_P1_2776E65A;
 
   TDelSafeCFn_P4_E9C120DA = function(const _p0: PtrUInt; const _p1: Int32; const _p2: PtrUInt; const _p3: Int32): Int32; cdecl;
 
@@ -87,19 +87,19 @@ type
     execFn: TDelSafeCFn_P4_E9C120DA;
   end;
 
-  TDelSafeCFn_P4_DED78E1C = function(const _p0: PUInt8; const _p1: Int32; const _p2: PUInt8; const _p3: PtrUInt): Int32; cdecl;
+  TDelSafeCFn_P4_DED78E1C = vfs.TDelSafeCFn_P4_DED78E1C;
 
-  TDelSafeCFn_P1_D28C2F06 = function(const _p0: Int32): Boolean; cdecl;
+  TDelSafeCFn_P1_D28C2F06 = vfs.TDelSafeCFn_P1_D28C2F06;
 
-  TDelSafeCFn_P2_5867960C = function(const _p0: PUInt8; const _p1: Int32): Int32; cdecl;
+  TDelSafeCFn_P2_5867960C = vfs.TDelSafeCFn_P2_5867960C;
 
-  TDelSafeCFn_P3_94CB94FC = function(const _p0: Int32; const _p1: PUInt8; const _p2: Int32): Boolean; cdecl;
+  TDelSafeCFn_P3_94CB94FC = vfs.TDelSafeCFn_P3_94CB94FC;
+
+  PDelSafeSpanElem_UInt8 = vfs.PDelSafeSpanElem_UInt8;
+  TDelSafeSpan_UInt8 = vfs.TDelSafeSpan_UInt8;
 
   PDelSafeSpanElem_USize = sched.PDelSafeSpanElem_USize;
   TDelSafeSpan_USize = sched.TDelSafeSpan_USize;
-
-  PDelSafeSpanElem_UInt8 = sched.PDelSafeSpanElem_UInt8;
-  TDelSafeSpan_UInt8 = sched.TDelSafeSpan_UInt8;
 
   PDelSafeSpanElem_UInt64 = sched.PDelSafeSpanElem_UInt64;
   TDelSafeSpan_UInt64 = sched.TDelSafeSpan_UInt64;
@@ -193,6 +193,8 @@ const
   WM_CTX_ITEM_H = 20;
   WM_CTX_ITEMS = 4;
   WM_CTX_H = 88;
+  WM_CTX_FILES_ITEMS = 6;
+  WM_CTX_FILES_H = 128;
 
 var
   WmWindows: array[0..14] of TWmWindow;
@@ -251,6 +253,9 @@ procedure WmRunFilesPendingCmd(); forward;
 procedure WmOpenFilesPendingInIde(); forward;
 procedure WmOpenFilesPendingInImgView(); forward;
 procedure WmOpenFilesPendingInPlayer(); forward;
+procedure WmOpenFilesPendingInBrowser(); forward;
+procedure WmOpenFilesPendingInNotes(); forward;
+procedure WmDispatchFilesAction(const act: Int32); forward;
 procedure WmHandleIdeAction(const act: Int32); forward;
 procedure WmHandleSettingsAction(const act: Int32); forward;
 procedure WmHandleTaskMgrAction(const act: Int32); forward;
@@ -275,30 +280,6 @@ begin
   Result.execFn := A_execFn;
 end;
 
-function DelSafeMakeSpan_USize(const p: PDelSafeSpanElem_USize; const n: PtrUInt): TDelSafeSpan_USize;
-begin
-  Result.ptr := p;
-  Result.len := n;
-end;
-
-function DelSafeSpanAt_USize(const s: TDelSafeSpan_USize; const idx: PtrUInt; const f: PChar; const ln: Int32): PDelSafeSpanElem_USize;
-begin
-  if idx >= s.len then
-    DelSafePanic(PChar('Span index out of bounds'#0), f, ln);
-  Result := PDelSafeSpanElem_USize(PtrUInt(s.ptr) + idx * SizeOf(PtrUInt));
-end;
-
-function DelSafeSubSpan_USize(const s: TDelSafeSpan_USize; const startIdx: Int64; const subLen: Int64; const f: PChar; const ln: Int32): TDelSafeSpan_USize;
-begin
-  if (startIdx < 0) or (subLen < 0) or (PtrUInt(startIdx) > s.len) or (PtrUInt(subLen) > (s.len - PtrUInt(startIdx))) then
-    DelSafePanic(PChar('SubSpan out of bounds'#0), f, ln);
-  if subLen > 0 then
-    Result.ptr := PDelSafeSpanElem_USize(PtrUInt(s.ptr) + PtrUInt(startIdx) * SizeOf(PtrUInt))
-  else
-    Result.ptr := nil;
-  Result.len := PtrUInt(subLen);
-end;
-
 function DelSafeMakeSpan_UInt8(const p: PDelSafeSpanElem_UInt8; const n: PtrUInt): TDelSafeSpan_UInt8;
 begin
   Result.ptr := p;
@@ -318,6 +299,30 @@ begin
     DelSafePanic(PChar('SubSpan out of bounds'#0), f, ln);
   if subLen > 0 then
     Result.ptr := PDelSafeSpanElem_UInt8(PtrUInt(s.ptr) + PtrUInt(startIdx) * SizeOf(UInt8))
+  else
+    Result.ptr := nil;
+  Result.len := PtrUInt(subLen);
+end;
+
+function DelSafeMakeSpan_USize(const p: PDelSafeSpanElem_USize; const n: PtrUInt): TDelSafeSpan_USize;
+begin
+  Result.ptr := p;
+  Result.len := n;
+end;
+
+function DelSafeSpanAt_USize(const s: TDelSafeSpan_USize; const idx: PtrUInt; const f: PChar; const ln: Int32): PDelSafeSpanElem_USize;
+begin
+  if idx >= s.len then
+    DelSafePanic(PChar('Span index out of bounds'#0), f, ln);
+  Result := PDelSafeSpanElem_USize(PtrUInt(s.ptr) + idx * SizeOf(PtrUInt));
+end;
+
+function DelSafeSubSpan_USize(const s: TDelSafeSpan_USize; const startIdx: Int64; const subLen: Int64; const f: PChar; const ln: Int32): TDelSafeSpan_USize;
+begin
+  if (startIdx < 0) or (subLen < 0) or (PtrUInt(startIdx) > s.len) or (PtrUInt(subLen) > (s.len - PtrUInt(startIdx))) then
+    DelSafePanic(PChar('SubSpan out of bounds'#0), f, ln);
+  if subLen > 0 then
+    Result.ptr := PDelSafeSpanElem_USize(PtrUInt(s.ptr) + PtrUInt(startIdx) * SizeOf(PtrUInt))
   else
     Result.ptr := nil;
   Result.len := PtrUInt(subLen);
@@ -707,7 +712,7 @@ begin
         if (slot >= 0) then
         begin
           WmWindows[slot].appKind := WM_APP_ABOUT;
-          WmSetWindowLine(slot, 0, PChar('Kernel Safira v5.4 (x86_64)'#0));
+          WmSetWindowLine(slot, 0, PChar('Kernel Safira v6.1 (x86_64)'#0));
           WmSetWindowLine(slot, 1, PChar('DelSafe v0.7.0 -> FPC / C99'#0));
           WmSetWindowLine(slot, 2, PChar('AC97 PCM Audio + ImgView'#0));
           WmSetWindowLine(slot, 3, PChar('Web Browser + Boot-GUI + Audio'#0));
@@ -994,6 +999,8 @@ var
   tabX: Int32;
   menuIdx: Int32;
   ctxKind: Int32;
+  ctxH: Int32;
+  ctxItems: Int32;
   iconY: Int32;
   wx: Int32;
   wy: Int32;
@@ -1041,15 +1048,20 @@ begin
       begin
         WmCtxKind := WM_CTX_DESKTOP;
       end;
+      ctxH := WM_CTX_H;
+      if (WmCtxKind = WM_CTX_FILES) then
+      begin
+        ctxH := WM_CTX_FILES_H;
+      end;
       nx := mx;
       ny := my;
       if (nx > (WmCurW() - WM_CTX_W)) then
       begin
         nx := (WmCurW() - WM_CTX_W);
       end;
-      if (ny > (WmCurDesktopH() - WM_CTX_H)) then
+      if (ny > (WmCurDesktopH() - ctxH)) then
       begin
-        ny := (WmCurDesktopH() - WM_CTX_H);
+        ny := (WmCurDesktopH() - ctxH);
       end;
       if (nx < 0) then
       begin
@@ -1071,12 +1083,19 @@ begin
       begin
         ctxKind := WmCtxKind;
         WmCtxKind := WM_CTX_NONE;
-        if ((((mx >= WmCtxX) and (mx < (WmCtxX + WM_CTX_W))) and (my >= WmCtxY)) and (my < (WmCtxY + WM_CTX_H))) then
+        ctxH := WM_CTX_H;
+        ctxItems := WM_CTX_ITEMS;
+        if (ctxKind = WM_CTX_FILES) then
+        begin
+          ctxH := WM_CTX_FILES_H;
+          ctxItems := WM_CTX_FILES_ITEMS;
+        end;
+        if ((((mx >= WmCtxX) and (mx < (WmCtxX + WM_CTX_W))) and (my >= WmCtxY)) and (my < (WmCtxY + ctxH))) then
         begin
           if (my >= (WmCtxY + 4)) then
           begin
             menuIdx := ((my - (WmCtxY + 4)) div WM_CTX_ITEM_H);
-            if ((menuIdx >= 0) and (menuIdx < WM_CTX_ITEMS)) then
+            if ((menuIdx >= 0) and (menuIdx < ctxItems)) then
             begin
               WmDispatchContextItem(ctxKind, menuIdx);
             end;
@@ -1242,38 +1261,7 @@ begin
                 begin
                   wh := WmWindows[hit].h;
                   menuIdx := FilesHandleClick(wx, wy, ww, wh, mx, my);
-                  if (menuIdx = FILES_ACT_OPEN_TRASH) then
-                  begin
-                    WmOpenApp(WM_APP_TRASH);
-                  end
-                  else
-                  begin
-                    if (menuIdx = FILES_ACT_RUN_CMD) then
-                    begin
-                      WmRunFilesPendingCmd();
-                    end
-                    else
-                    begin
-                      if (menuIdx = FILES_ACT_OPEN_IDE) then
-                      begin
-                        WmOpenFilesPendingInIde();
-                      end
-                      else
-                      begin
-                        if (menuIdx = FILES_ACT_OPEN_IMG) then
-                        begin
-                          WmOpenFilesPendingInImgView();
-                        end
-                        else
-                        begin
-                          if (menuIdx = FILES_ACT_OPEN_MEL) then
-                          begin
-                            WmOpenFilesPendingInPlayer();
-                          end;
-                        end;
-                      end;
-                    end;
-                  end;
+                  WmDispatchFilesAction(menuIdx);
                 end
                 else
                 begin
@@ -1516,38 +1504,7 @@ begin
   if (WmWindows[fid].appKind = WM_APP_FILES) then
   begin
     cand := FilesHandleKey(ch);
-    if (cand = FILES_ACT_OPEN_TRASH) then
-    begin
-      WmOpenApp(WM_APP_TRASH);
-    end
-    else
-    begin
-      if (cand = FILES_ACT_RUN_CMD) then
-      begin
-        WmRunFilesPendingCmd();
-      end
-      else
-      begin
-        if (cand = FILES_ACT_OPEN_IDE) then
-        begin
-          WmOpenFilesPendingInIde();
-        end
-        else
-        begin
-          if (cand = FILES_ACT_OPEN_IMG) then
-          begin
-            WmOpenFilesPendingInImgView();
-          end
-          else
-          begin
-            if (cand = FILES_ACT_OPEN_MEL) then
-            begin
-              WmOpenFilesPendingInPlayer();
-            end;
-          end;
-        end;
-      end;
-    end;
+    WmDispatchFilesAction(cand);
     Exit;
   end
   else
@@ -2016,7 +1973,7 @@ begin
     aBuf[aLen] := UInt8(Ord(argsStr[aLen]));
     aLen := (aLen + 1);
   end;
-  Exit(WmLaunchElf(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((eBuf)[0]), PtrUInt(Length(eBuf))), Int64(0), Int64(eLen), PChar('wm'#0), 2698), DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((aBuf)[0]), PtrUInt(Length(aBuf))), Int64(0), Int64(aLen), PChar('wm'#0), 2698)));
+  Exit(WmLaunchElf(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((eBuf)[0]), PtrUInt(Length(eBuf))), Int64(0), Int64(eLen), PChar('wm'#0), 2727), DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((aBuf)[0]), PtrUInt(Length(aBuf))), Int64(0), Int64(aLen), PChar('wm'#0), 2727)));
 end;
 
 function WmGetLaunchedElfCount(): UInt32;
@@ -2685,9 +2642,9 @@ begin
   end;
   if (p < (Int32(buf.len) - 1)) then
   begin
-    DelSafeSpanAt_UInt8(buf, PtrUInt(p), PChar('wm'#0), 1128)^ := UInt8(Ord(c));
+    DelSafeSpanAt_UInt8(buf, PtrUInt(p), PChar('wm'#0), 1131)^ := UInt8(Ord(c));
     p := (p + 1);
-    DelSafeSpanAt_UInt8(buf, PtrUInt(p), PChar('wm'#0), 1130)^ := 0;
+    DelSafeSpanAt_UInt8(buf, PtrUInt(p), PChar('wm'#0), 1133)^ := 0;
     // unsafe block
     begin
       pos^ := p;
@@ -2822,7 +2779,7 @@ begin
     Exit;
   end;
   WmOpenApp(WM_APP_IDE);
-  IdeLoadFile(ide.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pathBuf)[0]), PtrUInt(Length(pathBuf))), Int64(0), Int64(pathLen), PChar('wm'#0), 1359)));
+  IdeLoadFile(ide.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pathBuf)[0]), PtrUInt(Length(pathBuf))), Int64(0), Int64(pathLen), PChar('wm'#0), 1362)));
 end;
 
 procedure WmOpenFilesPendingInImgView();
@@ -2837,7 +2794,7 @@ begin
     Exit;
   end;
   WmOpenApp(WM_APP_IMGVIEW);
-  ImgViewLoadFile(imgview.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pathBuf)[0]), PtrUInt(Length(pathBuf))), Int64(0), Int64(pathLen), PChar('wm'#0), 1372)));
+  ImgViewLoadFile(imgview.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pathBuf)[0]), PtrUInt(Length(pathBuf))), Int64(0), Int64(pathLen), PChar('wm'#0), 1375)));
 end;
 
 procedure WmOpenFilesPendingInPlayer();
@@ -2852,9 +2809,89 @@ begin
     Exit;
   end;
   WmOpenApp(WM_APP_PLAYER);
-  if PlayerLoadFile(player.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pathBuf)[0]), PtrUInt(Length(pathBuf))), Int64(0), Int64(pathLen), PChar('wm'#0), 1385))) then
+  if PlayerLoadFile(player.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pathBuf)[0]), PtrUInt(Length(pathBuf))), Int64(0), Int64(pathLen), PChar('wm'#0), 1388))) then
   begin
     PlayerPlay();
+  end;
+end;
+
+procedure WmOpenFilesPendingInBrowser();
+var
+  pathBuf: array[0..79] of UInt8;
+  pathLen: Int32;
+begin
+  FillChar(pathBuf, SizeOf(pathBuf), 0);
+  pathLen := FilesGetPendingCmd(files.TDelSafeSpan_UInt8(DelSafeMakeSpan_UInt8(@((pathBuf)[0]), PtrUInt(Length(pathBuf)))));
+  if (pathLen <= 0) then
+  begin
+    Exit;
+  end;
+  WmOpenApp(WM_APP_BROWSER);
+  BrowserLoadFile(browser.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pathBuf)[0]), PtrUInt(Length(pathBuf))), Int64(0), Int64(pathLen), PChar('wm'#0), 1401)));
+end;
+
+procedure WmOpenFilesPendingInNotes();
+var
+  pathBuf: array[0..79] of UInt8;
+  pathLen: Int32;
+begin
+  FillChar(pathBuf, SizeOf(pathBuf), 0);
+  pathLen := FilesGetPendingCmd(files.TDelSafeSpan_UInt8(DelSafeMakeSpan_UInt8(@((pathBuf)[0]), PtrUInt(Length(pathBuf)))));
+  if (pathLen <= 0) then
+  begin
+    Exit;
+  end;
+  WmOpenApp(WM_APP_NOTES);
+  NotesLoadFile(notes.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pathBuf)[0]), PtrUInt(Length(pathBuf))), Int64(0), Int64(pathLen), PChar('wm'#0), 1412)));
+end;
+
+procedure WmDispatchFilesAction(const act: Int32);
+begin
+  if (act = FILES_ACT_OPEN_TRASH) then
+  begin
+    WmOpenApp(WM_APP_TRASH);
+  end
+  else
+  begin
+    if (act = FILES_ACT_RUN_CMD) then
+    begin
+      WmRunFilesPendingCmd();
+    end
+    else
+    begin
+      if (act = FILES_ACT_OPEN_IDE) then
+      begin
+        WmOpenFilesPendingInIde();
+      end
+      else
+      begin
+        if (act = FILES_ACT_OPEN_IMG) then
+        begin
+          WmOpenFilesPendingInImgView();
+        end
+        else
+        begin
+          if (act = FILES_ACT_OPEN_MEL) then
+          begin
+            WmOpenFilesPendingInPlayer();
+          end
+          else
+          begin
+            if (act = FILES_ACT_OPEN_BROWSER) then
+            begin
+              WmOpenFilesPendingInBrowser();
+            end
+            else
+            begin
+              if (act = FILES_ACT_OPEN_NOTES) then
+              begin
+                WmOpenFilesPendingInNotes();
+              end;
+            end;
+          end;
+        end;
+      end;
+    end;
   end;
 end;
 
@@ -3162,8 +3199,6 @@ begin
 end;
 
 procedure WmDispatchContextItem(const kind: Int32; const idx: Int32);
-var
-  act: Int32;
 begin
   if (kind = WM_CTX_DESKTOP) then
   begin
@@ -3199,58 +3234,39 @@ begin
     begin
       if (idx = 0) then
       begin
-        act := FilesEnterOrOpenSelected();
-        if (act = FILES_ACT_OPEN_TRASH) then
-        begin
-          WmOpenApp(WM_APP_TRASH);
-        end
-        else
-        begin
-          if (act = FILES_ACT_RUN_CMD) then
-          begin
-            WmRunFilesPendingCmd();
-          end
-          else
-          begin
-            if (act = FILES_ACT_OPEN_IDE) then
-            begin
-              WmOpenFilesPendingInIde();
-            end
-            else
-            begin
-              if (act = FILES_ACT_OPEN_IMG) then
-              begin
-                WmOpenFilesPendingInImgView();
-              end
-              else
-              begin
-                if (act = FILES_ACT_OPEN_MEL) then
-                begin
-                  WmOpenFilesPendingInPlayer();
-                end;
-              end;
-            end;
-          end;
-        end;
+        WmDispatchFilesAction(FilesEnterOrOpenSelected());
       end
       else
       begin
         if (idx = 1) then
         begin
-          FilesCopySelectedPath();
+          WmDispatchFilesAction(FilesOpenSelectedWith(VFS_ASSOC_IDE));
         end
         else
         begin
           if (idx = 2) then
           begin
-            FilesDeleteSelected();
+            WmDispatchFilesAction(FilesOpenSelectedWith(VFS_ASSOC_CUTTER));
           end
           else
           begin
             if (idx = 3) then
             begin
-              FilesRefresh();
-              TrashRefresh();
+              WmDispatchFilesAction(FilesInspectSelected());
+            end
+            else
+            begin
+              if (idx = 4) then
+              begin
+                FilesCopySelectedPath();
+              end
+              else
+              begin
+                if (idx = 5) then
+                begin
+                  FilesDeleteSelected();
+                end;
+              end;
             end;
           end;
         end;
@@ -3898,11 +3914,17 @@ end;
 procedure WmRenderContextMenu();
 var
   accCol: UInt32;
+  menuH: Int32;
 begin
   accCol := SettingsGetAccentRgb();
-  FbFillRect((WmCtxX + 4), (WmCtxY + 4), WM_CTX_W, WM_CTX_H, WM_SHADOW_BG);
-  FbFillRect(WmCtxX, WmCtxY, WM_CTX_W, WM_CTX_H, WM_MENU_BG);
-  FbDrawRectBorder(WmCtxX, WmCtxY, WM_CTX_W, WM_CTX_H, accCol);
+  menuH := WM_CTX_H;
+  if (WmCtxKind = WM_CTX_FILES) then
+  begin
+    menuH := WM_CTX_FILES_H;
+  end;
+  FbFillRect((WmCtxX + 4), (WmCtxY + 4), WM_CTX_W, menuH, WM_SHADOW_BG);
+  FbFillRect(WmCtxX, WmCtxY, WM_CTX_W, menuH, WM_MENU_BG);
+  FbDrawRectBorder(WmCtxX, WmCtxY, WM_CTX_W, menuH, accCol);
   if (WmCtxKind = WM_CTX_DESKTOP) then
   begin
     FbDrawText((WmCtxX + 10), (WmCtxY + 6), PChar('New Terminal'#0), WM_TEXT_FG, WM_MENU_BG);
@@ -3914,10 +3936,12 @@ begin
   begin
     if (WmCtxKind = WM_CTX_FILES) then
     begin
-      FbDrawText((WmCtxX + 10), (WmCtxY + 6), PChar('Open Selected'#0), WM_TEXT_FG, WM_MENU_BG);
-      FbDrawText((WmCtxX + 10), (WmCtxY + 26), PChar('Copy Path'#0), accCol, WM_MENU_BG);
-      FbDrawText((WmCtxX + 10), (WmCtxY + 46), PChar('Move to Trash'#0), WM_CLOSE_RED, WM_MENU_BG);
-      FbDrawText((WmCtxX + 10), (WmCtxY + 66), PChar('Refresh'#0), WM_TEXT_DIM, WM_MENU_BG);
+      FbDrawText((WmCtxX + 10), (WmCtxY + 6), PChar('Open (Default)'#0), WM_TEXT_FG, WM_MENU_BG);
+      FbDrawText((WmCtxX + 10), (WmCtxY + 26), PChar('Open in IDE'#0), accCol, WM_MENU_BG);
+      FbDrawText((WmCtxX + 10), (WmCtxY + 46), PChar('Open in Cutter'#0), $00F59E0B, WM_MENU_BG);
+      FbDrawText((WmCtxX + 10), (WmCtxY + 66), PChar('Inspect (file)'#0), WM_ACCENT_GREEN, WM_MENU_BG);
+      FbDrawText((WmCtxX + 10), (WmCtxY + 86), PChar('Copy Path'#0), WM_TEXT_DIM, WM_MENU_BG);
+      FbDrawText((WmCtxX + 10), (WmCtxY + 106), PChar('Move to Trash'#0), WM_CLOSE_RED, WM_MENU_BG);
     end
     else
     begin

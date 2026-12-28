@@ -19,6 +19,7 @@
 
 static const int32_t MULTIBOOT_MAGIC = 0x2BADB002;
 static const int32_t MB_FLAG_MEM = 1;
+static const int32_t MB_FLAG_CMDLINE = 0x04;
 static const int32_t MB_FLAG_MODS = 0x08;
 static const int32_t MB_FLAG_MMAP = 0x40;
 static const int32_t MB_MEM_AVAILABLE = 1;
@@ -65,9 +66,15 @@ struct __attribute__((packed)) TMultibootModule {
 
 static inline TMultibootModule MultibootModule(uint32_t a_modStart, uint32_t a_modEnd, uint32_t a_cmdline, uint32_t a_reserved) { return (TMultibootModule){ .modStart = a_modStart, .modEnd = a_modEnd, .cmdline = a_cmdline, .reserved = a_reserved }; }
 
+#ifndef DELSAFE_SPAN_UInt8_DEFINED
+#define DELSAFE_SPAN_UInt8_DEFINED
+typedef struct { uint8_t* ptr; size_t len; } DelSafeSpan_UInt8;
+#endif
 bool MbIsValid(uint32_t mbMagic, uintptr_t mbInfoAddr);
 bool MbHasMemoryInfo(TMultibootInfo* info);
 bool MbHasMmap(TMultibootInfo* info);
+bool MbHasCmdline(TMultibootInfo* info);
+int32_t MbReadCmdline(TMultibootInfo* info, DelSafeSpan_UInt8 outBuf);
 bool MbHasModules(TMultibootInfo* info);
 uint32_t MbGetModuleCount(TMultibootInfo* info);
 TMultibootModule* MbGetModulePtr(TMultibootInfo* info, uint32_t idx);

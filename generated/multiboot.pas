@@ -9,6 +9,7 @@ interface
 const
   MULTIBOOT_MAGIC = $2BADB002;
   MB_FLAG_MEM = 1;
+  MB_FLAG_CMDLINE = $04;
   MB_FLAG_MODS = $08;
   MB_FLAG_MMAP = $40;
   MB_MEM_AVAILABLE = 1;
@@ -50,6 +51,12 @@ type
     reserved: UInt32;
   end;
 
+  PDelSafeSpanElem_UInt8 = ^UInt8;
+  TDelSafeSpan_UInt8 = record
+    ptr: PDelSafeSpanElem_UInt8;
+    len: PtrUInt;
+  end;
+
 
 function MultibootInfo(const A_flags: UInt32; const A_memLower: UInt32; const A_memUpper: UInt32; const A_bootDevice: UInt32; const A_cmdline: UInt32; const A_modsCount: UInt32; const A_modsAddr: UInt32; const A_syms0: UInt32; const A_syms1: UInt32; const A_syms2: UInt32; const A_syms3: UInt32; const A_mmapLength: UInt32; const A_mmapAddr: UInt32): TMultibootInfo;
 function MultibootMmapEntry(const A_size: UInt32; const A_addr: UInt64; const A_len: UInt64; const A_entryType: UInt32): TMultibootMmapEntry;
@@ -58,6 +65,8 @@ function MultibootModule(const A_modStart: UInt32; const A_modEnd: UInt32; const
 function MbIsValid(const mbMagic: UInt32; const mbInfoAddr: PtrUInt): Boolean;
 function MbHasMemoryInfo(const info: PTMultibootInfo): Boolean;
 function MbHasMmap(const info: PTMultibootInfo): Boolean;
+function MbHasCmdline(const info: PTMultibootInfo): Boolean;
+function MbReadCmdline(const info: PTMultibootInfo; const outBuf: TDelSafeSpan_UInt8): Int32;
 function MbHasModules(const info: PTMultibootInfo): Boolean;
 function MbGetModuleCount(const info: PTMultibootInfo): UInt32;
 function MbGetModulePtr(const info: PTMultibootInfo; const idx: UInt32): PTMultibootModule;
@@ -65,6 +74,8 @@ function MbTotalRamBytes(const info: PTMultibootInfo): UInt64;
 function MbVerifyLayout(): Boolean;
 
 implementation
+
+procedure DelSafePanic(const msg: PChar; const file_name: PChar; const line: Int32); cdecl; external name 'DelSafePanic';
 
 
 function MultibootInfo(const A_flags: UInt32; const A_memLower: UInt32; const A_memUpper: UInt32; const A_bootDevice: UInt32; const A_cmdline: UInt32; const A_modsCount: UInt32; const A_modsAddr: UInt32; const A_syms0: UInt32; const A_syms1: UInt32; const A_syms2: UInt32; const A_syms3: UInt32; const A_mmapLength: UInt32; const A_mmapAddr: UInt32): TMultibootInfo;
@@ -98,6 +109,30 @@ begin
   Result.modEnd := A_modEnd;
   Result.cmdline := A_cmdline;
   Result.reserved := A_reserved;
+end;
+
+function DelSafeMakeSpan_UInt8(const p: PDelSafeSpanElem_UInt8; const n: PtrUInt): TDelSafeSpan_UInt8;
+begin
+  Result.ptr := p;
+  Result.len := n;
+end;
+
+function DelSafeSpanAt_UInt8(const s: TDelSafeSpan_UInt8; const idx: PtrUInt; const f: PChar; const ln: Int32): PDelSafeSpanElem_UInt8;
+begin
+  if idx >= s.len then
+    DelSafePanic(PChar('Span index out of bounds'#0), f, ln);
+  Result := PDelSafeSpanElem_UInt8(PtrUInt(s.ptr) + idx * SizeOf(UInt8));
+end;
+
+function DelSafeSubSpan_UInt8(const s: TDelSafeSpan_UInt8; const startIdx: Int64; const subLen: Int64; const f: PChar; const ln: Int32): TDelSafeSpan_UInt8;
+begin
+  if (startIdx < 0) or (subLen < 0) or (PtrUInt(startIdx) > s.len) or (PtrUInt(subLen) > (s.len - PtrUInt(startIdx))) then
+    DelSafePanic(PChar('SubSpan out of bounds'#0), f, ln);
+  if subLen > 0 then
+    Result.ptr := PDelSafeSpanElem_UInt8(PtrUInt(s.ptr) + PtrUInt(startIdx) * SizeOf(UInt8))
+  else
+    Result.ptr := nil;
+  Result.len := PtrUInt(subLen);
 end;
 
 function MbIsValid(const mbMagic: UInt32; const mbInfoAddr: PtrUInt): Boolean;
@@ -137,6 +172,60 @@ begin
     mmapPtr := info^.mmapAddr;
   end;
   Exit(((((flags and MB_FLAG_MMAP) <> 0) and (mmapLen > 0)) and (mmapPtr <> 0)));
+end;
+
+function MbHasCmdline(const info: PTMultibootInfo): Boolean;
+var
+  flags: UInt32;
+  cmdAddr: UInt32;
+begin
+  if (info = nil) then
+  begin
+    Exit(false);
+  end;
+  // unsafe block
+  begin
+    flags := info^.flags;
+    cmdAddr := info^.cmdline;
+  end;
+  Exit((((flags and MB_FLAG_CMDLINE) <> 0) and (cmdAddr <> 0)));
+end;
+
+function MbReadCmdline(const info: PTMultibootInfo; const outBuf: TDelSafeSpan_UInt8): Int32;
+var
+  baseAddr: PtrUInt;
+  maxLen: Int32;
+  i: Int32;
+  p: PUInt8;
+  b: UInt8;
+begin
+  p := nil;
+  maxLen := (Int32(outBuf.len) - 1);
+  if ((not MbHasCmdline(info)) or (maxLen <= 0)) then
+  begin
+    Exit(0);
+  end;
+  // unsafe block
+  begin
+    baseAddr := PtrUInt(info^.cmdline);
+  end;
+  i := 0;
+  while (i < maxLen) do
+  begin
+    // unsafe block
+    begin
+      p := PUInt8(PtrUInt((baseAddr + PtrUInt(i))));
+      b := p^;
+    end;
+    if (b = 0) then
+    begin
+      break;
+    end;
+    DelSafeSpanAt_UInt8(outBuf, PtrUInt(i), PChar('multiboot'#0), 155)^ := b;
+    i := (i + 1);
+  end;
+  DelSafeSpanAt_UInt8(outBuf, PtrUInt(i), PChar('multiboot'#0), 158)^ := 0;
+  Exit(i);
 end;
 
 function MbHasModules(const info: PTMultibootInfo): Boolean;
@@ -214,7 +303,7 @@ end;
 
 function MbVerifyLayout(): Boolean;
 begin
-  Exit(((((((PtrUInt(@PMultibootInfo(nil)^.mmapLength) = 44) and (PtrUInt(@PMultibootInfo(nil)^.mmapAddr) = 48)) and (PtrUInt(@PMultibootMmapEntry(nil)^.addr) = 4)) and (PtrUInt(@PMultibootMmapEntry(nil)^.entryType) = 20)) and (Int32(SizeOf(TMultibootModule)) = 16)) and (PtrUInt(@PMultibootModule(nil)^.modEnd) = 4)));
+  Exit((((((((PtrUInt(@PMultibootInfo(nil)^.cmdline) = 16) and (PtrUInt(@PMultibootInfo(nil)^.mmapLength) = 44)) and (PtrUInt(@PMultibootInfo(nil)^.mmapAddr) = 48)) and (PtrUInt(@PMultibootMmapEntry(nil)^.addr) = 4)) and (PtrUInt(@PMultibootMmapEntry(nil)^.entryType) = 20)) and (Int32(SizeOf(TMultibootModule)) = 16)) and (PtrUInt(@PMultibootModule(nil)^.modEnd) = 4)));
 end;
 
 end.

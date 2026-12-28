@@ -6,6 +6,40 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+### Changed
+- Reorganized documentation into a Diátaxis layout under `docs/` (`README.md`, `guide/`, `architecture/`, `reference/`, `labs/`), added `docs/reference/toolchain.md`, updated all docs to `v6.1.0` (`51/51` phases, `44` syscalls, `60` shell commands, `23` `spkg` packages), streamlined root `README.md`, and removed legacy `doc/`.
+
+## [6.1.0] — Phase 51 (File Extensions, `sys/assoc.db`, `open`, Magic-Byte `file` & GUI Badges)
+
+### Added
+- **Extension Registry & Magic-Byte Inspector (`src/fs/vfs.dels`, `initrd/assoc.db`):** added `VfsAssoc*` (`VfsAssocInitDefaults`, `Load`, `Save`, `Set`, `Lookup`, `ParseApp`, `AppName`, `GetEntry`) backed by `sys/assoc.db`, plus `VfsDetectMagic` (`ELF64`, `SOBJ`, `BMP`, `PPM`, `WAV`, `HTML`, `ASCII`, `BINARY`), `VfsMagicName`, and `VfsIsExtMismatch` for forensics/security checks.
+- **GUI Viewers, Color Badges & "Open With..." (`src/gui/browser.dels`, `notes.dels`, `files.dels`, `wm.dels`):** added `BrowserLoadFile` and `NotesLoadFile`, association-driven `FilesEnterOrOpenSelected` + `FilesOpenSelectedWith` + `FilesInspectSelected`, 5-char color-coded badges (`[ELF]`, `[DEL]`, `[OBJ]`, `[ASM]`, `[IMG]`, `[AUD]`, `[WEB]`, `[SVC]`, `[DB ]`, `[LOG]`, `[TXT]`), and a 6-item `WM_CTX_FILES` menu (`Open`, `IDE`, `Cutter`, `Inspect`, `Copy Path`, `Trash`).
+- **Shell & Self-Tests (`src/shell/shell.dels`, `src/kernel.dels`):** added `assoc`, `open`, and `file` commands (**`60` total**), auto-loaded `VfsAssocLoad()` on boot, added `RunPhase51SelfTests` (zero PMM leaks), and bumped version banners/manifest to `v6.1.0`.
+
+## [6.0.0] — Phase 50 (Multi-VM Cyber Range, Multiboot `-append` & Dual-NIC L3 Router/Firewall)
+
+### Added
+- **Multiboot `-append` Support (`src/mm/multiboot.dels`):** added `MB_FLAG_CMDLINE`, `MbHasCmdline`, and `MbReadCmdline`, verified in `MbVerifyLayout()`.
+- **Dual-NIC E1000/E1000e Driver (`src/drivers/e1000.dels`):** generalized state to 2 NICs (`eth0`/`eth1`, `E1000GetNicCount`/`IsNicPresent`/`GetNicMac`/`SendPacketOn`/`PollRxOn`/`GetNicTxCount`/`GetNicRxCount`) while preserving full single-NIC backwards compatibility and excluding VirtIO-Net (`$1AF4`).
+- **L3 IPv4 Forwarding & `FW_DIR_FWD` (`src/net/firewall.dels`, `src/net/net.dels`):** added `FW_DIR_FWD = 3`, per-NIC ARP cache (`8` slots), `NetApplyCmdline` (`ip=`, `mask=`, `gw=`, `dns=`, `ip1=`, `mask1=`, `role=red|blue|router`, `fwd=1|0`), `NetSelectOutNic`, `NetForwardIpv4Frame` (TTL decrement + checksum + firewall check), and `NetRouterPollOnce`.
+- **Shell, Cyber Range Launchers & Lab Guide (`src/shell/shell.dels`, `scripts/cyberrange.ps1`, `scripts/cyberrange.sh`, `doc/06_CYBER_RANGE_LAB_GUIDE.md`):** added `router` command (`57` total), Dual-NIC/role output in `netinfo`, 1-command `Red <-> Router/FW <-> Blue` QEMU launchers (`-DryRun`/`--dry-run` and `-HostFwd`/`--hostfwd`), `RunPhase50SelfTests` (zero PMM leaks), and `v6.0.0` banners/manifest.
+
+## [5.6.0] — Phase 49 (Blue Team SOC: Mini IDS / Fail2Ban `safira_ids` & Log Aggregator `safira_audit`)
+
+### Added
+- **Loopback SYN Visibility (`src/net/tcp.dels`):** moved `FwRecordCapture` before the listener lookup in `TcpSockConnect` so closed-port loopback TCP SYN scans are captured by the sniffer ring and visible to the IDS.
+- **Mini IDS / Fail2Ban (`initrd/safira_ids.dels`, `initrd/ids.svc`):** detects `PORTSCAN` (`>=3` distinct SYN ports), `FLOOD` (`>=8` packets), `HONEYPOT_HIT` (`TRAP`), and `WEB_ATTACK` (`TRAVERSAL`/`401`), logs to `sys/ids.log`, plays the AC97 alert chime, and auto-bans offending IPs via `FwCtl` (`--ban`).
+- **SOC Log Aggregator (`initrd/safira_audit.dels`):** unifies firewall drops with `service`, `httpd`, `mail`, `honeypot`, `av`, and `ids` logs (`summary`, `dump`, `report` saving `sys/audit_report.txt`).
+- **Shell, `spkg` & Self-Tests (`src/shell/shell.dels`, `initrd/repo.db`, `src/kernel.dels`):** added `ids` and `audit` shell commands (`56` total), registered both in `repo.db` (`23` packages), added `RunPhase49SelfTests` (zero PMM leaks), and bumped version banners/manifest to `v5.6.0`.
+
+## [5.5.0] — Phase 48 (Target Services `.svc`: `safira_httpd`, `safira_maild` & `honeypot`)
+
+### Added
+- **Socket Ownership & Capacity (`src/net/tcp.dels`, `src/sched/syscall.dels`, `src/fs/tarfs.dels`, `src/fs/vfs.dels`):** added `ownerTid`, `TcpSetSockOwner`, and `TcpCloseByOwner` on `SYS_EXIT`/`SYS_KILL` so `safirad --stop-all` cleanly releases listening sockets; raised `TCP_MAX_SOCKS` (`8 -> 12`), `TARFS_MAX_FILES` (`64 -> 96`), and `VFS_MAX_NODES` (`96 -> 128`).
+- **Multi-Word `snc` Client (`initrd/snc.dels`):** widened `argsBuf`/`t3Buf` so client commands preserve spaces for HTTP, SMTP, and POP3 payloads.
+- **Target Daemons & Units (`initrd/index.html`, `safira_httpd.dels`, `httpd.svc`, `safira_maild.dels`, `maild.svc`, `honeypot.dels`, `honeypot.svc`):** HTTP/1.0 server (port `80`, `--lab` path traversal vs. safe `403`, `POST /login` against `safira_db`), cleartext SMTP (`25`) / POP3 (`110`) mail daemon backed by `sys/db/messages.db`, and decoy Telnet (`23`) / fake SSH (`2222`) honeypot.
+- **Shell, `spkg` & Self-Tests (`src/shell/shell.dels`, `initrd/repo.db`, `src/kernel.dels`):** added `httpd`, `maild`, `honeypot` shell commands (`54` total), registered all 3 in `repo.db` (`21` packages), added `RunPhase48SelfTests` (zero PMM leaks), and bumped version banners/manifest to `v5.5.0`.
+
 ## [5.4.0] — Phase 47 (Applied Cryptography `shash.elf` & Structured Database `safira_db.elf`)
 
 ### Added
@@ -254,7 +288,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - Added deterministic boot self-tests (`RunPhase16ASelfTests` and `RunPhase16BSelfTests`: compiles `jit.dels` -> `504 B` `jit.elf` and executes it in Ring 3 verifying `[JIT] sum=55 OK!` and exit code `55` with zero PMM/Heap leaks).
 
 ### Documentation
-- Added [`doc/00_BEGINNER_GUIDE_AND_CODE_TOUR.md`](doc/00_BEGINNER_GUIDE_AND_CODE_TOUR.md): beginner-friendly boot story, plain-English glossary, 5-stage reading order, complete file-by-file tour (every source, userland, asset, script, and test file), and 3 end-to-end ASCII execution walkthroughs.
+- Added `doc/00_BEGINNER_GUIDE_AND_CODE_TOUR.md`: beginner-friendly boot story, plain-English glossary, 5-stage reading order, complete file-by-file tour (every source, userland, asset, script, and test file), and 3 end-to-end ASCII execution walkthroughs.
 - Updated `README.md`, `ROADMAP.md`, `doc/01_OS_THEORY.md`, `doc/03_EXPERIMENTS_AND_STUDY_GUIDE.md`, `doc/04_COMPLETE_ARCHITECTURE_V1.md`, and `doc/05_SYSCALLS_AND_SHELL_REFERENCE.md` to v1.5 (all 15 phases, 19 shell commands, 11 syscalls).
 
 ## [1.5.0] — Phases 11 to 15 (All Roadmap Phases Completed)

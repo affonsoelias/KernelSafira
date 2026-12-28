@@ -109,16 +109,16 @@ user> exit
 [CALC-APP] gui=1 res=84
 [INFO] Phase 41 (v4.7) Process syscalls (38..39), Ring 3 apps (calc/notes/media/taskmgr) & WM ELF launcher verified.
 [DELSCC] Compiled spkg.dels -> spkg.elf (16362 B ELF64).
-[SPKG] Synced 18 packages.
+[SPKG] Synced 23 packages.
 calc|1.0.0|calc_app.dels|bin/calc.elf|-|Graphical Ring 3 calculator
 demo|1.0.0|vfs_demo.dels|bin/demo.elf|calc|VFS demo package (depends on calc)
 [SPKG] matches=2
 [DELSCC] Compiled calc_app.dels -> bin/calc.elf (9791 B ELF64).
 [SPKG] Installed calc (fnv1a=2931900257).
 [DELSCC] Compiled vfs_demo.dels -> bin/demo.elf (2392 B ELF64).
-[SPKG] Installed demo (fnv1a=700997753).
+[SPKG] Installed demo (fnv1a=3248296121).
 [SPKG] installed=2
-[SPKG] demo|1.0.0|bin/demo.elf|calc|700997753
+[SPKG] demo|1.0.0|bin/demo.elf|calc|3248296121
 [SPKG] Verified 2/2 OK.
 [SPKG] Blocked: required by another package.
 [SPKG] Removed demo.
@@ -186,7 +186,7 @@ crash_svc running restarts=1
 [CRACKME1] ACCESS GRANTED!
 [SAFIRA-DBG] entry=0x40000078 step_db=1 bp_cc=1 bp_hit=1 exit=0
 [INFO] Phase 45 (v5.2) Mini Debugger (INT 3 #BP, RFLAGS.TF #DB, SYS_DEBUG 40, safira_dbg) verified.
-[DELSCC] Compiled snc.dels -> snc.elf (4907 B ELF64).
+[DELSCC] Compiled snc.dels -> snc.elf (5339 B ELF64).
 [DELSCC] Compiled sniffer.dels -> sniffer.elf (3463 B ELF64).
 [DELSCC] Compiled portscan.dels -> portscan.elf (2857 B ELF64).
 [DELSCC] Compiled pktcraft.dels -> pktcraft.elf (2516 B ELF64).
@@ -218,5 +218,47 @@ OPEN 8080/tcp
 1|alice|bob|Welcome|Hello_Safira_DB
 [DB] msgs=1
 [INFO] Phase 47 (v5.4) Applied Cryptography (SHA-256, salt, XOR, ChaCha20) & Structured DB (safira_db) verified.
-[INFO] Phase 47 (v5.4) initialization complete. Interactive shell running in dedicated task.
+[DELSCC] Compiled safirad.dels -> safirad.elf (15417 B ELF64).
+[DELSCC] Compiled svcctl.dels -> svcctl.elf (13160 B ELF64).
+[DELSCC] Compiled snc.dels -> snc.elf (5339 B ELF64).
+[DELSCC] Compiled safira_db.dels -> safira_db.elf (18301 B ELF64).
+[DELSCC] Compiled safira_httpd.dels -> bin/safira_httpd.elf (10458 B ELF64).
+[DELSCC] Compiled safira_maild.dels -> bin/safira_maild.elf (9762 B ELF64).
+[DELSCC] Compiled honeypot.dels -> bin/honeypot.elf (2817 B ELF64).
+[DB] Initialized mode=plain
+[DB] Added user=alice mode=plain
+[SAFIRAD] Booted 3 services.
+httpd running restarts=0
+maild running restarts=0
+honeypot running restarts=0
+[SVCCTL] units=3
+[SNC-CLI] rx=79 data=HTTP/1.0 200 OK|<h1>Welcome to Safira HTTPd</h1><p>Cyber Range Target v5.5</p>
+
+[SNC-CLI] rx=36 data=HTTP/1.0 200 OK|safira-0.8.0-x86_64
+
+[SNC-CLI] rx=24 data=HTTP/1.0 200 OK|LOGIN_OK
+[SNC-CLI] rx=18 data=250 OK QUEUED id=1
+[SNC-CLI] rx=39 data=+OK 1 msgs | 1|eve|bob|Alert|Check_Logs
+[SNC-CLI] rx=35 data=Safira-Telnetd 1.0: Login incorrect
+[SNC-CLI] rx=28 data=SSH-2.0-OpenSSH_Safira_Decoy
+[SAFIRAD] Stopped 3 services.
+[INFO] Phase 48 (v5.5) Target Services (safira_httpd, safira_maild SMTP/POP3, honeypot Telnet/SSH) verified.
+[DELSCC] Compiled safira_ids.dels -> safira_ids.elf (10558 B ELF64).
+[DELSCC] Compiled safira_audit.dels -> safira_audit.elf (5834 B ELF64).
+[DELSCC] Compiled sniffer.dels -> sniffer.elf (3463 B ELF64).
+[DELSCC] Compiled portscan.dels -> portscan.elf (2857 B ELF64).
+[SNIFFER] Cleared.
+[PORTSCAN] scanned=4 open=0
+[IDS] ALERT PORTSCAN src=127.0.0.1 ports=4
+[IDS] ALERT HONEYPOT_HIT traps=1
+[IDS] ALERT WEB_ATTACK hits=1
+[IDS] BANNED 127.0.0.1 rule=0
+[IDS] alerts=3 banned=1
+[PORTSCAN] scanned=1 open=0
+[AUDIT] fw_drops=3 svc=1 httpd=1 mail=1 honey=1 av=1 ids=4 total=12
+[AUDIT] Saved sys/audit_report.txt (277 B)
+[INFO] Phase 49 (v5.6) Blue Team SOC (safira_ids Fail2Ban + AC97 alert, safira_audit) verified.
+[INFO] Phase 50 (v6.0) Cyber Range (Multiboot -append, Dual-NIC E1000, L3 IPv4 Forward & FW_DIR_FWD) verified.
+[INFO] Phase 51 (v6.1) File Extensions (sys/assoc.db, assoc/open, magic-byte file & GUI badges) verified.
+[INFO] Phase 51 (v6.1) initialization complete. Interactive shell running in dedicated task.
 safira>
