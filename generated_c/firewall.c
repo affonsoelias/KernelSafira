@@ -16,9 +16,12 @@ static bool FwEnabled;
 static bool FwDefaultDeny;
 static TFwRule FwRules[16];
 static TFwLogEntry FwLogs[16];
+static TFwPktCapture FwCaps[32];
 static int32_t FwRuleCount;
 static int32_t FwLogCount;
 static int32_t FwLogWrite;
+static int32_t FwCapCount;
+static int32_t FwCapWrite;
 static uint64_t FwAllowedPkts;
 static uint64_t FwDroppedPkts;
 
@@ -28,7 +31,7 @@ static void FwRecordDrop(uint8_t dir, uint8_t proto, uint8_t ruleIdx, uint8_t ip
 
 bool FwVerifyLayouts(void) {
     bool result = {0};
-    return (((((int32_t)sizeof(TFwRule)) == 16) && (((int32_t)sizeof(TFwLogEntry)) == 16)) && (((int32_t)sizeof(TFwStats)) == 32));
+    return ((((((int32_t)sizeof(TFwRule)) == 16) && (((int32_t)sizeof(TFwLogEntry)) == 16)) && (((int32_t)sizeof(TFwStats)) == 32)) && (((int32_t)sizeof(TFwPktCapture)) == 48));
     return result;
 }
 
@@ -39,6 +42,8 @@ void FwInit(void) {
     FwRuleCount = 0;
     FwLogCount = 0;
     FwLogWrite = 0;
+    FwCapCount = 0;
+    FwCapWrite = 0;
     FwAllowedPkts = 0;
     FwDroppedPkts = 0;
     for (i = 0; i <= (FW_MAX_RULES - 1); i++) {
@@ -47,6 +52,7 @@ void FwInit(void) {
     for (i = 0; i <= (FW_LOG_MAX - 1); i++) {
         FwZeroLog(i);
     }
+    FwClearCaptures();
 }
 
 void FwSetEnabled(bool en) {
@@ -237,6 +243,111 @@ bool FwCheckPacket(uint8_t dir, uint8_t proto, uint8_t ip0, uint8_t ip1, uint8_t
     FwAllowedPkts = (FwAllowedPkts + 1);
     return true;
     return result;
+}
+
+void FwRecordCapture(uint8_t dir, uint8_t proto, uint8_t flags, uint8_t ttl, uint8_t s0, uint8_t s1, uint8_t s2, uint8_t s3, uint8_t d0, uint8_t d1, uint8_t d2, uint8_t d3, uint16_t srcPort, uint16_t dstPort, uintptr_t payAddr, int32_t payLen) {
+    int32_t slot;
+    int32_t copyN;
+    int32_t i;
+    uint8_t* p = NULL;
+    slot = FwCapWrite;
+    FwCaps[slot].dir = dir;
+    FwCaps[slot].proto = proto;
+    FwCaps[slot].flags = flags;
+    FwCaps[slot].ttl = ttl;
+    FwCaps[slot].srcIp0 = s0;
+    FwCaps[slot].srcIp1 = s1;
+    FwCaps[slot].srcIp2 = s2;
+    FwCaps[slot].srcIp3 = s3;
+    FwCaps[slot].dstIp0 = d0;
+    FwCaps[slot].dstIp1 = d1;
+    FwCaps[slot].dstIp2 = d2;
+    FwCaps[slot].dstIp3 = d3;
+    FwCaps[slot].srcPort = srcPort;
+    FwCaps[slot].dstPort = dstPort;
+    if ((payLen < 0)) {
+        FwCaps[slot].payloadLen = 0;
+        copyN = 0;
+    } else {
+        FwCaps[slot].payloadLen = ((uint16_t)(payLen));
+        copyN = payLen;
+    }
+    if ((copyN > 24)) {
+        copyN = 24;
+    }
+    FwCaps[slot].capLen = ((uint16_t)(copyN));
+    FwCaps[slot].tick = ((uint32_t)(PitGetTicks()));
+    i = 0;
+    while ((i < 24)) {
+        if (((i < copyN) && (payAddr != 0))) {
+            // unsafe block
+            {
+                p = ((uint8_t*)(uintptr_t)((payAddr + ((uintptr_t)(i)))));
+                FwCaps[slot].preview[i] = (*(p));
+            }
+        } else {
+            FwCaps[slot].preview[i] = 0;
+        }
+        i = (i + 1);
+    }
+    FwCapWrite = ((FwCapWrite + 1) % FW_CAP_MAX);
+    if ((FwCapCount < FW_CAP_MAX)) {
+        FwCapCount = (FwCapCount + 1);
+    }
+}
+
+int32_t FwGetCaptureCount(void) {
+    int32_t result = {0};
+    return FwCapCount;
+    return result;
+}
+
+bool FwGetCapture(int32_t idx, TFwPktCapture* outCap) {
+    bool result = {0};
+    int32_t slot;
+    if ((((idx < 0) || (idx >= FwCapCount)) || (outCap == NULL))) {
+        return false;
+    }
+    if ((FwCapCount < FW_CAP_MAX)) {
+        slot = idx;
+    } else {
+        slot = ((FwCapWrite + idx) % FW_CAP_MAX);
+    }
+    // unsafe block
+    {
+        (*(outCap)) = FwCaps[slot];
+    }
+    return true;
+    return result;
+}
+
+void FwClearCaptures(void) {
+    int32_t i;
+    int32_t j;
+    FwCapCount = 0;
+    FwCapWrite = 0;
+    for (i = 0; i <= (FW_CAP_MAX - 1); i++) {
+        FwCaps[i].dir = 0;
+        FwCaps[i].proto = 0;
+        FwCaps[i].flags = 0;
+        FwCaps[i].ttl = 0;
+        FwCaps[i].srcIp0 = 0;
+        FwCaps[i].srcIp1 = 0;
+        FwCaps[i].srcIp2 = 0;
+        FwCaps[i].srcIp3 = 0;
+        FwCaps[i].dstIp0 = 0;
+        FwCaps[i].dstIp1 = 0;
+        FwCaps[i].dstIp2 = 0;
+        FwCaps[i].dstIp3 = 0;
+        FwCaps[i].srcPort = 0;
+        FwCaps[i].dstPort = 0;
+        FwCaps[i].payloadLen = 0;
+        FwCaps[i].capLen = 0;
+        FwCaps[i].tick = 0;
+        for (j = 0; j <= 23; j++) {
+            FwCaps[i].preview[j] = 0;
+        }
+    }
 }
 
 static void FwZeroRule(int32_t idx) {

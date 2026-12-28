@@ -100,6 +100,22 @@ const
     FB_OP_TEXT     = 3;
     FB_OP_PRESENT  = 4;
     FB_OP_EXIT_GFX = 5;
+    DBG_OP_SPAWN_STOPPED = 0;
+    DBG_OP_GET_REGS      = 1;
+    DBG_OP_SET_BP        = 2;
+    DBG_OP_CLEAR_BP      = 3;
+    DBG_OP_STEP          = 4;
+    DBG_OP_CONT          = 5;
+    DBG_OP_WAIT          = 6;
+    DBG_OP_PEEK_BYTE     = 7;
+    SOCK_OP_ACCEPT       = 0;
+    SOCK_OP_CONNECT      = 1;
+    SOCK_OP_SEND         = 2;
+    SOCK_OP_RECV         = 3;
+    SOCK_OP_CLOSE        = 4;
+    SNIFF_OP_COUNT       = 0;
+    SNIFF_OP_GET         = 1;
+    SNIFF_OP_CLEAR       = 2;
 
 function SysWrite(bufAddr: USize; len: USize) return UInt64;
 procedure SysWriteStr(s: CStr);
@@ -152,6 +168,11 @@ function SysAudioPlayBuf(bufAddr: USize; len: USize) return UInt64;
 function SysAudioStop return UInt64;
 function SysProcList(slot: UInt64; outAddr: USize) return UInt64;
 function SysKill(taskId: UInt64) return UInt64;
+function SysDebug(op: UInt64; a1: UInt64; a2: UInt64; a3: UInt64) return UInt64;
+function SysTcpListen(port: UInt64) return UInt64;
+function SysTcpSock(op: UInt64; a1: UInt64; a2: UInt64; a3: UInt64) return UInt64;
+function SysNetSniff(op: UInt64; idx: UInt64; outAddr: USize) return UInt64;
+function SysNetCraft(proto: UInt64; ipPacked: UInt64; a2: UInt64; a3: UInt64) return UInt64;
 procedure SseAddF64(aAddr: USize; bAddr: USize; outAddr: USize);
 procedure SseStoreXmm0(lo: UInt64; hi: UInt64);
 function SseReadXmm0Lo return UInt64;
@@ -201,6 +222,11 @@ extern asm "user_sys_key_poll" function UserSysKeyPoll return UInt64;
 extern asm "user_sys_audio_play" function UserSysAudioPlay(srcAddr: USize; lenOrZero: USize) return UInt64;
 extern asm "user_sys_proc_list" function UserSysProcList(slot: UInt64; outAddr: USize) return UInt64;
 extern asm "user_sys_kill" function UserSysKill(taskId: UInt64) return UInt64;
+extern asm "user_sys_debug" function UserSysDebug(op: UInt64; a1: UInt64; a2: UInt64; a3: UInt64) return UInt64;
+extern asm "user_sys_tcp_listen" function UserSysTcpListen(port: UInt64) return UInt64;
+extern asm "user_sys_tcp_sock" function UserSysTcpSock(op: UInt64; a1: UInt64; a2: UInt64; a3: UInt64) return UInt64;
+extern asm "user_sys_net_sniff" function UserSysNetSniff(op: UInt64; idx: UInt64; outAddr: USize) return UInt64;
+extern asm "user_sys_net_craft" function UserSysNetCraft(proto: UInt64; ipPacked: UInt64; a2: UInt64; a3: UInt64) return UInt64;
 extern asm "user_sse_add_f64" procedure UserSseAddF64(aAddr: USize; bAddr: USize; outAddr: USize);
 extern asm "user_sse_store_xmm0" procedure UserSseStoreXmm0(lo: UInt64; hi: UInt64);
 extern asm "user_sse_read_xmm0_lo" function UserSseReadXmm0Lo return UInt64;
@@ -579,6 +605,31 @@ function SysKill(taskId: UInt64) return UInt64 is
 begin
     return UserSysKill(taskId);
 end SysKill;
+
+function SysDebug(op: UInt64; a1: UInt64; a2: UInt64; a3: UInt64) return UInt64 is
+begin
+    return UserSysDebug(op, a1, a2, a3);
+end SysDebug;
+
+function SysTcpListen(port: UInt64) return UInt64 is
+begin
+    return UserSysTcpListen(port);
+end SysTcpListen;
+
+function SysTcpSock(op: UInt64; a1: UInt64; a2: UInt64; a3: UInt64) return UInt64 is
+begin
+    return UserSysTcpSock(op, a1, a2, a3);
+end SysTcpSock;
+
+function SysNetSniff(op: UInt64; idx: UInt64; outAddr: USize) return UInt64 is
+begin
+    return UserSysNetSniff(op, idx, outAddr);
+end SysNetSniff;
+
+function SysNetCraft(proto: UInt64; ipPacked: UInt64; a2: UInt64; a3: UInt64) return UInt64 is
+begin
+    return UserSysNetCraft(proto, ipPacked, a2, a3);
+end SysNetCraft;
 
 procedure SseAddF64(aAddr: USize; bAddr: USize; outAddr: USize) is
 begin

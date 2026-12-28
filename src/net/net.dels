@@ -82,10 +82,12 @@ function NetParseIpv4(sp: Span<UInt8>; outIp: Span<UInt8>) return Bool;
 function NetResolveArp(ip0: UInt8; ip1: UInt8; ip2: UInt8; ip3: UInt8; outMac: Span<UInt8>) return Bool;
 function NetResolveNextHopMac(ip0: UInt8; ip1: UInt8; ip2: UInt8; ip3: UInt8; outMac: Span<UInt8>) return Bool;
 function NetSendIpv4(dst0: UInt8; dst1: UInt8; dst2: UInt8; dst3: UInt8; proto: UInt8; payloadAddr: USize; payloadLen: Int32) return Bool;
+function NetSendIpv4Ttl(dst0: UInt8; dst1: UInt8; dst2: UInt8; dst3: UInt8; proto: UInt8; ttl: UInt8; payloadAddr: USize; payloadLen: Int32) return Bool;
 function NetPollIpv4(expectedProto: UInt8; outSrcIp: Span<UInt8>; dstPayloadAddr: USize; maxLen: Int32; outLen: ^Int32) return Bool;
 function NetSendUdp(dst0: UInt8; dst1: UInt8; dst2: UInt8; dst3: UInt8; srcPort: UInt16; dstPort: UInt16; dataAddr: USize; dataLen: Int32) return Bool;
 function NetPollUdp(listenPort: UInt16; outSrcIp: Span<UInt8>; outSrcPort: ^UInt16; dstDataAddr: USize; maxLen: Int32; outLen: ^Int32) return Bool;
 function NetPing(ip0: UInt8; ip1: UInt8; ip2: UInt8; ip3: UInt8; seq: UInt16; outRttTicks: ^UInt64) return Bool;
+function NetPingTtl(ip0: UInt8; ip1: UInt8; ip2: UInt8; ip3: UInt8; seq: UInt16; ttl: UInt8; outRttTicks: ^UInt64) return Bool;
 
 implementation
 
@@ -539,7 +541,7 @@ begin
     return NetResolveArp(GatewayIp[0], GatewayIp[1], GatewayIp[2], GatewayIp[3], outMac);
 end NetResolveNextHopMac;
 
-function NetSendIpv4(dst0: UInt8; dst1: UInt8; dst2: UInt8; dst3: UInt8; proto: UInt8; payloadAddr: USize; payloadLen: Int32) return Bool is
+function NetSendIpv4Ttl(dst0: UInt8; dst1: UInt8; dst2: UInt8; dst3: UInt8; proto: UInt8; ttl: UInt8; payloadAddr: USize; payloadLen: Int32) return Bool is
 var
     dstMac: array[6] of UInt8 := Default(array[6] of UInt8);
     eth: ^EthHeader;
@@ -548,24 +550,43 @@ var
     sPtr: ^UInt8;
     pHi: UInt16;
     pLo: UInt16;
+    srcPort: UInt16;
     dstPort: UInt16;
+    capFlags: UInt8;
+    capPayOff: Int32;
     ident: UInt16;
+    effTtl: UInt8;
 begin
     if (not NetReady) or (payloadLen < 0) or (payloadLen > 1480) then
         return false;
     end if;
 
+    srcPort := 0;
     dstPort := 0;
+    capFlags := 0;
+    capPayOff := 0;
     if ((proto = IP_PROTO_UDP) or (proto = IP_PROTO_TCP)) and (payloadLen >= 4) then
         unsafe
+            pHi := PtrFromAddr<UInt8>(payloadAddr + 0)^ as UInt16;
+            pLo := PtrFromAddr<UInt8>(payloadAddr + 1)^ as UInt16;
+            srcPort := (pHi shl 8) or pLo;
             pHi := PtrFromAddr<UInt8>(payloadAddr + 2)^ as UInt16;
             pLo := PtrFromAddr<UInt8>(payloadAddr + 3)^ as UInt16;
+            dstPort := (pHi shl 8) or pLo;
+            if (proto = IP_PROTO_TCP) and (payloadLen >= 20) then
+                capFlags := PtrFromAddr<UInt8>(payloadAddr + 13)^;
+                capPayOff := 20;
+            else if (proto = IP_PROTO_UDP) and (payloadLen >= 8) then
+                capPayOff := 8;
+            end if;
         end unsafe;
-        dstPort := (pHi shl 8) or pLo;
     end if;
     if not FwCheckPacket(FW_DIR_OUT, proto, dst0, dst1, dst2, dst3, dstPort) then
         return false;
     end if;
+
+    effTtl := ttl;
+    if effTtl = 0 then effTtl := 64; end if;
 
     if not NetResolveNextHopMac(dst0, dst1, dst2, dst3, SpanFromArray(dstMac)) then
         return false;
@@ -589,7 +610,7 @@ begin
         ip^.totalLen := Htons((20 + payloadLen) as UInt16);
         ip^.ident := Htons(ident);
         ip^.flagsFrag := 0;
-        ip^.ttl := 64;
+        ip^.ttl := effTtl;
         ip^.proto := proto;
         ip^.checksum := 0;
         for i := 0 to 3 do
@@ -608,8 +629,19 @@ begin
             i := i + 1;
         end while;
 
+        FwRecordCapture(FW_DIR_OUT, proto, capFlags, effTtl,
+                        LocalIp[0], LocalIp[1], LocalIp[2], LocalIp[3],
+                        dst0, dst1, dst2, dst3,
+                        srcPort, dstPort,
+                        payloadAddr + (capPayOff as USize), payloadLen - capPayOff);
+
         return E1000SendPacket(AddrOf(@TxFrameBuf[0]), (34 + payloadLen) as USize);
     end unsafe;
+end NetSendIpv4Ttl;
+
+function NetSendIpv4(dst0: UInt8; dst1: UInt8; dst2: UInt8; dst3: UInt8; proto: UInt8; payloadAddr: USize; payloadLen: Int32) return Bool is
+begin
+    return NetSendIpv4Ttl(dst0, dst1, dst2, dst3, proto, 64, payloadAddr, payloadLen);
 end NetSendIpv4;
 
 function NetPollIpv4(expectedProto: UInt8; outSrcIp: Span<UInt8>; dstPayloadAddr: USize; maxLen: Int32; outLen: ^Int32) return Bool is
@@ -674,6 +706,11 @@ begin
         if not FwCheckPacket(FW_DIR_IN, expectedProto, rxIp^.srcIp[0], rxIp^.srcIp[1], rxIp^.srcIp[2], rxIp^.srcIp[3], srcPort) then
             return false;
         end if;
+
+        FwRecordCapture(FW_DIR_IN, expectedProto, 0, rxIp^.ttl,
+                        rxIp^.srcIp[0], rxIp^.srcIp[1], rxIp^.srcIp[2], rxIp^.srcIp[3],
+                        rxIp^.dstIp[0], rxIp^.dstIp[1], rxIp^.dstIp[2], rxIp^.dstIp[3],
+                        srcPort, 0, AddrOf(@RxFrameBuf[14 + ihlBytes]), payLen);
 
         if (outSrcIp.len as Int32) >= 4 then
             for i := 0 to 3 do
@@ -782,7 +819,7 @@ begin
     end unsafe;
 end NetPollUdp;
 
-function NetPing(ip0: UInt8; ip1: UInt8; ip2: UInt8; ip3: UInt8; seq: UInt16; outRttTicks: ^UInt64) return Bool is
+function NetPingTtl(ip0: UInt8; ip1: UInt8; ip2: UInt8; ip3: UInt8; seq: UInt16; ttl: UInt8; outRttTicks: ^UInt64) return Bool is
 var
     dstMac: array[6] of UInt8 := Default(array[6] of UInt8);
     eth: ^EthHeader;
@@ -790,6 +827,7 @@ var
     icmp: ^IcmpHeader;
     payload: CStr;
     i: Int32;
+    effTtl: UInt8;
     startTick: UInt64;
     rxLen: USize;
     rxEth: ^EthHeader;
@@ -804,6 +842,9 @@ begin
     if not FwCheckPacket(FW_DIR_OUT, IP_PROTO_ICMP, ip0, ip1, ip2, ip3, 0) then
         return false;
     end if;
+
+    effTtl := ttl;
+    if effTtl = 0 then effTtl := 64; end if;
 
     if not NetResolveNextHopMac(ip0, ip1, ip2, ip3, SpanFromArray(dstMac)) then
         return false;
@@ -826,7 +867,7 @@ begin
         ip^.totalLen := Htons(44);
         ip^.ident := Htons(seq);
         ip^.flagsFrag := 0;
-        ip^.ttl := 64;
+        ip^.ttl := effTtl;
         ip^.proto := IP_PROTO_ICMP;
         ip^.checksum := 0;
         for i := 0 to 3 do
@@ -847,6 +888,10 @@ begin
             TxFrameBuf[42 + i] := payload[i] as UInt8;
         end for;
         icmp^.checksum := NetChecksum16(AddrOf(@TxFrameBuf[34]), 24);
+
+        FwRecordCapture(FW_DIR_OUT, IP_PROTO_ICMP, ICMP_ECHO_REQ, effTtl,
+                        LocalIp[0], LocalIp[1], LocalIp[2], LocalIp[3],
+                        ip0, ip1, ip2, ip3, 0, 0, AddrOf(@TxFrameBuf[42]), 16);
 
         startTick := PitGetTicks();
         if not E1000SendPacket(AddrOf(@TxFrameBuf[0]), 58) then
@@ -871,6 +916,10 @@ begin
                             if not FwCheckPacket(FW_DIR_IN, IP_PROTO_ICMP, rxIp^.srcIp[0], rxIp^.srcIp[1], rxIp^.srcIp[2], rxIp^.srcIp[3], 0) then
                                 return false;
                             end if;
+                            FwRecordCapture(FW_DIR_IN, IP_PROTO_ICMP, ICMP_ECHO_REP, rxIp^.ttl,
+                                            rxIp^.srcIp[0], rxIp^.srcIp[1], rxIp^.srcIp[2], rxIp^.srcIp[3],
+                                            LocalIp[0], LocalIp[1], LocalIp[2], LocalIp[3],
+                                            0, 0, AddrOf(@RxFrameBuf[14 + ihlBytes + 8]), 16);
                             if outRttTicks <> nil then
                                 outRttTicks^ := PitGetTicks() - startTick;
                             end if;
@@ -885,6 +934,11 @@ begin
     end while;
 
     return false;
+end NetPingTtl;
+
+function NetPing(ip0: UInt8; ip1: UInt8; ip2: UInt8; ip3: UInt8; seq: UInt16; outRttTicks: ^UInt64) return Bool is
+begin
+    return NetPingTtl(ip0, ip1, ip2, ip3, seq, 64, outRttTicks);
 end NetPing;
 
 end net.

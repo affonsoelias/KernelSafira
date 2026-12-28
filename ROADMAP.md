@@ -368,6 +368,40 @@ Kernel_Safira/
 - [x] Built a native Ring 3 init/service supervisor (**`initrd/safirad.dels`** -> `safirad.elf`) reading declarative unit files in `sys/services/*.svc` (`name=`, `exec=`, `args=`, `autostart=`, `restart=always|on-failure`, `depends=`), spawning services in dependency order, polling with `WNOHANG`, auto-restarting crashed daemons (`initrd/heartbeat.dels` + `heartbeat.svc`/`crash_svc.svc`), persisting `sys/services/state.db`, and logging deterministic lifecycle events to `sys/service.log`.
 - [x] Built **`initrd/svcctl.dels`** -> `svcctl.elf` (`list`, `status`, `start`, `stop`, `restart`, `logs`), added the **`svcctl`** shell command (`43` total), registered `heartbeat` in **`initrd/repo.db`** (`9` packages), and verified the full boot/crash/auto-restart/CLI/stop lifecycle with zero PMM leaks (`RunPhase43SelfTests`).
 
+---
+
+## 3.9 v5.1 → v6.0 Roadmap — Reverse Engineering, Target Services & Red vs. Blue Cyber Range (Phases 44 to 50)
+
+### Phase 44 (`v5.1`): Mini Cutter (`cutter.elf`) & CrackMe Lab (`crackme1`/`crackme2`) [COMPLETED]
+- [x] Built native Ring 3 **Mini Cutter** (`initrd/cutter.dels` -> `cutter.elf`, `28 KB` dynamic `SYS_SBRK` buffer): ELF64 header inspector (`e_entry`, `PT_LOAD`, FNV-1a), hex dump + ASCII, printable strings extractor, integer Shannon entropy (`bits/byte`), x86_64 disassembler with control-flow (`jmp`/`call`/`jcc`/`ret`) and syscall (`int 0x80`/`int3`) highlighting, binary hex patcher (`patch`), and interactive `--gui` + CLI.
+- [x] Shipped two reverse-engineering CrackMe challenges (`initrd/crackme1.dels` plaintext key `"SAFIRA_KEY_44"`, `initrd/crackme2.dels` XOR `0x5A`-encoded `"REX44"`), added the **`cutter`** shell command (`44` total), registered `cutter` and `ctf_pack` in `initrd/repo.db` (`11` packages), and verified everything with zero PMM leaks (`RunPhase44SelfTests`).
+
+### Phase 45 (`v5.2`): Mini Debugger (`safira_dbg.elf`) & Dynamic Analysis [COMPLETED]
+- [x] Added Ring 3 `#BP` (`INT 3` / `0xCC`, vector `3`, `DPL = 3`) and `#DB` (`RFLAGS.TF` single-step, vector `1`) trap hooks in `src/arch/idt.dels` and `src/sched/sched.dels` (`TASK_STOPPED`, 4 software breakpoints per task, virtual-to-physical patching without CR3 switch).
+- [x] Exposed `SYS_DEBUG (40)` (`DBG_OP_SPAWN_STOPPED`, `GET_REGS`, `SET_BP`, `CLEAR_BP`, `STEP`, `CONT`, `WAIT`, `PEEK_BYTE`) across `src/sched/syscall.dels`, `user/crt0.s`, `user/libuser.dels`, and `user/delscc.dels` (`DebugCtl`).
+- [x] Built native Ring 3 **`initrd/safira_dbg.dels`** (interactive `dbg>` + `--demo`), added the **`dbg`** shell command (`45` total), registered `dbg` in `initrd/repo.db` (`12` packages), and verified full entry -> `#DB` step -> `0xCC` breakpoint -> `#BP` hit/restore -> exit/reap with zero PMM leaks (`RunPhase45SelfTests`).
+
+### Phase 46 (`v5.3`): Passive TCP Server, Ring 3 Sockets, Sniffer, Netcat, Port Scanner & Packet Crafter [COMPLETED]
+- [x] Added 32-slot packet capture ring buffer (`FwPktCapture`, `48 B`) in `src/net/firewall.dels`, custom-TTL IPv4/ICMP (`NetSendIpv4Ttl`, `NetPingTtl`) in `src/net/net.dels`, and an 8-slot SMP-safe TCP socket table (`TcpSockListen`/`Accept`/`Connect`/`Send`/`Recv`/`Close`, loopback + E1000 wire) in `src/net/tcp.dels`.
+- [x] Exposed syscalls `41..44` (`SYS_TCP_LISTEN`, `SYS_TCP_SOCK`, `SYS_NET_SNIFF`, `SYS_NET_CRAFT`) across `src/sched/syscall.dels`, `user/crt0.s`, `user/libuser.dels`, and `user/delscc.dels` (`TcpListen`/`TcpSock`/`NetSniff`/`NetCraft`).
+- [x] Built **`sniffer.elf`**, **`portscan.elf`**, **`snc.elf`** (minimalist TCP client/server), and **`pktcraft.elf`** (custom-TTL ICMP Echo), added shell commands (`49` total), registered all 4 in `initrd/repo.db` (`16` packages), and verified full end-to-end tests with zero PMM leaks (`RunPhase46SelfTests`).
+
+### Phase 47 (`v5.4`): Applied Cryptography (`shash.elf`) & Structured Database (`safira_db`) [COMPLETED]
+- [x] Built **`shash.elf`** (`initrd/shash.dels`): FIPS 180-4 SHA-256 (`sha256`, `file`), salted SHA-256 (`salt`), repeating-key `xor`, and RFC 8439 `chacha20` cipher utility.
+- [x] Built structured **`SafiraFS v2`** database **`safira_db.elf`** (`initrd/safira_db.dels`, `users`/`messages` tables) supporting selectable `plain` vs. `sha256` (salted) authentication modes, added `shash`/`db` shell commands (`51` total), registered both in `initrd/repo.db` (`18` packages), and verified via `RunPhase47SelfTests` with zero PMM leaks.
+
+### Phase 48 (`v5.5`): Target Services (`.svc`) — HTTP Server, Mail Server & Honeypot
+- [ ] Build `safirad.elf`-supervised target daemons: **`safira_httpd.elf`** (port `80`, `GET`/`POST`, lab mode for path traversal & flood testing), **`safira_maild.elf`** (cleartext SMTP `25` / POP3 `110` backed by `safira_db`), and **`honeypot.elf`** (decoy Telnet `23` / fake SSH `2222`).
+
+### Phase 49 (`v5.6`): Blue Team SOC — Mini IDS / Fail2Ban (`safira_ids.elf`) & Log Aggregator (`safira_audit.elf`)
+- [ ] Build **`safira_ids.elf`** (`.svc` daemon detecting port scans and floods from firewall ring logs, logging to `sys/ids.log`, playing AC97 alert chime, and optionally injecting automatic `DENY` rules).
+- [ ] Build **`safira_audit.elf`** unifying `safirad`, `firewall`, `httpd`, `av`, and `ids` logs into one incident-response view.
+
+### Phase 50 (`v6.0`): Multi-VM Cyber Range & Dual-NIC L3 Router/Firewall
+- [ ] Parse Multiboot `-append` (`ip=`, `mask=`, `gw=`, `role=red|blue|router`) for single-binary multi-role boots.
+- [ ] Generalize `src/drivers/e1000.dels` to Dual-NIC (`eth0`/`eth1`) with per-NIC ARP and IPv4 Forwarding (`TTL` decrement + `FW_DIR_FWD` hook in `src/net/firewall.dels`).
+- [ ] Ship `scripts/cyberrange.ps1` and `scripts/cyberrange.sh` (1-command `Red <-> Router/FW <-> Blue` QEMU topology + host `hostfwd`) and a Red vs. Blue lab guide.
+
 ### DelSafe Tooling Improvements (Linter Rule `L007`) [COMPLETED]
 - [x] `L007` (`ptr-from-addr-style`) checking integer-to-raw-pointer conversions (`PtrFromAddr<T>(addr)` vs `addr as ^T`) with 3-level hierarchy (`--ptr-style`, `@allow(ptr-from-addr-style)`, `lint.overrides`, global `lint.ptr_from_addr_style`) and `--fix` support.
 

@@ -99,6 +99,9 @@ begin
         IdtSetGate(i as UInt8, stubAddr, $0008, $8E);
     end for;
 
+    // Vector 3 (#BP / INT 3): allow Ring 3 software breakpoints (DPL=3)
+    IdtSetGate(3, IsrGetStub(3), $0008, $EE);
+
     // Vectors 64 (LAPIC timer), 65 (IPI reschedule / TLB shootdown), 255 (spurious)
     IdtSetGate(64, IsrGetApicTimerStub(), $0008, $8E);
     IdtSetGate(65, IsrGetIpiStub(), $0008, $8E);
@@ -163,6 +166,8 @@ begin
         ConsoleWriteLn("");
 
         HaltForever();
+    else if ((vec = 1) or (vec = 3)) and SchedIsTaskUser(SchedGetCurrentId()) then
+        return SchedOnDebugTrap(nextRsp, vec as UInt32);
     else if vec < 32 then
         SerialWriteStr("[EXCEPTION] Vector #");
         SerialWriteDec(vec);

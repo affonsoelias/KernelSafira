@@ -213,7 +213,7 @@ QEMU_ARGS=(
     -device "virtio-blk-pci,drive=vd0,disable-modern=on"
     -nic "user,model=e1000e"
     -serial stdio
-    -name "Kernel Safira v5.0 (x86_64 DelSafe -> FPC / C99)"
+    -name "Kernel Safira v5.4 (x86_64 DelSafe -> FPC / C99)"
 )
 if [ "$(uname -s)" = "Darwin" ]; then
     QEMU_ARGS+=(-audiodev "coreaudio,id=snd0" -device "AC97,audiodev=snd0")

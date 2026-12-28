@@ -4,7 +4,7 @@
 ![Language](https://img.shields.io/badge/language-DelSafe%20v0.7.0%20%2B%20GAS%20Intel-purple)
 ![Backends](https://img.shields.io/badge/backends-Free%20Pascal%203.2.2%20%7C%20Clang%20C99-success)
 ![Emulation](https://img.shields.io/badge/tested%20on-QEMU%2011.2.0-orange)
-![Version](https://img.shields.io/badge/version-v5.0.0%20(43%2F43%20Phases)-brightgreen)
+![Version](https://img.shields.io/badge/version-v5.4.0%20(47%2F50%20Phases)-brightgreen)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
 **Kernel Safira** is an educational, experimental **modular monolithic** x86_64 operating system kernel (Ring 0) with isolated **User Mode (Ring 3)** program execution, a **double-buffered GUI compositor**, **true multi-core SMP scheduling**, **real TCP/IP Internet access**, a **hierarchical filesystem (`SafiraFS v2`)**, **VirtIO-Blk DMA**, **FPU/SSE context switching**, and a **self-hosted Mini-DelSafe native compiler (`delscc.elf`)**. It is written in **DelSafe** and **x86_64 Assembly (GAS Intel syntax)**, inspired by the clarity of [Toro Kernel](https://github.com/torokernel/torokernel).
@@ -33,7 +33,7 @@ Beyond serving as a hands-on Operating Systems learning project, Kernel Safira a
 - **Real Internet Stack & Kernel Packet Firewall:** Intel E1000e/E1000 NIC driver (`e1000.dels`), **49th kernel module `src/net/firewall.dels`** (`16` rules, default policy, drop ring log), **Ethernet II / ARP / IPv4 / ICMP / UDP** (`net.dels`, subnet routing via `10.0.2.2`), **DNS client** (`dns.dels`, `10.0.2.3:53` with CNAME + `0xC0` compression), and minimal **TCP/HTTP/1.0** client (`tcp.dels`).
 - **Ring 3 Userland, Self-Hosted Toolchain & Security Lab:** isolated CPL=3 execution via `iretq` with `int 0x80` syscalls (`1..39`), `elf64.dels` (`256 KB` max), `14` built-in `user/*` ELF64 binaries (`hello`, `fib`, `shell_user`, `pipe_prod`, `pipe_cons`, `edit`, strict DelSafe `v0.7.0` **`delscc.elf` v3** with `24 KB` capacity + inline ASM + `.sobj`, 2-pass Intel assembler **`sasm.elf`**, `.sobj` linker **`slink.elf`**, **`snake.elf`**, `gfx_demo`, `posix_demo`, `fpu_demo`, `top`), plus native `delscc.elf`-compiled `initrd/*.dels` apps (`safira_web`, `safira_fw`, `safira_av` + vaccine/quarantine, contained `sim_sample`, `calc_app`, `notes_app`, `media_app`, `taskmgr_app`, `vfs_demo`).
 - **Package Manager (`spkg.elf`) & Service Manager (`safirad.elf` / `svcctl.elf`):** `pacman`-style **`spkg.elf`** (`-Sy/-Ss/-S/-Q/-Qi/-V/-R`, `depends=` resolution, streaming FNV-1a verification, **`initrd/repo.db`** with `9` packages) and `systemd`-style **`safirad.elf` & `svcctl.elf`** (declarative `sys/services/*.svc` units, dependency-ordered `--boot`, non-blocking `WNOHANG` `--tick` with auto-restart, `--stop-all`, `sys/service.log`, `heartbeat.dels`).
-- **Interactive Shell (`safira>`):** dedicated kernel task with Backspace editing, 200-line scrollback, 16-entry history, *zero-copy* `Span<UInt8>` parsing, path normalization (`/`, `.`, `..`), **pipelines (`|`)**, **redirection (`>`)**, and **43 commands**.
+- **Interactive Shell (`safira>`):** dedicated kernel task with Backspace editing, 200-line scrollback, 16-entry history, *zero-copy* `Span<UInt8>` parsing, path normalization (`/`, `.`, `..`), **pipelines (`|`)**, **redirection (`>`)**, and **51 commands** (`18` `spkg` packages).
 
 ---
 

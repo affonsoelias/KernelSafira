@@ -12,7 +12,7 @@
 #endif
 #endif
 
-static const char* const FB_HEADER_TITLE = "KERNEL SAFIRA v5.0 | x86_64 Services + spkg + Ring 3 Apps";
+static const char* const FB_HEADER_TITLE = "KERNEL SAFIRA v5.4 | x86_64 Crypto + DB + NetTools";
 
 static bool FbActive;
 static uintptr_t FbBaseAddr;

@@ -1254,7 +1254,7 @@ begin
         slot := WmCreateWindow(140, 88, 360, 184, "About Safira", WM_ACCENT_PURPLE);
         if slot >= 0 then
             WmWindows[slot].appKind := WM_APP_ABOUT;
-            WmSetWindowLine(slot, 0, "Kernel Safira v5.0 (x86_64)");
+            WmSetWindowLine(slot, 0, "Kernel Safira v5.4 (x86_64)");
             WmSetWindowLine(slot, 1, "DelSafe v0.7.0 -> FPC / C99");
             WmSetWindowLine(slot, 2, "AC97 PCM Audio + ImgView");
             WmSetWindowLine(slot, 3, "Web Browser + Boot-GUI + Audio");

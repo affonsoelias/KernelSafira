@@ -38,6 +38,18 @@ static inline DelSafeSpan_UInt8 DelSafeSubSpan_UInt8(DelSafeSpan_UInt8 s, int64_
     }
     return (DelSafeSpan_UInt8){ (len > 0) ? (s.ptr + (size_t)start) : NULL, (size_t)len };
 }
+static inline uint64_t* DelSafeSpanAt_UInt64(DelSafeSpan_UInt64 s, size_t idx, const char* file, int32_t line) {
+    if (idx >= s.len) {
+        DelSafePanic("Span index out of bounds", file, line);
+    }
+    return &s.ptr[idx];
+}
+static inline DelSafeSpan_UInt64 DelSafeSubSpan_UInt64(DelSafeSpan_UInt64 s, int64_t start, int64_t len, const char* file, int32_t line) {
+    if (start < 0 || len < 0 || (size_t)start > s.len || (size_t)len > (s.len - (size_t)start)) {
+        DelSafePanic("SubSpan out of bounds", file, line);
+    }
+    return (DelSafeSpan_UInt64){ (len > 0) ? (s.ptr + (size_t)start) : NULL, (size_t)len };
+}
 static inline void DelSafeMemoryFence(void) { __atomic_thread_fence(__ATOMIC_SEQ_CST); }
 
 static TTaskControlBlock Tasks[16];
@@ -59,6 +71,7 @@ static bool FpuReady;
 static uint64_t FpuSwitches;
 
 static void SchedInitTaskFpu(int32_t slot);
+static void SchedClearTaskDebug(int32_t slot);
 static TSpinLock* SchedLockPtr(void);
 static __attribute__((noreturn)) void TaskTrampoline(void);
 static void SchedClearTaskUserPages(int32_t idx);
@@ -123,6 +136,7 @@ void SchedInit(void) {
     FpuSave(FpuTemplateBase);
     FpuReady = true;
     SchedInitTaskFpu(0);
+    SchedClearTaskDebug(0);
     DelSafeMemoryFence();
     SchedInitialized = true;
 }
@@ -220,6 +234,7 @@ int32_t TaskSpawn(DelSafeCFn_P1_2776E65A entry, uintptr_t arg) {
         Tasks[slot].heapMappedEnd = USER_HEAP_BASE;
         SchedInitTaskFds(slot);
         SchedInitTaskFpu(slot);
+        SchedClearTaskDebug(slot);
     }
     SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
     if ((slot < 0)) {
@@ -318,7 +333,7 @@ int32_t TaskSpawnUser(uintptr_t codeSrcAddr, uintptr_t codeLen) {
 int32_t TaskSpawnUserMapped(uintptr_t procCr3, uintptr_t entryRip, uintptr_t userRsp, DelSafeSpan_USize virtPages, DelSafeSpan_USize physPages, uint32_t pageCount) {
     int32_t result = {0};
     uint8_t emptyBuf[1] = {0};
-    return TaskSpawnUserMappedWithArgs(procCr3, entryRip, userRsp, virtPages, physPages, pageCount, DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((emptyBuf)[0]), (size_t)1 }), (int64_t)(0), (int64_t)(0), "sched", 608));
+    return TaskSpawnUserMappedWithArgs(procCr3, entryRip, userRsp, virtPages, physPages, pageCount, DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((emptyBuf)[0]), (size_t)1 }), (int64_t)(0), (int64_t)(0), "sched", 645));
     return result;
 }
 
@@ -397,8 +412,8 @@ int32_t TaskSpawnUserMappedWithArgs(uintptr_t procCr3, uintptr_t entryRip, uintp
         Tasks[slot].userPageCount = pageCount;
         pIdx = 0;
         while ((pIdx < pageCount)) {
-            Tasks[slot].userVirtPages[pIdx] = (*DelSafeSpanAt_USize(virtPages, (size_t)(pIdx), "sched", 565));
-            Tasks[slot].userPhysPages[pIdx] = (*DelSafeSpanAt_USize(physPages, (size_t)(pIdx), "sched", 566));
+            Tasks[slot].userVirtPages[pIdx] = (*DelSafeSpanAt_USize(virtPages, (size_t)(pIdx), "sched", 601));
+            Tasks[slot].userPhysPages[pIdx] = (*DelSafeSpanAt_USize(physPages, (size_t)(pIdx), "sched", 602));
             pIdx = (pIdx + 1);
         }
         Tasks[slot].exitCode = 0;
@@ -411,6 +426,7 @@ int32_t TaskSpawnUserMappedWithArgs(uintptr_t procCr3, uintptr_t entryRip, uintp
         Tasks[slot].heapMappedEnd = USER_HEAP_BASE;
         SchedInitTaskFds(slot);
         SchedInitTaskFpu(slot);
+        SchedClearTaskDebug(slot);
         copyLen = ((uint32_t)(argsSpan.len));
         if ((copyLen > TASK_ARGS_MAX)) {
             copyLen = TASK_ARGS_MAX;
@@ -418,7 +434,7 @@ int32_t TaskSpawnUserMappedWithArgs(uintptr_t procCr3, uintptr_t entryRip, uintp
         Tasks[slot].argsLen = copyLen;
         aIdx = 0;
         while ((aIdx < copyLen)) {
-            Tasks[slot].argsBuf[aIdx] = (*DelSafeSpanAt_UInt8(argsSpan, (size_t)(aIdx), "sched", 586));
+            Tasks[slot].argsBuf[aIdx] = (*DelSafeSpanAt_UInt8(argsSpan, (size_t)(aIdx), "sched", 623));
             aIdx = (aIdx + 1);
         }
     }
@@ -1168,6 +1184,290 @@ uintptr_t SchedGetContextFrameSize(void) {
     return result;
 }
 
+uintptr_t SchedTaskVirtToPhys(int32_t taskId, uintptr_t vaddr) {
+    uintptr_t result = {0};
+    uintptr_t flags;
+    uintptr_t pageBase;
+    uintptr_t pageOff;
+    uint32_t i;
+    uintptr_t res;
+    if ((((!SchedInitialized) || (taskId <= 0)) || (taskId >= MAX_TASKS))) {
+        return 0;
+    }
+    pageBase = (vaddr & (~((uintptr_t)(0xFFF))));
+    pageOff = (vaddr & ((uintptr_t)(0xFFF)));
+    res = 0;
+    flags = SpinLockAcquireIrqSave(SchedLockPtr());
+    if ((Tasks[taskId].isUser && (Tasks[taskId].state != TASK_UNUSED))) {
+        i = 0;
+        while ((i < Tasks[taskId].userPageCount)) {
+            if ((Tasks[taskId].userVirtPages[i] == pageBase)) {
+                res = (Tasks[taskId].userPhysPages[i] + pageOff);
+                break;
+            }
+            i = (i + 1);
+        }
+    }
+    SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
+    return res;
+    return result;
+}
+
+bool SchedDebugAttachStopped(int32_t taskId) {
+    bool result = {0};
+    uintptr_t flags;
+    bool ok;
+    if ((((!SchedInitialized) || (taskId <= 0)) || (taskId >= MAX_TASKS))) {
+        return false;
+    }
+    ok = false;
+    flags = SpinLockAcquireIrqSave(SchedLockPtr());
+    if ((Tasks[taskId].isUser && (Tasks[taskId].state == TASK_READY))) {
+        SchedClearTaskDebug(taskId);
+        Tasks[taskId].debugAttached = true;
+        Tasks[taskId].debugStopVec = 4;
+        Tasks[taskId].state = TASK_STOPPED;
+        ok = true;
+    }
+    SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
+    return ok;
+    return result;
+}
+
+uintptr_t SchedOnDebugTrap(uintptr_t currentRsp, uint32_t vec) {
+    uintptr_t result = {0};
+    int32_t cur;
+    TTaskContextFrame* frame = NULL;
+    bool attached;
+    uintptr_t bpHitAddr;
+    int32_t k;
+    uintptr_t phys;
+    uintptr_t flags;
+    cur = SchedGetCurrentId();
+    if ((((!SchedInitialized) || (cur <= 0)) || (cur >= MAX_TASKS))) {
+        return currentRsp;
+    }
+    // unsafe block
+    {
+        frame = ((TTaskContextFrame*)(uintptr_t)(currentRsp));
+        (*(frame)).rflags = ((*(frame)).rflags & (~((uint64_t)(0x100))));
+    }
+    flags = SpinLockAcquireIrqSave(SchedLockPtr());
+    attached = (Tasks[cur].isUser && Tasks[cur].debugAttached);
+    SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
+    if ((!attached)) {
+        SchedMarkCurrentFinished((-((int32_t)(vec))));
+        return SchedOnYield(currentRsp);
+    }
+    if ((vec == 3)) {
+        // unsafe block
+        {
+            bpHitAddr = ((uintptr_t)(((*(frame)).rip - 1)));
+        }
+        k = 0;
+        while ((k < TASK_MAX_BPS)) {
+            if ((Tasks[cur].bpUsed[k] && (Tasks[cur].bpAddr[k] == bpHitAddr))) {
+                phys = SchedTaskVirtToPhys(cur, bpHitAddr);
+                if ((phys != 0)) {
+                    // unsafe block
+                    {
+                        (*(((uint8_t*)(uintptr_t)(phys)))) = Tasks[cur].bpOrig[k];
+                        (*(frame)).rip = ((uint64_t)(bpHitAddr));
+                    }
+                }
+                flags = SpinLockAcquireIrqSave(SchedLockPtr());
+                Tasks[cur].bpUsed[k] = false;
+                SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
+                break;
+            }
+            k = (k + 1);
+        }
+    }
+    flags = SpinLockAcquireIrqSave(SchedLockPtr());
+    Tasks[cur].debugStopVec = vec;
+    Tasks[cur].state = TASK_STOPPED;
+    SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
+    return SchedOnYield(currentRsp);
+    return result;
+}
+
+bool SchedDebugGetRegs(int32_t taskId, DelSafeSpan_UInt64 outRegs) {
+    bool result = {0};
+    uintptr_t flags;
+    uintptr_t rspVal;
+    uint32_t sVec;
+    TTaskContextFrame* frame = NULL;
+    if (((((!SchedInitialized) || (taskId <= 0)) || (taskId >= MAX_TASKS)) || (((int32_t)(outRegs.len)) < 16))) {
+        return false;
+    }
+    flags = SpinLockAcquireIrqSave(SchedLockPtr());
+    if ((((!Tasks[taskId].isUser) || (Tasks[taskId].state != TASK_STOPPED)) || (Tasks[taskId].savedRsp == 0))) {
+        SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
+        return false;
+    }
+    rspVal = Tasks[taskId].savedRsp;
+    sVec = Tasks[taskId].debugStopVec;
+    SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
+    // unsafe block
+    {
+        frame = ((TTaskContextFrame*)(uintptr_t)(rspVal));
+        (*DelSafeSpanAt_UInt64(outRegs, (size_t)(0), "sched", 1767)) = (*(frame)).rip;
+        (*DelSafeSpanAt_UInt64(outRegs, (size_t)(1), "sched", 1768)) = (*(frame)).rsp;
+        (*DelSafeSpanAt_UInt64(outRegs, (size_t)(2), "sched", 1769)) = (*(frame)).rbp;
+        (*DelSafeSpanAt_UInt64(outRegs, (size_t)(3), "sched", 1770)) = (*(frame)).rflags;
+        (*DelSafeSpanAt_UInt64(outRegs, (size_t)(4), "sched", 1771)) = (*(frame)).rax;
+        (*DelSafeSpanAt_UInt64(outRegs, (size_t)(5), "sched", 1772)) = (*(frame)).rbx;
+        (*DelSafeSpanAt_UInt64(outRegs, (size_t)(6), "sched", 1773)) = (*(frame)).rcx;
+        (*DelSafeSpanAt_UInt64(outRegs, (size_t)(7), "sched", 1774)) = (*(frame)).rdx;
+        (*DelSafeSpanAt_UInt64(outRegs, (size_t)(8), "sched", 1775)) = (*(frame)).rsi;
+        (*DelSafeSpanAt_UInt64(outRegs, (size_t)(9), "sched", 1776)) = (*(frame)).rdi;
+        (*DelSafeSpanAt_UInt64(outRegs, (size_t)(10), "sched", 1777)) = (*(frame)).r8;
+        (*DelSafeSpanAt_UInt64(outRegs, (size_t)(11), "sched", 1778)) = (*(frame)).r9;
+        (*DelSafeSpanAt_UInt64(outRegs, (size_t)(12), "sched", 1779)) = (*(frame)).r10;
+        (*DelSafeSpanAt_UInt64(outRegs, (size_t)(13), "sched", 1780)) = (*(frame)).r11;
+        (*DelSafeSpanAt_UInt64(outRegs, (size_t)(14), "sched", 1781)) = (*(frame)).r12;
+        (*DelSafeSpanAt_UInt64(outRegs, (size_t)(15), "sched", 1782)) = ((uint64_t)(sVec));
+    }
+    return true;
+    return result;
+}
+
+int32_t SchedDebugSetBp(int32_t taskId, uintptr_t vaddr) {
+    int32_t result = {0};
+    uintptr_t flags;
+    uintptr_t phys;
+    int32_t k;
+    int32_t freeSlot;
+    uint8_t orig;
+    if ((((!SchedInitialized) || (taskId <= 0)) || (taskId >= MAX_TASKS))) {
+        return (-1);
+    }
+    phys = SchedTaskVirtToPhys(taskId, vaddr);
+    if ((phys == 0)) {
+        return (-1);
+    }
+    flags = SpinLockAcquireIrqSave(SchedLockPtr());
+    if (((!Tasks[taskId].isUser) || (Tasks[taskId].state != TASK_STOPPED))) {
+        SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
+        return (-1);
+    }
+    freeSlot = (-1);
+    k = 0;
+    while ((k < TASK_MAX_BPS)) {
+        if ((Tasks[taskId].bpUsed[k] && (Tasks[taskId].bpAddr[k] == vaddr))) {
+            SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
+            return k;
+        }
+        if (((freeSlot < 0) && (!Tasks[taskId].bpUsed[k]))) {
+            freeSlot = k;
+        }
+        k = (k + 1);
+    }
+    if ((freeSlot < 0)) {
+        SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
+        return (-1);
+    }
+    // unsafe block
+    {
+        orig = (*(((uint8_t*)(uintptr_t)(phys))));
+        (*(((uint8_t*)(uintptr_t)(phys)))) = 0xCC;
+    }
+    Tasks[taskId].bpUsed[freeSlot] = true;
+    Tasks[taskId].bpAddr[freeSlot] = vaddr;
+    Tasks[taskId].bpOrig[freeSlot] = orig;
+    SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
+    return freeSlot;
+    return result;
+}
+
+bool SchedDebugClearBp(int32_t taskId, uintptr_t vaddr) {
+    bool result = {0};
+    uintptr_t flags;
+    uintptr_t phys;
+    int32_t k;
+    if ((((!SchedInitialized) || (taskId <= 0)) || (taskId >= MAX_TASKS))) {
+        return false;
+    }
+    phys = SchedTaskVirtToPhys(taskId, vaddr);
+    flags = SpinLockAcquireIrqSave(SchedLockPtr());
+    k = 0;
+    while ((k < TASK_MAX_BPS)) {
+        if ((Tasks[taskId].bpUsed[k] && (Tasks[taskId].bpAddr[k] == vaddr))) {
+            if ((phys != 0)) {
+                // unsafe block
+                {
+                    (*(((uint8_t*)(uintptr_t)(phys)))) = Tasks[taskId].bpOrig[k];
+                }
+            }
+            Tasks[taskId].bpUsed[k] = false;
+            SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
+            return true;
+        }
+        k = (k + 1);
+    }
+    SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
+    return false;
+    return result;
+}
+
+bool SchedDebugResume(int32_t taskId, bool singleStep) {
+    bool result = {0};
+    uintptr_t flags;
+    TTaskContextFrame* frame = NULL;
+    if ((((!SchedInitialized) || (taskId <= 0)) || (taskId >= MAX_TASKS))) {
+        return false;
+    }
+    flags = SpinLockAcquireIrqSave(SchedLockPtr());
+    if ((((!Tasks[taskId].isUser) || (Tasks[taskId].state != TASK_STOPPED)) || (Tasks[taskId].savedRsp == 0))) {
+        SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
+        return false;
+    }
+    // unsafe block
+    {
+        frame = ((TTaskContextFrame*)(uintptr_t)(Tasks[taskId].savedRsp));
+        if (singleStep) {
+            (*(frame)).rflags = ((*(frame)).rflags | ((uint64_t)(0x100)));
+        } else {
+            (*(frame)).rflags = ((*(frame)).rflags & (~((uint64_t)(0x100))));
+        }
+    }
+    Tasks[taskId].debugStopVec = 0;
+    Tasks[taskId].state = TASK_READY;
+    SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
+    return true;
+    return result;
+}
+
+uint32_t SchedDebugGetStopVec(int32_t taskId) {
+    uint32_t result = {0};
+    uintptr_t flags;
+    uint32_t v;
+    if ((((!SchedInitialized) || (taskId <= 0)) || (taskId >= MAX_TASKS))) {
+        return 0;
+    }
+    flags = SpinLockAcquireIrqSave(SchedLockPtr());
+    v = Tasks[taskId].debugStopVec;
+    SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
+    return v;
+    return result;
+}
+
+int32_t SchedDebugPeekByte(int32_t taskId, uintptr_t vaddr) {
+    int32_t result = {0};
+    uintptr_t phys;
+    uint8_t val;
+    phys = SchedTaskVirtToPhys(taskId, vaddr);
+    if ((phys == 0)) {
+        return (-1);
+    }
+    // unsafe block
+    {
+        val = (*(((uint8_t*)(uintptr_t)(phys))));
+    }
+    return ((int32_t)(val));
+    return result;
+}
+
 static void SchedInitTaskFpu(int32_t slot) {
     uintptr_t i;
     uint8_t* sp = NULL;
@@ -1186,6 +1486,22 @@ static void SchedInitTaskFpu(int32_t slot) {
             (*(dp)) = (*(sp));
             i = (i + 1);
         }
+    }
+}
+
+static void SchedClearTaskDebug(int32_t slot) {
+    int32_t k;
+    if (((slot < 0) || (slot >= MAX_TASKS))) {
+        return;
+    }
+    Tasks[slot].debugAttached = false;
+    Tasks[slot].debugStopVec = 0;
+    k = 0;
+    while ((k < TASK_MAX_BPS)) {
+        Tasks[slot].bpUsed[k] = false;
+        Tasks[slot].bpAddr[k] = 0;
+        Tasks[slot].bpOrig[k] = 0;
+        k = (k + 1);
     }
 }
 

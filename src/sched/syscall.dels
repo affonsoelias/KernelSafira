@@ -64,6 +64,20 @@ const
     SYS_AUDIO_PLAY   = 37;
     SYS_PROC_LIST    = 38;
     SYS_KILL         = 39;
+    SYS_DEBUG        = 40;
+    SYS_TCP_LISTEN   = 41;
+    SYS_TCP_SOCK     = 42;
+    SYS_NET_SNIFF    = 43;
+    SYS_NET_CRAFT    = 44;
+
+    DBG_OP_SPAWN_STOPPED = 0;
+    DBG_OP_GET_REGS      = 1;
+    DBG_OP_SET_BP        = 2;
+    DBG_OP_CLEAR_BP      = 3;
+    DBG_OP_STEP          = 4;
+    DBG_OP_CONT          = 5;
+    DBG_OP_WAIT          = 6;
+    DBG_OP_PEEK_BYTE     = 7;
 
 procedure SyscallInit;
 procedure SyscallSetCaptureTarget(bufAddr: USize; lenPtrAddr: USize; capacity: Int32);
@@ -1006,6 +1020,251 @@ begin
     return $FFFFFFFFFFFFFFFF;
 end SyscallHandleKill;
 
+function SyscallHandleDebug(op: UInt64; a1: UInt64; a2: UInt64; a3: UInt64) return UInt64 is
+var
+    elfBuf: array[64] of UInt8 := Default(array[64] of UInt8);
+    argsBuf: array[128] of UInt8 := Default(array[128] of UInt8);
+    regs: array[16] of UInt64 := Default(array[16] of UInt64);
+    argsLen: Int32;
+    wasPreempt: Bool;
+    tid: Int32;
+    st: UInt32;
+    slot: Int32;
+    bVal: Int32;
+    i: Int32;
+begin
+    if op = DBG_OP_SPAWN_STOPPED then
+        if (a2 = 0) or (a2 > 47) then
+            return $FFFFFFFFFFFFFFFF;
+        end if;
+        unsafe
+            if not SyscallCopyUserBytes(a1 as USize, AddrOf(@elfBuf[0]), a2 as USize) then
+                return $FFFFFFFFFFFFFFFF;
+            end if;
+        end unsafe;
+        argsLen := 0;
+        if a3 <> 0 then
+            argsLen := SyscallCopyUserCStr(a3 as USize, SpanFromArray(argsBuf), 127);
+            if argsLen < 0 then
+                return $FFFFFFFFFFFFFFFF;
+            end if;
+        end if;
+        wasPreempt := SchedIsPreemptEnabled();
+        SchedSetPreempt(false);
+        tid := Elf64SpawnFromVfsWithArgs(
+            SubSpan(SpanFromArray(elfBuf), 0, a2 as Int32),
+            SubSpan(SpanFromArray(argsBuf), 0, argsLen)
+        );
+        if tid <= 0 then
+            SchedSetPreempt(wasPreempt);
+            return $FFFFFFFFFFFFFFFF;
+        end if;
+        if not SchedDebugAttachStopped(tid) then
+            SchedKillTask(tid);
+            SchedReapTask(tid);
+            SchedSetPreempt(wasPreempt);
+            return $FFFFFFFFFFFFFFFF;
+        end if;
+        SchedSetPreempt(wasPreempt);
+        return tid as UInt64;
+    else if op = DBG_OP_GET_REGS then
+        if not VmmIsUserRange(a2 as USize, 128) then
+            return $FFFFFFFFFFFFFFFF;
+        end if;
+        if not SchedDebugGetRegs(a1 as Int32, SpanFromArray(regs)) then
+            return $FFFFFFFFFFFFFFFF;
+        end if;
+        unsafe
+            i := 0;
+            while i < 16 do
+                PtrFromAddr<UInt64>((a2 as USize) + ((i as USize) * 8))^ := regs[i];
+                i := i + 1;
+            end while;
+        end unsafe;
+        return 0;
+    else if op = DBG_OP_SET_BP then
+        slot := SchedDebugSetBp(a1 as Int32, a2 as USize);
+        if slot < 0 then
+            return $FFFFFFFFFFFFFFFF;
+        end if;
+        return slot as UInt64;
+    else if op = DBG_OP_CLEAR_BP then
+        if SchedDebugClearBp(a1 as Int32, a2 as USize) then
+            return 0;
+        end if;
+        return $FFFFFFFFFFFFFFFF;
+    else if op = DBG_OP_STEP then
+        if SchedDebugResume(a1 as Int32, true) then
+            return 0;
+        end if;
+        return $FFFFFFFFFFFFFFFF;
+    else if op = DBG_OP_CONT then
+        if SchedDebugResume(a1 as Int32, false) then
+            return 0;
+        end if;
+        return $FFFFFFFFFFFFFFFF;
+    else if op = DBG_OP_WAIT then
+        tid := a1 as Int32;
+        st := SchedGetTaskState(tid);
+        if st = TASK_UNUSED then
+            return $FFFFFFFFFFFFFFFF;
+        else if st = TASK_STOPPED then
+            return SchedDebugGetStopVec(tid) as UInt64;
+        else if st = TASK_FINISHED then
+            if (a2 <> 0) and VmmIsUserRange(a2 as USize, 4) then
+                unsafe
+                    PtrFromAddr<Int32>(a2 as USize)^ := SchedGetTaskExitCode(tid);
+                end unsafe;
+            end if;
+            SchedReapTask(tid);
+            return 2;
+        end if;
+        return 0;
+    else if op = DBG_OP_PEEK_BYTE then
+        bVal := SchedDebugPeekByte(a1 as Int32, a2 as USize);
+        if bVal < 0 then
+            return $FFFFFFFFFFFFFFFF;
+        end if;
+        return bVal as UInt64;
+    end if;
+    return $FFFFFFFFFFFFFFFF;
+end SyscallHandleDebug;
+
+function SyscallHandleTcpListen(port: UInt64) return UInt64 is
+var
+    sid: Int32;
+begin
+    sid := TcpSockListen(port as UInt16);
+    if sid < 0 then
+        return $FFFFFFFFFFFFFFFF;
+    end if;
+    return sid as UInt64;
+end SyscallHandleTcpListen;
+
+function SyscallHandleTcpSock(op: UInt64; a1: UInt64; a2: UInt64; a3: UInt64) return UInt64 is
+var
+    ip0: UInt8; ip1: UInt8; ip2: UInt8; ip3: UInt8;
+    tmpBuf: array[1408] of UInt8 := Default(array[1408] of UInt8);
+    res: Int32;
+    nLen: Int32;
+    wasPreempt: Bool;
+    i: Int32;
+begin
+    if op = 0 then
+        res := TcpSockAccept(a1 as Int32);
+        if res < 0 then return $FFFFFFFFFFFFFFFF; end if;
+        return res as UInt64;
+    else if op = 1 then
+        ip0 := ((a1 shr 24) and $FF) as UInt8;
+        ip1 := ((a1 shr 16) and $FF) as UInt8;
+        ip2 := ((a1 shr 8) and $FF) as UInt8;
+        ip3 := (a1 and $FF) as UInt8;
+        wasPreempt := SchedIsPreemptEnabled();
+        SchedSetPreempt(false);
+        EnableInterrupts();
+        res := TcpSockConnect(ip0, ip1, ip2, ip3, a2 as UInt16, a3);
+        DisableInterrupts();
+        SchedSetPreempt(wasPreempt);
+        if res < 0 then return $FFFFFFFFFFFFFFFF; end if;
+        return res as UInt64;
+    else if op = 2 then
+        nLen := a3 as Int32;
+        if (nLen < 0) or (nLen > 1400) or ((nLen > 0) and (not VmmIsUserRange(a2 as USize, nLen as USize))) then
+            return $FFFFFFFFFFFFFFFF;
+        end if;
+        unsafe
+            if (nLen > 0) and (not SyscallCopyUserBytes(a2 as USize, AddrOf(@tmpBuf[0]), nLen as USize)) then
+                return $FFFFFFFFFFFFFFFF;
+            end if;
+            res := TcpSockSend(a1 as Int32, AddrOf(@tmpBuf[0]), nLen);
+        end unsafe;
+        if res < 0 then return $FFFFFFFFFFFFFFFF; end if;
+        return res as UInt64;
+    else if op = 3 then
+        nLen := a3 as Int32;
+        if (nLen <= 0) or (nLen > 1400) or (not VmmIsUserRange(a2 as USize, nLen as USize)) then
+            return $FFFFFFFFFFFFFFFF;
+        end if;
+        unsafe
+            res := TcpSockRecv(a1 as Int32, AddrOf(@tmpBuf[0]), nLen);
+            if res > 0 then
+                i := 0;
+                while i < res do
+                    PtrFromAddr<UInt8>((a2 as USize) + (i as USize))^ := tmpBuf[i];
+                    i := i + 1;
+                end while;
+            end if;
+        end unsafe;
+        if res = -2 then return $FFFFFFFFFFFFFFFE; end if;
+        if res < 0 then return $FFFFFFFFFFFFFFFF; end if;
+        return res as UInt64;
+    else if op = 4 then
+        if TcpSockClose(a1 as Int32) then return 0; end if;
+        return $FFFFFFFFFFFFFFFF;
+    end if;
+    return $FFFFFFFFFFFFFFFF;
+end SyscallHandleTcpSock;
+
+function SyscallHandleNetSniff(op: UInt64; idx: UInt64; outAddr: USize) return UInt64 is
+var
+    cap: FwPktCapture;
+begin
+    if op = 0 then
+        return FwGetCaptureCount() as UInt64;
+    else if op = 1 then
+        if not VmmIsUserRange(outAddr, 48) then
+            return $FFFFFFFFFFFFFFFF;
+        end if;
+        unsafe
+            if FwGetCapture(idx as Int32, @cap) then
+                PtrFromAddr<FwPktCapture>(outAddr)^ := cap;
+                return 1;
+            end if;
+        end unsafe;
+        return 0;
+    else if op = 2 then
+        FwClearCaptures();
+        return 0;
+    end if;
+    return $FFFFFFFFFFFFFFFF;
+end SyscallHandleNetSniff;
+
+function SyscallHandleNetCraft(proto: UInt64; ipPacked: UInt64; a2: UInt64; a3: UInt64) return UInt64 is
+var
+    ip0: UInt8; ip1: UInt8; ip2: UInt8; ip3: UInt8;
+    rtt: UInt64;
+    wasPreempt: Bool;
+    ok: Bool;
+    pr: Int32;
+begin
+    ip0 := ((ipPacked shr 24) and $FF) as UInt8;
+    ip1 := ((ipPacked shr 16) and $FF) as UInt8;
+    ip2 := ((ipPacked shr 8) and $FF) as UInt8;
+    ip3 := (ipPacked and $FF) as UInt8;
+    if proto = 1 then
+        rtt := 0;
+        wasPreempt := SchedIsPreemptEnabled();
+        SchedSetPreempt(false);
+        EnableInterrupts();
+        unsafe
+            ok := NetPingTtl(ip0, ip1, ip2, ip3, a3 as UInt16, a2 as UInt8, @rtt);
+        end unsafe;
+        DisableInterrupts();
+        SchedSetPreempt(wasPreempt);
+        if ok then return 1; end if;
+        return 0;
+    else if proto = 6 then
+        wasPreempt := SchedIsPreemptEnabled();
+        SchedSetPreempt(false);
+        EnableInterrupts();
+        pr := TcpProbePort(ip0, ip1, ip2, ip3, a2 as UInt16);
+        DisableInterrupts();
+        SchedSetPreempt(wasPreempt);
+        return pr as UInt64;
+    end if;
+    return $FFFFFFFFFFFFFFFF;
+end SyscallHandleNetCraft;
+
 function SyscallHandleMkDir(pathAddr: USize; pathLen: USize) return UInt64 is
 var
     pathBuf: array[64] of UInt8 := Default(array[64] of UInt8);
@@ -1514,6 +1773,36 @@ begin
         return frameAddr;
     else if sysNum = SYS_KILL then
         retVal := SyscallHandleKill(arg0);
+        unsafe
+            frame^.rax := retVal;
+        end unsafe;
+        return frameAddr;
+    else if sysNum = SYS_DEBUG then
+        retVal := SyscallHandleDebug(arg0, arg1, arg2, arg3);
+        unsafe
+            frame^.rax := retVal;
+        end unsafe;
+        return frameAddr;
+    else if sysNum = SYS_TCP_LISTEN then
+        retVal := SyscallHandleTcpListen(arg0);
+        unsafe
+            frame^.rax := retVal;
+        end unsafe;
+        return frameAddr;
+    else if sysNum = SYS_TCP_SOCK then
+        retVal := SyscallHandleTcpSock(arg0, arg1, arg2, arg3);
+        unsafe
+            frame^.rax := retVal;
+        end unsafe;
+        return frameAddr;
+    else if sysNum = SYS_NET_SNIFF then
+        retVal := SyscallHandleNetSniff(arg0, arg1, arg2 as USize);
+        unsafe
+            frame^.rax := retVal;
+        end unsafe;
+        return frameAddr;
+    else if sysNum = SYS_NET_CRAFT then
+        retVal := SyscallHandleNetCraft(arg0, arg1, arg2, arg3);
         unsafe
             frame^.rax := retVal;
         end unsafe;

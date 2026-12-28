@@ -1400,6 +1400,11 @@ begin
         else if TokEquals("NetHttpGet") then NextToken(); ParseBuiltinSysCall(33, 4);
         else if TokEquals("ProcList") then NextToken(); ParseBuiltinSysCall(38, 2);
         else if TokEquals("ProcKill") then NextToken(); ParseBuiltinSysCall(39, 1);
+        else if TokEquals("DebugCtl") then NextToken(); ParseBuiltinSysCall(40, 4);
+        else if TokEquals("TcpListen") then NextToken(); ParseBuiltinSysCall(41, 1);
+        else if TokEquals("TcpSock") then NextToken(); ParseBuiltinSysCall(42, 4);
+        else if TokEquals("NetSniff") then NextToken(); ParseBuiltinSysCall(43, 3);
+        else if TokEquals("NetCraft") then NextToken(); ParseBuiltinSysCall(44, 4);
         else if TokEquals("WaitPid") then NextToken(); ParseBuiltinSysCall(20, 2);
         else if TokEquals("Spawn") then NextToken(); ParseBuiltinSysCall(21, 4);
         else if TokEquals("MouseX") then NextToken(); ParseMouseField(0);
@@ -2078,6 +2083,11 @@ begin
         if TokKind = TOK_SEMI then NextToken(); end if;
     else if TokEquals("ProcList") then NextToken(); ParseBuiltinSysCall(38, 2); if TokKind = TOK_SEMI then NextToken(); end if;
     else if TokEquals("ProcKill") then NextToken(); ParseBuiltinSysCall(39, 1); if TokKind = TOK_SEMI then NextToken(); end if;
+    else if TokEquals("DebugCtl") then NextToken(); ParseBuiltinSysCall(40, 4); if TokKind = TOK_SEMI then NextToken(); end if;
+    else if TokEquals("TcpListen") then NextToken(); ParseBuiltinSysCall(41, 1); if TokKind = TOK_SEMI then NextToken(); end if;
+    else if TokEquals("TcpSock") then NextToken(); ParseBuiltinSysCall(42, 4); if TokKind = TOK_SEMI then NextToken(); end if;
+    else if TokEquals("NetSniff") then NextToken(); ParseBuiltinSysCall(43, 3); if TokKind = TOK_SEMI then NextToken(); end if;
+    else if TokEquals("NetCraft") then NextToken(); ParseBuiltinSysCall(44, 4); if TokKind = TOK_SEMI then NextToken(); end if;
     else if TokEquals("WaitPid") then NextToken(); ParseBuiltinSysCall(20, 2); if TokKind = TOK_SEMI then NextToken(); end if;
     else if TokEquals("Spawn") then NextToken(); ParseBuiltinSysCall(21, 4); if TokKind = TOK_SEMI then NextToken(); end if;
     else if TokEquals("Syscall") then

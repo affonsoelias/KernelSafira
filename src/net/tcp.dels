@@ -4,6 +4,8 @@ interface
 
 import ports;
 import pit;
+import spinlock;
+import firewall;
 import net;
 import dns;
 
@@ -13,6 +15,13 @@ const
     TCP_RST = $04;
     TCP_PSH = $08;
     TCP_ACK = $10;
+
+    TCP_MAX_SOCKS    = 8;
+    TCP_RX_CAP       = 1024;
+    SOCK_FREE        = 0;
+    SOCK_LISTEN      = 1;
+    SOCK_ESTABLISHED = 2;
+    SOCK_CLOSED      = 3;
 
 type
     TcpHeader = packed record
@@ -27,12 +36,36 @@ type
         urgentPtr: UInt16;
     end record;
 
+    TcpSocket = packed record
+        state: UInt8;
+        isLoopback: UInt8;
+        peerSock: Int32;
+        pendingChild: Int32;
+        localPort: UInt16;
+        remotePort: UInt16;
+        remoteIp: array[4] of UInt8;
+        sndSeq: UInt32;
+        rcvNext: UInt32;
+        rxHead: Int32;
+        rxTail: Int32;
+        rxCount: Int32;
+        rxBuf: array[1024] of UInt8;
+    end record;
+
+procedure TcpInit;
 function TcpVerifyLayout return Bool;
 function TcpSendSegment(dst0: UInt8; dst1: UInt8; dst2: UInt8; dst3: UInt8;
                         srcPort: UInt16; dstPort: UInt16;
                         seqNum: UInt32; ackNum: UInt32;
                         flags: UInt8; dataAddr: USize; dataLen: Int32) return Bool;
 function TcpHttpGet(host: Span<UInt8>; path: Span<UInt8>; port: UInt16; dstBuf: Span<UInt8>; outLen: ^Int32) return Bool;
+function TcpSockListen(port: UInt16) return Int32;
+function TcpSockAccept(listenId: Int32) return Int32;
+function TcpSockConnect(ip0: UInt8; ip1: UInt8; ip2: UInt8; ip3: UInt8; port: UInt16; timeoutTicks: UInt64) return Int32;
+function TcpSockSend(sockId: Int32; srcAddr: USize; len: Int32) return Int32;
+function TcpSockRecv(sockId: Int32; dstAddr: USize; maxLen: Int32) return Int32;
+function TcpSockClose(sockId: Int32) return Bool;
+function TcpProbePort(ip0: UInt8; ip1: UInt8; ip2: UInt8; ip3: UInt8; port: UInt16) return Int32;
 
 implementation
 
@@ -41,6 +74,47 @@ var
     TcpRxBuf: array[1480] of UInt8;
     TcpReqBuf: array[512] of UInt8;
     TcpNextPort: UInt16;
+    TcpSocks: array[8] of TcpSocket;
+    TcpLock: SpinLock;
+    TcpInitialized: Bool;
+
+function TcpLockPtr return ^SpinLock is
+var
+    p: ^SpinLock;
+begin
+    unsafe
+        p := PtrFromAddr<SpinLock>(AddrOf(@TcpLock));
+    end unsafe;
+    return p;
+end TcpLockPtr;
+
+procedure TcpClearSock(idx: Int32) is
+begin
+    TcpSocks[idx].state := SOCK_FREE;
+    TcpSocks[idx].isLoopback := 0;
+    TcpSocks[idx].peerSock := -1;
+    TcpSocks[idx].pendingChild := -1;
+    TcpSocks[idx].localPort := 0;
+    TcpSocks[idx].remotePort := 0;
+    TcpSocks[idx].remoteIp[0] := 0; TcpSocks[idx].remoteIp[1] := 0;
+    TcpSocks[idx].remoteIp[2] := 0; TcpSocks[idx].remoteIp[3] := 0;
+    TcpSocks[idx].sndSeq := 0;
+    TcpSocks[idx].rcvNext := 0;
+    TcpSocks[idx].rxHead := 0;
+    TcpSocks[idx].rxTail := 0;
+    TcpSocks[idx].rxCount := 0;
+end TcpClearSock;
+
+procedure TcpInit is
+var
+    i: Int32;
+begin
+    SpinLockInit(TcpLockPtr());
+    for i := 0 to TCP_MAX_SOCKS - 1 do
+        TcpClearSock(i);
+    end for;
+    TcpInitialized := true;
+end TcpInit;
 
 function TcpVerifyLayout return Bool is
 begin
@@ -298,5 +372,491 @@ begin
     end unsafe;
     return totalBytes > 0;
 end TcpHttpGet;
+
+function TcpSockAllocLocked return Int32 is
+var
+    i: Int32;
+begin
+    for i := 0 to TCP_MAX_SOCKS - 1 do
+        if TcpSocks[i].state = SOCK_FREE then
+            TcpClearSock(i);
+            return i;
+        end if;
+    end for;
+    return -1;
+end TcpSockAllocLocked;
+
+procedure TcpRxPushLocked(idx: Int32; dataAddr: USize; len: Int32) is
+var
+    i: Int32;
+    b: UInt8;
+begin
+    i := 0;
+    while (i < len) and (TcpSocks[idx].rxCount < TCP_RX_CAP) do
+        unsafe
+            b := PtrFromAddr<UInt8>(dataAddr + (i as USize))^;
+        end unsafe;
+        TcpSocks[idx].rxBuf[TcpSocks[idx].rxTail] := b;
+        TcpSocks[idx].rxTail := (TcpSocks[idx].rxTail + 1) mod TCP_RX_CAP;
+        TcpSocks[idx].rxCount := TcpSocks[idx].rxCount + 1;
+        i := i + 1;
+    end while;
+end TcpRxPushLocked;
+
+procedure TcpSockPumpWire is
+var
+    srcIp: array[4] of UInt8 := Default(array[4] of UInt8);
+    rxLen: Int32;
+    rxHdr: ^TcpHeader;
+    rxFlags: UInt8;
+    srcPort: UInt16;
+    dstPort: UInt16;
+    hdrBytes: Int32;
+    dataLen: Int32;
+    segSeq: UInt32;
+    flags: USize;
+    i: Int32;
+    cIdx: Int32;
+    matched: Int32;
+    sendAck: Bool;
+    txSeq: UInt32;
+    txAck: UInt32;
+begin
+    if (not TcpInitialized) or (not NetIsReady()) then
+        return;
+    end if;
+    rxLen := 0;
+    unsafe
+        if not NetPollIpv4(IP_PROTO_TCP, SpanFromArray(srcIp), AddrOf(@TcpRxBuf[0]), 1480, @rxLen) then
+            return;
+        end if;
+        if rxLen < 20 then
+            return;
+        end if;
+        rxHdr := PtrFromAddr<TcpHeader>(AddrOf(@TcpRxBuf[0]));
+        srcPort := NetNtohs(rxHdr^.srcPort);
+        dstPort := NetNtohs(rxHdr^.dstPort);
+        rxFlags := rxHdr^.flags;
+        hdrBytes := (((rxHdr^.dataOff shr 4) and $0F) as Int32) * 4;
+        segSeq := NetNtohl(rxHdr^.seqNum);
+    end unsafe;
+    if (hdrBytes < 20) or (hdrBytes > rxLen) then
+        return;
+    end if;
+    dataLen := rxLen - hdrBytes;
+
+    // 1. Incoming SYN for a listening socket
+    if ((rxFlags and TCP_SYN) <> 0) and ((rxFlags and TCP_ACK) = 0) then
+        sendAck := false;
+        txSeq := 0; txAck := 0;
+        flags := SpinLockAcquireIrqSave(TcpLockPtr());
+        for i := 0 to TCP_MAX_SOCKS - 1 do
+            if (TcpSocks[i].state = SOCK_LISTEN) and (TcpSocks[i].localPort = dstPort) and (TcpSocks[i].pendingChild < 0) then
+                cIdx := TcpSockAllocLocked();
+                if cIdx >= 0 then
+                    TcpSocks[cIdx].state := SOCK_ESTABLISHED;
+                    TcpSocks[cIdx].isLoopback := 0;
+                    TcpSocks[cIdx].localPort := dstPort;
+                    TcpSocks[cIdx].remotePort := srcPort;
+                    TcpSocks[cIdx].remoteIp[0] := srcIp[0]; TcpSocks[cIdx].remoteIp[1] := srcIp[1];
+                    TcpSocks[cIdx].remoteIp[2] := srcIp[2]; TcpSocks[cIdx].remoteIp[3] := srcIp[3];
+                    TcpSocks[cIdx].sndSeq := $2000 + ((PitGetTicks() as UInt32) shl 4);
+                    TcpSocks[cIdx].rcvNext := segSeq + 1;
+                    TcpSocks[i].pendingChild := cIdx;
+                    txSeq := TcpSocks[cIdx].sndSeq;
+                    txAck := TcpSocks[cIdx].rcvNext;
+                    TcpSocks[cIdx].sndSeq := txSeq + 1;
+                    sendAck := true;
+                end if;
+                break;
+            end if;
+        end for;
+        SpinLockReleaseIrqRestore(TcpLockPtr(), flags);
+        if sendAck then
+            TcpSendSegment(srcIp[0], srcIp[1], srcIp[2], srcIp[3], dstPort, srcPort, txSeq, txAck, TCP_SYN or TCP_ACK, 0, 0);
+        end if;
+        return;
+    end if;
+
+    // 2. Data / FIN / RST for an established wire socket
+    matched := -1; sendAck := false; txSeq := 0; txAck := 0;
+    flags := SpinLockAcquireIrqSave(TcpLockPtr());
+    for i := 0 to TCP_MAX_SOCKS - 1 do
+        if (TcpSocks[i].state = SOCK_ESTABLISHED) and (TcpSocks[i].isLoopback = 0) and
+           (TcpSocks[i].localPort = dstPort) and (TcpSocks[i].remotePort = srcPort) and
+           (TcpSocks[i].remoteIp[0] = srcIp[0]) and (TcpSocks[i].remoteIp[1] = srcIp[1]) and
+           (TcpSocks[i].remoteIp[2] = srcIp[2]) and (TcpSocks[i].remoteIp[3] = srcIp[3]) then
+            matched := i;
+            if (dataLen > 0) and (segSeq = TcpSocks[i].rcvNext) then
+                unsafe
+                    TcpRxPushLocked(i, AddrOf(@TcpRxBuf[hdrBytes]), dataLen);
+                end unsafe;
+                TcpSocks[i].rcvNext := TcpSocks[i].rcvNext + (dataLen as UInt32);
+                txSeq := TcpSocks[i].sndSeq;
+                txAck := TcpSocks[i].rcvNext;
+                sendAck := true;
+            end if;
+            if (rxFlags and TCP_FIN) <> 0 then
+                TcpSocks[i].rcvNext := TcpSocks[i].rcvNext + 1;
+                TcpSocks[i].state := SOCK_CLOSED;
+                txSeq := TcpSocks[i].sndSeq;
+                txAck := TcpSocks[i].rcvNext;
+                sendAck := true;
+            else if (rxFlags and TCP_RST) <> 0 then
+                TcpSocks[i].state := SOCK_CLOSED;
+            end if;
+            break;
+        end if;
+    end for;
+    SpinLockReleaseIrqRestore(TcpLockPtr(), flags);
+    if (matched >= 0) and sendAck then
+        TcpSendSegment(srcIp[0], srcIp[1], srcIp[2], srcIp[3], dstPort, srcPort, txSeq, txAck, TCP_ACK, 0, 0);
+    end if;
+end TcpSockPumpWire;
+
+function TcpSockListen(port: UInt16) return Int32 is
+var
+    flags: USize;
+    slot: Int32;
+    i: Int32;
+begin
+    if (not TcpInitialized) or (port = 0) then
+        return -1;
+    end if;
+    flags := SpinLockAcquireIrqSave(TcpLockPtr());
+    for i := 0 to TCP_MAX_SOCKS - 1 do
+        if (TcpSocks[i].state = SOCK_LISTEN) and (TcpSocks[i].localPort = port) then
+            SpinLockReleaseIrqRestore(TcpLockPtr(), flags);
+            return -1;
+        end if;
+    end for;
+    slot := TcpSockAllocLocked();
+    if slot >= 0 then
+        TcpSocks[slot].state := SOCK_LISTEN;
+        TcpSocks[slot].localPort := port;
+        TcpSocks[slot].pendingChild := -1;
+    end if;
+    SpinLockReleaseIrqRestore(TcpLockPtr(), flags);
+    if slot < 0 then return -1; end if;
+    return slot + 1;
+end TcpSockListen;
+
+function TcpSockAccept(listenId: Int32) return Int32 is
+var
+    idx: Int32;
+    flags: USize;
+    child: Int32;
+begin
+    idx := listenId - 1;
+    if (not TcpInitialized) or (idx < 0) or (idx >= TCP_MAX_SOCKS) then
+        return -1;
+    end if;
+    TcpSockPumpWire();
+    flags := SpinLockAcquireIrqSave(TcpLockPtr());
+    if TcpSocks[idx].state <> SOCK_LISTEN then
+        SpinLockReleaseIrqRestore(TcpLockPtr(), flags);
+        return -1;
+    end if;
+    child := TcpSocks[idx].pendingChild;
+    if child >= 0 then
+        TcpSocks[idx].pendingChild := -1;
+    end if;
+    SpinLockReleaseIrqRestore(TcpLockPtr(), flags);
+    if child < 0 then return 0; end if;
+    return child + 1;
+end TcpSockAccept;
+
+function TcpSockConnect(ip0: UInt8; ip1: UInt8; ip2: UInt8; ip3: UInt8; port: UInt16; timeoutTicks: UInt64) return Int32 is
+var
+    localIp: array[4] of UInt8 := Default(array[4] of UInt8);
+    isLocal: Bool;
+    flags: USize;
+    i: Int32;
+    lIdx: Int32;
+    cIdx: Int32;
+    sIdx: Int32;
+    srcPort: UInt16;
+    sndSeq: UInt32;
+    rcvNext: UInt32;
+    startTick: UInt64;
+    rxLen: Int32;
+    srcIp: array[4] of UInt8 := Default(array[4] of UInt8);
+    rxHdr: ^TcpHeader;
+    connected: Bool;
+    tOut: UInt64;
+begin
+    if (not TcpInitialized) or (port = 0) then
+        return -1;
+    end if;
+    if not FwCheckPacket(FW_DIR_OUT, IP_PROTO_TCP, ip0, ip1, ip2, ip3, port) then
+        return -1;
+    end if;
+
+    NetGetIp(SpanFromArray(localIp));
+    isLocal := (ip0 = 127) or ((ip0 = localIp[0]) and (ip1 = localIp[1]) and (ip2 = localIp[2]) and (ip3 = localIp[3]));
+
+    TcpNextPort := TcpNextPort + 1;
+    srcPort := 52000 + (TcpNextPort and $0FFF);
+
+    if isLocal then
+        flags := SpinLockAcquireIrqSave(TcpLockPtr());
+        lIdx := -1;
+        for i := 0 to TCP_MAX_SOCKS - 1 do
+            if (TcpSocks[i].state = SOCK_LISTEN) and (TcpSocks[i].localPort = port) and (TcpSocks[i].pendingChild < 0) then
+                lIdx := i;
+                break;
+            end if;
+        end for;
+        if lIdx < 0 then
+            SpinLockReleaseIrqRestore(TcpLockPtr(), flags);
+            return -1;
+        end if;
+        cIdx := TcpSockAllocLocked();
+        if cIdx < 0 then
+            SpinLockReleaseIrqRestore(TcpLockPtr(), flags);
+            return -1;
+        end if;
+        // Reserve cIdx before allocating sIdx so TcpSockAllocLocked does not return cIdx again.
+        TcpSocks[cIdx].state := SOCK_ESTABLISHED;
+        sIdx := TcpSockAllocLocked();
+        if sIdx < 0 then
+            TcpClearSock(cIdx);
+            SpinLockReleaseIrqRestore(TcpLockPtr(), flags);
+            return -1;
+        end if;
+
+        TcpSocks[cIdx].isLoopback := 1;
+        TcpSocks[cIdx].peerSock := sIdx;
+        TcpSocks[cIdx].localPort := srcPort;
+        TcpSocks[cIdx].remotePort := port;
+        TcpSocks[cIdx].remoteIp[0] := ip0; TcpSocks[cIdx].remoteIp[1] := ip1;
+        TcpSocks[cIdx].remoteIp[2] := ip2; TcpSocks[cIdx].remoteIp[3] := ip3;
+
+        TcpSocks[sIdx].state := SOCK_ESTABLISHED;
+        TcpSocks[sIdx].isLoopback := 1;
+        TcpSocks[sIdx].peerSock := cIdx;
+        TcpSocks[sIdx].localPort := port;
+        TcpSocks[sIdx].remotePort := srcPort;
+        TcpSocks[sIdx].remoteIp[0] := ip0; TcpSocks[sIdx].remoteIp[1] := ip1;
+        TcpSocks[sIdx].remoteIp[2] := ip2; TcpSocks[sIdx].remoteIp[3] := ip3;
+
+        TcpSocks[lIdx].pendingChild := sIdx;
+        SpinLockReleaseIrqRestore(TcpLockPtr(), flags);
+
+        FwRecordCapture(FW_DIR_OUT, IP_PROTO_TCP, TCP_SYN, 64, ip0, ip1, ip2, ip3, ip0, ip1, ip2, ip3, srcPort, port, 0, 0);
+        return cIdx + 1;
+    end if;
+
+    if not NetIsReady() then
+        return -1;
+    end if;
+    sndSeq := $3000 + ((PitGetTicks() as UInt32) shl 4);
+    rcvNext := 0;
+    if not TcpSendSegment(ip0, ip1, ip2, ip3, srcPort, port, sndSeq, 0, TCP_SYN, 0, 0) then
+        return -1;
+    end if;
+    tOut := timeoutTicks;
+    if tOut = 0 then tOut := 150; end if;
+    connected := false;
+    startTick := PitGetTicks();
+    while (PitGetTicks() - startTick) < tOut do
+        rxLen := 0;
+        unsafe
+            if NetPollIpv4(IP_PROTO_TCP, SpanFromArray(srcIp), AddrOf(@TcpRxBuf[0]), 1480, @rxLen) then
+                if rxLen >= 20 then
+                    rxHdr := PtrFromAddr<TcpHeader>(AddrOf(@TcpRxBuf[0]));
+                    if (NetNtohs(rxHdr^.dstPort) = srcPort) and (NetNtohs(rxHdr^.srcPort) = port) then
+                        if (rxHdr^.flags and TCP_RST) <> 0 then return -1; end if;
+                        if ((rxHdr^.flags and TCP_SYN) <> 0) and ((rxHdr^.flags and TCP_ACK) <> 0) then
+                            sndSeq := sndSeq + 1;
+                            rcvNext := NetNtohl(rxHdr^.seqNum) + 1;
+                            connected := true;
+                            break;
+                        end if;
+                    end if;
+                end if;
+            else
+                HaltCpu();
+            end if;
+        end unsafe;
+    end while;
+    if not connected then return -1; end if;
+
+    TcpSendSegment(ip0, ip1, ip2, ip3, srcPort, port, sndSeq, rcvNext, TCP_ACK, 0, 0);
+    flags := SpinLockAcquireIrqSave(TcpLockPtr());
+    cIdx := TcpSockAllocLocked();
+    if cIdx >= 0 then
+        TcpSocks[cIdx].state := SOCK_ESTABLISHED;
+        TcpSocks[cIdx].isLoopback := 0;
+        TcpSocks[cIdx].localPort := srcPort;
+        TcpSocks[cIdx].remotePort := port;
+        TcpSocks[cIdx].remoteIp[0] := ip0; TcpSocks[cIdx].remoteIp[1] := ip1;
+        TcpSocks[cIdx].remoteIp[2] := ip2; TcpSocks[cIdx].remoteIp[3] := ip3;
+        TcpSocks[cIdx].sndSeq := sndSeq;
+        TcpSocks[cIdx].rcvNext := rcvNext;
+    end if;
+    SpinLockReleaseIrqRestore(TcpLockPtr(), flags);
+    if cIdx < 0 then return -1; end if;
+    return cIdx + 1;
+end TcpSockConnect;
+
+function TcpSockSend(sockId: Int32; srcAddr: USize; len: Int32) return Int32 is
+var
+    idx: Int32;
+    flags: USize;
+    peer: Int32;
+    isLo: UInt8;
+    lp: UInt16;
+    rp: UInt16;
+    r0: UInt8; r1: UInt8; r2: UInt8; r3: UInt8;
+    sq: UInt32;
+    ak: UInt32;
+begin
+    idx := sockId - 1;
+    if (not TcpInitialized) or (idx < 0) or (idx >= TCP_MAX_SOCKS) or (len < 0) or (len > 1400) then
+        return -1;
+    end if;
+
+    flags := SpinLockAcquireIrqSave(TcpLockPtr());
+    if TcpSocks[idx].state <> SOCK_ESTABLISHED then
+        SpinLockReleaseIrqRestore(TcpLockPtr(), flags);
+        return -1;
+    end if;
+    isLo := TcpSocks[idx].isLoopback;
+    peer := TcpSocks[idx].peerSock;
+    lp := TcpSocks[idx].localPort;
+    rp := TcpSocks[idx].remotePort;
+    r0 := TcpSocks[idx].remoteIp[0]; r1 := TcpSocks[idx].remoteIp[1];
+    r2 := TcpSocks[idx].remoteIp[2]; r3 := TcpSocks[idx].remoteIp[3];
+    sq := TcpSocks[idx].sndSeq;
+    ak := TcpSocks[idx].rcvNext;
+    if isLo <> 0 then
+        if (peer >= 0) and (peer < TCP_MAX_SOCKS) and (TcpSocks[peer].state = SOCK_ESTABLISHED) then
+            TcpRxPushLocked(peer, srcAddr, len);
+        else
+            SpinLockReleaseIrqRestore(TcpLockPtr(), flags);
+            return -1;
+        end if;
+        SpinLockReleaseIrqRestore(TcpLockPtr(), flags);
+        FwRecordCapture(FW_DIR_OUT, IP_PROTO_TCP, TCP_PSH or TCP_ACK, 64, r0, r1, r2, r3, r0, r1, r2, r3, lp, rp, srcAddr, len);
+        return len;
+    end if;
+    TcpSocks[idx].sndSeq := sq + (len as UInt32);
+    SpinLockReleaseIrqRestore(TcpLockPtr(), flags);
+
+    if not TcpSendSegment(r0, r1, r2, r3, lp, rp, sq, ak, TCP_PSH or TCP_ACK, srcAddr, len) then
+        return -1;
+    end if;
+    return len;
+end TcpSockSend;
+
+function TcpSockRecv(sockId: Int32; dstAddr: USize; maxLen: Int32) return Int32 is
+var
+    idx: Int32;
+    flags: USize;
+    got: Int32;
+    st: UInt8;
+begin
+    idx := sockId - 1;
+    if (not TcpInitialized) or (idx < 0) or (idx >= TCP_MAX_SOCKS) or (maxLen <= 0) then
+        return -1;
+    end if;
+    if TcpSocks[idx].isLoopback = 0 then
+        TcpSockPumpWire();
+    end if;
+
+    flags := SpinLockAcquireIrqSave(TcpLockPtr());
+    st := TcpSocks[idx].state;
+    if (st <> SOCK_ESTABLISHED) and (st <> SOCK_CLOSED) then
+        SpinLockReleaseIrqRestore(TcpLockPtr(), flags);
+        return -1;
+    end if;
+    got := 0;
+    while (got < maxLen) and (TcpSocks[idx].rxCount > 0) do
+        unsafe
+            PtrFromAddr<UInt8>(dstAddr + (got as USize))^ := TcpSocks[idx].rxBuf[TcpSocks[idx].rxHead];
+        end unsafe;
+        TcpSocks[idx].rxHead := (TcpSocks[idx].rxHead + 1) mod TCP_RX_CAP;
+        TcpSocks[idx].rxCount := TcpSocks[idx].rxCount - 1;
+        got := got + 1;
+    end while;
+    SpinLockReleaseIrqRestore(TcpLockPtr(), flags);
+
+    if (got = 0) and (st = SOCK_CLOSED) then
+        return -2;
+    end if;
+    return got;
+end TcpSockRecv;
+
+function TcpSockClose(sockId: Int32) return Bool is
+var
+    idx: Int32;
+    flags: USize;
+    isLo: UInt8;
+    peer: Int32;
+    st: UInt8;
+    lp: UInt16;
+    rp: UInt16;
+    r0: UInt8; r1: UInt8; r2: UInt8; r3: UInt8;
+    sq: UInt32;
+    ak: UInt32;
+    i: Int32;
+begin
+    idx := sockId - 1;
+    if (not TcpInitialized) or (idx < 0) or (idx >= TCP_MAX_SOCKS) then
+        return false;
+    end if;
+    flags := SpinLockAcquireIrqSave(TcpLockPtr());
+    st := TcpSocks[idx].state;
+    if st = SOCK_FREE then
+        SpinLockReleaseIrqRestore(TcpLockPtr(), flags);
+        return false;
+    end if;
+    isLo := TcpSocks[idx].isLoopback;
+    peer := TcpSocks[idx].peerSock;
+    lp := TcpSocks[idx].localPort;
+    rp := TcpSocks[idx].remotePort;
+    r0 := TcpSocks[idx].remoteIp[0]; r1 := TcpSocks[idx].remoteIp[1];
+    r2 := TcpSocks[idx].remoteIp[2]; r3 := TcpSocks[idx].remoteIp[3];
+    sq := TcpSocks[idx].sndSeq;
+    ak := TcpSocks[idx].rcvNext;
+    if (isLo <> 0) and (peer >= 0) and (peer < TCP_MAX_SOCKS) then
+        TcpSocks[peer].peerSock := -1;
+        if TcpSocks[peer].state = SOCK_ESTABLISHED then
+            TcpSocks[peer].state := SOCK_CLOSED;
+        end if;
+        // Reclaim an unaccepted empty loopback probe so port scans never stall the listener.
+        if TcpSocks[peer].rxCount = 0 then
+            i := 0;
+            while i < TCP_MAX_SOCKS do
+                if (TcpSocks[i].state = SOCK_LISTEN) and (TcpSocks[i].pendingChild = peer) then
+                    TcpSocks[i].pendingChild := -1;
+                    TcpClearSock(peer);
+                    break;
+                end if;
+                i := i + 1;
+            end while;
+        end if;
+    end if;
+    TcpClearSock(idx);
+    SpinLockReleaseIrqRestore(TcpLockPtr(), flags);
+
+    if (isLo = 0) and (st = SOCK_ESTABLISHED) then
+        TcpSendSegment(r0, r1, r2, r3, lp, rp, sq, ak, TCP_FIN or TCP_ACK, 0, 0);
+    end if;
+    return true;
+end TcpSockClose;
+
+function TcpProbePort(ip0: UInt8; ip1: UInt8; ip2: UInt8; ip3: UInt8; port: UInt16) return Int32 is
+var
+    sid: Int32;
+begin
+    sid := TcpSockConnect(ip0, ip1, ip2, ip3, port, 25);
+    if sid > 0 then
+        TcpSockClose(sid);
+        return 1;
+    end if;
+    return 0;
+end TcpProbePort;
 
 end tcp.

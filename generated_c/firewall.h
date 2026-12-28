@@ -20,6 +20,7 @@
 
 static const int32_t FW_MAX_RULES = 16;
 static const int32_t FW_LOG_MAX = 16;
+static const int32_t FW_CAP_MAX = 32;
 static const int32_t FW_DIR_ANY = 0;
 static const int32_t FW_DIR_IN = 1;
 static const int32_t FW_DIR_OUT = 2;
@@ -44,6 +45,8 @@ typedef struct TFwLogEntry TFwLogEntry;
 typedef TFwLogEntry* PTFwLogEntry;
 typedef struct TFwStats TFwStats;
 typedef TFwStats* PTFwStats;
+typedef struct TFwPktCapture TFwPktCapture;
+typedef TFwPktCapture* PTFwPktCapture;
 struct __attribute__((packed)) TFwRule {
     uint8_t used;
     uint8_t dir;
@@ -87,6 +90,53 @@ struct __attribute__((packed)) TFwStats {
 
 static inline TFwStats FwStats(uint32_t a_enabled, uint32_t a_defaultDeny, uint32_t a_ruleCount, uint32_t a_logCount, uint64_t a_allowedPkts, uint64_t a_droppedPkts) { return (TFwStats){ .enabled = a_enabled, .defaultDeny = a_defaultDeny, .ruleCount = a_ruleCount, .logCount = a_logCount, .allowedPkts = a_allowedPkts, .droppedPkts = a_droppedPkts }; }
 
+struct __attribute__((packed)) TFwPktCapture {
+    uint8_t dir;
+    uint8_t proto;
+    uint8_t flags;
+    uint8_t ttl;
+    uint8_t srcIp0;
+    uint8_t srcIp1;
+    uint8_t srcIp2;
+    uint8_t srcIp3;
+    uint8_t dstIp0;
+    uint8_t dstIp1;
+    uint8_t dstIp2;
+    uint8_t dstIp3;
+    uint16_t srcPort;
+    uint16_t dstPort;
+    uint16_t payloadLen;
+    uint16_t capLen;
+    uint32_t tick;
+    uint8_t preview[24];
+};
+
+static inline TFwPktCapture FwPktCapture(uint8_t a_dir, uint8_t a_proto, uint8_t a_flags, uint8_t a_ttl, uint8_t a_srcIp0, uint8_t a_srcIp1, uint8_t a_srcIp2, uint8_t a_srcIp3, uint8_t a_dstIp0, uint8_t a_dstIp1, uint8_t a_dstIp2, uint8_t a_dstIp3, uint16_t a_srcPort, uint16_t a_dstPort, uint16_t a_payloadLen, uint16_t a_capLen, uint32_t a_tick, const void* a_preview) {
+    TFwPktCapture _r = {0};
+    _r.dir = a_dir;
+    _r.proto = a_proto;
+    _r.flags = a_flags;
+    _r.ttl = a_ttl;
+    _r.srcIp0 = a_srcIp0;
+    _r.srcIp1 = a_srcIp1;
+    _r.srcIp2 = a_srcIp2;
+    _r.srcIp3 = a_srcIp3;
+    _r.dstIp0 = a_dstIp0;
+    _r.dstIp1 = a_dstIp1;
+    _r.dstIp2 = a_dstIp2;
+    _r.dstIp3 = a_dstIp3;
+    _r.srcPort = a_srcPort;
+    _r.dstPort = a_dstPort;
+    _r.payloadLen = a_payloadLen;
+    _r.capLen = a_capLen;
+    _r.tick = a_tick;
+    if (a_preview) {
+        size_t _n = sizeof(_r.preview);
+        for (size_t _fi = 0; _fi < _n; _fi++) ((uint8_t*)&_r.preview)[_fi] = ((const uint8_t*)a_preview)[_fi];
+    }
+    return _r;
+}
+
 bool FwVerifyLayouts(void);
 void FwInit(void);
 void FwSetEnabled(bool en);
@@ -104,5 +154,9 @@ int32_t FwGetLogCount(void);
 uint64_t FwGetAllowedPackets(void);
 uint64_t FwGetDroppedPackets(void);
 bool FwCheckPacket(uint8_t dir, uint8_t proto, uint8_t ip0, uint8_t ip1, uint8_t ip2, uint8_t ip3, uint16_t port);
+void FwRecordCapture(uint8_t dir, uint8_t proto, uint8_t flags, uint8_t ttl, uint8_t s0, uint8_t s1, uint8_t s2, uint8_t s3, uint8_t d0, uint8_t d1, uint8_t d2, uint8_t d3, uint16_t srcPort, uint16_t dstPort, uintptr_t payAddr, int32_t payLen);
+int32_t FwGetCaptureCount(void);
+bool FwGetCapture(int32_t idx, TFwPktCapture* outCap);
+void FwClearCaptures(void);
 
 #endif // DELSAFE_FIREWALL_H

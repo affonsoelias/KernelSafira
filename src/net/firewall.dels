@@ -7,6 +7,7 @@ import pit;
 const
     FW_MAX_RULES      = 16;
     FW_LOG_MAX        = 16;
+    FW_CAP_MAX        = 32;
 
     FW_DIR_ANY        = 0;
     FW_DIR_IN         = 1;
@@ -67,6 +68,27 @@ type
         droppedPkts: UInt64;
     end record;
 
+    FwPktCapture = packed record
+        dir: UInt8;
+        proto: UInt8;
+        flags: UInt8;
+        ttl: UInt8;
+        srcIp0: UInt8;
+        srcIp1: UInt8;
+        srcIp2: UInt8;
+        srcIp3: UInt8;
+        dstIp0: UInt8;
+        dstIp1: UInt8;
+        dstIp2: UInt8;
+        dstIp3: UInt8;
+        srcPort: UInt16;
+        dstPort: UInt16;
+        payloadLen: UInt16;
+        capLen: UInt16;
+        tick: UInt32;
+        preview: array[24] of UInt8;
+    end record;
+
 function FwVerifyLayouts return Bool;
 procedure FwInit;
 procedure FwSetEnabled(en: Bool);
@@ -84,6 +106,13 @@ function FwGetLogCount return Int32;
 function FwGetAllowedPackets return UInt64;
 function FwGetDroppedPackets return UInt64;
 function FwCheckPacket(dir: UInt8; proto: UInt8; ip0: UInt8; ip1: UInt8; ip2: UInt8; ip3: UInt8; port: UInt16) return Bool;
+procedure FwRecordCapture(dir: UInt8; proto: UInt8; flags: UInt8; ttl: UInt8;
+                          s0: UInt8; s1: UInt8; s2: UInt8; s3: UInt8;
+                          d0: UInt8; d1: UInt8; d2: UInt8; d3: UInt8;
+                          srcPort: UInt16; dstPort: UInt16; payAddr: USize; payLen: Int32);
+function FwGetCaptureCount return Int32;
+function FwGetCapture(idx: Int32; outCap: ^FwPktCapture) return Bool;
+procedure FwClearCaptures;
 
 implementation
 
@@ -92,9 +121,12 @@ var
     FwDefaultDeny: Bool;
     FwRules: array[16] of FwRule;
     FwLogs: array[16] of FwLogEntry;
+    FwCaps: array[32] of FwPktCapture;
     FwRuleCount: Int32;
     FwLogCount: Int32;
     FwLogWrite: Int32;
+    FwCapCount: Int32;
+    FwCapWrite: Int32;
     FwAllowedPkts: UInt64;
     FwDroppedPkts: UInt64;
 
@@ -102,7 +134,8 @@ function FwVerifyLayouts return Bool is
 begin
     return (SizeOf(FwRule) = 16) and
            (SizeOf(FwLogEntry) = 16) and
-           (SizeOf(FwStats) = 32);
+           (SizeOf(FwStats) = 32) and
+           (SizeOf(FwPktCapture) = 48);
 end FwVerifyLayouts;
 
 procedure FwZeroRule(idx: Int32) is
@@ -144,6 +177,8 @@ begin
     FwRuleCount := 0;
     FwLogCount := 0;
     FwLogWrite := 0;
+    FwCapCount := 0;
+    FwCapWrite := 0;
     FwAllowedPkts := 0;
     FwDroppedPkts := 0;
     for i := 0 to FW_MAX_RULES - 1 do
@@ -152,6 +187,7 @@ begin
     for i := 0 to FW_LOG_MAX - 1 do
         FwZeroLog(i);
     end for;
+    FwClearCaptures();
 end FwInit;
 
 procedure FwSetEnabled(en: Bool) is
@@ -348,5 +384,102 @@ begin
     FwAllowedPkts := FwAllowedPkts + 1;
     return true;
 end FwCheckPacket;
+
+procedure FwClearCaptures is
+var
+    i: Int32;
+    j: Int32;
+begin
+    FwCapCount := 0;
+    FwCapWrite := 0;
+    for i := 0 to FW_CAP_MAX - 1 do
+        FwCaps[i].dir := 0;
+        FwCaps[i].proto := 0;
+        FwCaps[i].flags := 0;
+        FwCaps[i].ttl := 0;
+        FwCaps[i].srcIp0 := 0; FwCaps[i].srcIp1 := 0; FwCaps[i].srcIp2 := 0; FwCaps[i].srcIp3 := 0;
+        FwCaps[i].dstIp0 := 0; FwCaps[i].dstIp1 := 0; FwCaps[i].dstIp2 := 0; FwCaps[i].dstIp3 := 0;
+        FwCaps[i].srcPort := 0;
+        FwCaps[i].dstPort := 0;
+        FwCaps[i].payloadLen := 0;
+        FwCaps[i].capLen := 0;
+        FwCaps[i].tick := 0;
+        for j := 0 to 23 do
+            FwCaps[i].preview[j] := 0;
+        end for;
+    end for;
+end FwClearCaptures;
+
+procedure FwRecordCapture(dir: UInt8; proto: UInt8; flags: UInt8; ttl: UInt8;
+                          s0: UInt8; s1: UInt8; s2: UInt8; s3: UInt8;
+                          d0: UInt8; d1: UInt8; d2: UInt8; d3: UInt8;
+                          srcPort: UInt16; dstPort: UInt16; payAddr: USize; payLen: Int32) is
+var
+    slot: Int32;
+    copyN: Int32;
+    i: Int32;
+    p: ^UInt8;
+begin
+    slot := FwCapWrite;
+    FwCaps[slot].dir := dir;
+    FwCaps[slot].proto := proto;
+    FwCaps[slot].flags := flags;
+    FwCaps[slot].ttl := ttl;
+    FwCaps[slot].srcIp0 := s0; FwCaps[slot].srcIp1 := s1; FwCaps[slot].srcIp2 := s2; FwCaps[slot].srcIp3 := s3;
+    FwCaps[slot].dstIp0 := d0; FwCaps[slot].dstIp1 := d1; FwCaps[slot].dstIp2 := d2; FwCaps[slot].dstIp3 := d3;
+    FwCaps[slot].srcPort := srcPort;
+    FwCaps[slot].dstPort := dstPort;
+    if payLen < 0 then
+        FwCaps[slot].payloadLen := 0;
+        copyN := 0;
+    else
+        FwCaps[slot].payloadLen := payLen as UInt16;
+        copyN := payLen;
+    end if;
+    if copyN > 24 then copyN := 24; end if;
+    FwCaps[slot].capLen := copyN as UInt16;
+    FwCaps[slot].tick := PitGetTicks() as UInt32;
+
+    i := 0;
+    while i < 24 do
+        if (i < copyN) and (payAddr <> 0) then
+            unsafe
+                p := PtrFromAddr<UInt8>(payAddr + (i as USize));
+                FwCaps[slot].preview[i] := p^;
+            end unsafe;
+        else
+            FwCaps[slot].preview[i] := 0;
+        end if;
+        i := i + 1;
+    end while;
+
+    FwCapWrite := (FwCapWrite + 1) mod FW_CAP_MAX;
+    if FwCapCount < FW_CAP_MAX then
+        FwCapCount := FwCapCount + 1;
+    end if;
+end FwRecordCapture;
+
+function FwGetCaptureCount return Int32 is
+begin
+    return FwCapCount;
+end FwGetCaptureCount;
+
+function FwGetCapture(idx: Int32; outCap: ^FwPktCapture) return Bool is
+var
+    slot: Int32;
+begin
+    if (idx < 0) or (idx >= FwCapCount) or (outCap = nil) then
+        return false;
+    end if;
+    if FwCapCount < FW_CAP_MAX then
+        slot := idx;
+    else
+        slot := (FwCapWrite + idx) mod FW_CAP_MAX;
+    end if;
+    unsafe
+        outCap^ := FwCaps[slot];
+    end unsafe;
+    return true;
+end FwGetCapture;
 
 end firewall.

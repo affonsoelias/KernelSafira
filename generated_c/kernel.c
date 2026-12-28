@@ -48,6 +48,10 @@ typedef struct { uintptr_t* ptr; size_t len; } DelSafeSpan_USize;
 #define DELSAFE_SPAN_UInt8_DEFINED
 typedef struct { uint8_t* ptr; size_t len; } DelSafeSpan_UInt8;
 #endif
+#ifndef DELSAFE_SPAN_UInt64_DEFINED
+#define DELSAFE_SPAN_UInt64_DEFINED
+typedef struct { uint64_t* ptr; size_t len; } DelSafeSpan_UInt64;
+#endif
 static inline uintptr_t* DelSafeSpanAt_USize(DelSafeSpan_USize s, size_t idx, const char* file, int32_t line) {
     if (idx >= s.len) {
         DelSafePanic("Span index out of bounds", file, line);
@@ -71,6 +75,18 @@ static inline DelSafeSpan_UInt8 DelSafeSubSpan_UInt8(DelSafeSpan_UInt8 s, int64_
         DelSafePanic("SubSpan out of bounds", file, line);
     }
     return (DelSafeSpan_UInt8){ (len > 0) ? (s.ptr + (size_t)start) : NULL, (size_t)len };
+}
+static inline uint64_t* DelSafeSpanAt_UInt64(DelSafeSpan_UInt64 s, size_t idx, const char* file, int32_t line) {
+    if (idx >= s.len) {
+        DelSafePanic("Span index out of bounds", file, line);
+    }
+    return &s.ptr[idx];
+}
+static inline DelSafeSpan_UInt64 DelSafeSubSpan_UInt64(DelSafeSpan_UInt64 s, int64_t start, int64_t len, const char* file, int32_t line) {
+    if (start < 0 || len < 0 || (size_t)start > s.len || (size_t)len > (s.len - (size_t)start)) {
+        DelSafePanic("SubSpan out of bounds", file, line);
+    }
+    return (DelSafeSpan_UInt64){ (len > 0) ? (s.ptr + (size_t)start) : NULL, (size_t)len };
 }
 static inline uint32_t DelSafeAtomicLoad_UInt32(void* p) { return __atomic_load_n((uint32_t*)p, __ATOMIC_SEQ_CST); }
 static inline void DelSafeAtomicStore_UInt32(void* p, uint32_t v) { __atomic_store_n((uint32_t*)p, v, __ATOMIC_SEQ_CST); }
@@ -154,6 +170,10 @@ static bool CompileOnlyExactHelper(const char* srcFile, const char* outFile);
 static bool RunElfExactHelper(const char* elfFile, const char* argsStr, int32_t expectedExit);
 static bool CopyVfsFileHelper(const char* srcName, const char* dstName);
 static void RunPhase43SelfTests(void);
+static void RunPhase44SelfTests(void);
+static void RunPhase45SelfTests(void);
+static void RunPhase46SelfTests(void);
+static void RunPhase47SelfTests(void);
 static void __delsafe_thunk_ShellTaskMain(void* _env, uintptr_t arg);
 static void __delsafe_thunk_CoopWorker(void* _env, uintptr_t arg);
 static void __delsafe_thunk_PreemptWorker(void* _env, uintptr_t arg);
@@ -238,39 +258,39 @@ DELSAFE_EXPORT void kmain(uint32_t mbMagic, uintptr_t mbInfoAddr) {
     RunSchedulerSelfTests();
     SerialWriteLn("[INFO] Freestanding spinlock (atomics + fences) and TCB/Scheduler initialized.");
     SerialWriteLn("[INFO] Cooperative (Yield int 0x30) and preemptive (PIT IRQ 0) multitasking verified.");
-    do { if (!(GdtVerifyTssLayout())) { DelSafePanic("Invalid Tss64 layout", "kernel", 3119); } } while (0);
-    do { if (!((!VmmIsUserRange(((uintptr_t)(VGA_MEMORY)), 16)))) { DelSafePanic("Kernel address should not pass VmmIsUserRange", "kernel", 3120); } } while (0);
+    do { if (!(GdtVerifyTssLayout())) { DelSafePanic("Invalid Tss64 layout", "kernel", 3317); } } while (0);
+    do { if (!((!VmmIsUserRange(((uintptr_t)(VGA_MEMORY)), 16)))) { DelSafePanic("Kernel address should not pass VmmIsUserRange", "kernel", 3318); } } while (0);
     SchedSetPreempt(true);
     shellTid = SyscallSpawnUserDemo();
-    do { if (!((shellTid > 0))) { DelSafePanic("SyscallSpawnUserDemo (1) failed", "kernel", 3124); } } while (0);
+    do { if (!((shellTid > 0))) { DelSafePanic("SyscallSpawnUserDemo (1) failed", "kernel", 3322); } } while (0);
     vgaAddr = 0;
     while (((SchedGetTaskState(shellTid) != TASK_FINISHED) && (((int32_t)(vgaAddr)) < 400))) {
         HaltCpu();
         vgaAddr = (vgaAddr + 1);
     }
-    do { if (!((SchedGetTaskState(shellTid) == TASK_FINISHED))) { DelSafePanic("Ring 3 task (1) did not exit via sys_exit", "kernel", 3130); } } while (0);
-    do { if (!((SchedGetTaskExitCode(shellTid) == 42))) { DelSafePanic("Ring 3 task (1) expected exit code 42", "kernel", 3131); } } while (0);
-    do { if (!((SyscallGetWriteCount() >= 1))) { DelSafePanic("sys_write did not run", "kernel", 3132); } } while (0);
-    do { if (!((SyscallGetYieldCount() >= 1))) { DelSafePanic("sys_yield did not run", "kernel", 3133); } } while (0);
-    do { if (!((SyscallGetExitCount() >= 1))) { DelSafePanic("sys_exit did not run", "kernel", 3134); } } while (0);
-    do { if (!((SyscallGetTotalCount() >= 4))) { DelSafePanic("Insufficient total syscall count", "kernel", 3135); } } while (0);
-    do { if (!((SchedReapFinished() == 1))) { DelSafePanic("SchedReapFinished did not reap Ring 3 task (1)", "kernel", 3136); } } while (0);
-    do { if (!(((VmmVirtToPhys(USER_CODE_VADDR) == 0) && (VmmVirtToPhys(USER_STACK_VADDR) == 0)))) { DelSafePanic("Ring 3 pages not unmapped", "kernel", 3137); } } while (0);
+    do { if (!((SchedGetTaskState(shellTid) == TASK_FINISHED))) { DelSafePanic("Ring 3 task (1) did not exit via sys_exit", "kernel", 3328); } } while (0);
+    do { if (!((SchedGetTaskExitCode(shellTid) == 42))) { DelSafePanic("Ring 3 task (1) expected exit code 42", "kernel", 3329); } } while (0);
+    do { if (!((SyscallGetWriteCount() >= 1))) { DelSafePanic("sys_write did not run", "kernel", 3330); } } while (0);
+    do { if (!((SyscallGetYieldCount() >= 1))) { DelSafePanic("sys_yield did not run", "kernel", 3331); } } while (0);
+    do { if (!((SyscallGetExitCount() >= 1))) { DelSafePanic("sys_exit did not run", "kernel", 3332); } } while (0);
+    do { if (!((SyscallGetTotalCount() >= 4))) { DelSafePanic("Insufficient total syscall count", "kernel", 3333); } } while (0);
+    do { if (!((SchedReapFinished() == 1))) { DelSafePanic("SchedReapFinished did not reap Ring 3 task (1)", "kernel", 3334); } } while (0);
+    do { if (!(((VmmVirtToPhys(USER_CODE_VADDR) == 0) && (VmmVirtToPhys(USER_STACK_VADDR) == 0)))) { DelSafePanic("Ring 3 pages not unmapped", "kernel", 3335); } } while (0);
     kmainAddr = PmmGetFreeFrames();
     shellTid = SyscallSpawnUserDemo();
-    do { if (!((shellTid > 0))) { DelSafePanic("SyscallSpawnUserDemo (2) failed", "kernel", 3141); } } while (0);
+    do { if (!((shellTid > 0))) { DelSafePanic("SyscallSpawnUserDemo (2) failed", "kernel", 3339); } } while (0);
     vgaAddr = 0;
     while (((SchedGetTaskState(shellTid) != TASK_FINISHED) && (((int32_t)(vgaAddr)) < 400))) {
         HaltCpu();
         vgaAddr = (vgaAddr + 1);
     }
-    do { if (!((SchedGetTaskState(shellTid) == TASK_FINISHED))) { DelSafePanic("Ring 3 task (2) did not exit via sys_exit", "kernel", 3147); } } while (0);
-    do { if (!((SchedGetTaskExitCode(shellTid) == 42))) { DelSafePanic("Ring 3 task (2) expected exit code 42", "kernel", 3148); } } while (0);
-    do { if (!((SchedReapFinished() == 1))) { DelSafePanic("SchedReapFinished did not reap Ring 3 task (2)", "kernel", 3149); } } while (0);
-    do { if (!((PmmGetFreeFrames() == kmainAddr))) { DelSafePanic("Physical frame leak in Ring 3 task", "kernel", 3150); } } while (0);
+    do { if (!((SchedGetTaskState(shellTid) == TASK_FINISHED))) { DelSafePanic("Ring 3 task (2) did not exit via sys_exit", "kernel", 3345); } } while (0);
+    do { if (!((SchedGetTaskExitCode(shellTid) == 42))) { DelSafePanic("Ring 3 task (2) expected exit code 42", "kernel", 3346); } } while (0);
+    do { if (!((SchedReapFinished() == 1))) { DelSafePanic("SchedReapFinished did not reap Ring 3 task (2)", "kernel", 3347); } } while (0);
+    do { if (!((PmmGetFreeFrames() == kmainAddr))) { DelSafePanic("Physical frame leak in Ring 3 task", "kernel", 3348); } } while (0);
     SchedSetPreempt(false);
     SerialWriteLn("[INFO] 64-bit TSS, Ring 3 isolation (User Mode), and Syscalls (int 0x80) verified.");
-    do { if (!(Elf64VerifyLayout())) { DelSafePanic("Invalid Elf64Ehdr/Elf64Phdr layout", "kernel", 3155); } } while (0);
+    do { if (!(Elf64VerifyLayout())) { DelSafePanic("Invalid Elf64Ehdr/Elf64Phdr layout", "kernel", 3353); } } while (0);
     RunElf64SelfTests();
     SerialWriteLn("[INFO] ELF64 loader (PT_LOAD + Ring 3 via TarFS/VFS) verified.");
     ShellRunSelfTests();
@@ -282,6 +302,7 @@ DELSAFE_EXPORT void kmain(uint32_t mbMagic, uintptr_t mbInfoAddr) {
     E1000Init();
     FwInit();
     NetInit();
+    TcpInit();
     RunPhase14SelfTests();
     SerialWriteLn("[INFO] E1000 NIC, Ethernet/ARP/IPv4/ICMP stack, and SLIRP ping (10.0.2.2) verified.");
     AcpiInit();
@@ -350,9 +371,17 @@ DELSAFE_EXPORT void kmain(uint32_t mbMagic, uintptr_t mbInfoAddr) {
     SerialWriteLn("[INFO] Phase 42 (v4.8) pacman-style package manager spkg (-Sy/-Ss/-S/-Q/-Qi/-V/-R, depends) verified.");
     RunPhase43SelfTests();
     SerialWriteLn("[INFO] Phase 43 (v5.0) systemd-style Service Manager (safirad, svcctl, WNOHANG, .svc, auto-restart) verified.");
+    RunPhase44SelfTests();
+    SerialWriteLn("[INFO] Phase 44 (v5.1) Mini Cutter (ELF64, hex, strings, entropy, x86_64 disasm, patcher) & CrackMe lab verified.");
+    RunPhase45SelfTests();
+    SerialWriteLn("[INFO] Phase 45 (v5.2) Mini Debugger (INT 3 #BP, RFLAGS.TF #DB, SYS_DEBUG 40, safira_dbg) verified.");
+    RunPhase46SelfTests();
+    SerialWriteLn("[INFO] Phase 46 (v5.3) Passive TCP sockets (41..44), Sniffer, Netcat (snc), PortScan & PktCraft verified.");
+    RunPhase47SelfTests();
+    SerialWriteLn("[INFO] Phase 47 (v5.4) Applied Cryptography (SHA-256, salt, XOR, ChaCha20) & Structured DB (safira_db) verified.");
     ConsoleSetColor(COLOR_LIGHT_CYAN, COLOR_BLUE);
     ConsoleWriteLn(" ==============================================================================");
-    ConsoleWriteLn("          KERNEL SAFIRA v5.0 (x86_64 Bare-Metal DelSafe -> FPC / C99)        ");
+    ConsoleWriteLn("          KERNEL SAFIRA v5.4 (x86_64 Bare-Metal DelSafe -> FPC / C99)        ");
     ConsoleWriteLn(" ==============================================================================");
     ConsoleWriteLn("");
     ConsoleSetColor(COLOR_WHITE, COLOR_BLUE);
@@ -388,10 +417,10 @@ DELSAFE_EXPORT void kmain(uint32_t mbMagic, uintptr_t mbInfoAddr) {
     ConsoleWriteLn("");
     ConsoleSetColor(COLOR_WHITE, COLOR_BLUE);
     ConsoleWriteLn(" Kernel Safira running in Ring 0 with Interactive Shell (type 'help').");
-    SerialWriteLn("[INFO] Phase 43 (v5.0) initialization complete. Interactive shell running in dedicated task.");
+    SerialWriteLn("[INFO] Phase 47 (v5.4) initialization complete. Interactive shell running in dedicated task.");
     SchedSetPreempt(true);
     shellTid = TaskSpawn(ShellTaskMain, 0);
-    do { if (!((shellTid > 0))) { DelSafePanic("Failed to spawn ShellTask", "kernel", 3319); } } while (0);
+    do { if (!((shellTid > 0))) { DelSafePanic("Failed to spawn ShellTask", "kernel", 3530); } } while (0);
     TaskYield();
     while (true) {
         HaltCpu();
@@ -1637,51 +1666,62 @@ static void RunPhase25SelfTests(void) {
     uint8_t cwdOut[32] = {0};
     int32_t cwdLen;
     int32_t idx;
+    int32_t prevScroll;
     VfsFillTestName(((DelSafeSpan_UInt8){ &((roName)[0]), (size_t)16 }), "version.txt");
-    do { if (!((!VfsMoveToTrash(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((roName)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(11), "kernel", 1601))))) { DelSafePanic("TarFS read-only file must not be movable to Trash", "kernel", 1601); } } while (0);
+    do { if (!((!VfsMoveToTrash(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((roName)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(11), "kernel", 1602))))) { DelSafePanic("TarFS read-only file must not be movable to Trash", "kernel", 1602); } } while (0);
     FbSetDoubleBuffer(true);
     WmInit();
     WmHandleMouseEvent(32, 214, MOUSE_BTN_LEFT);
     WmHandleMouseEvent(32, 214, 0);
-    do { if (!(((WmGetWindowCount() == 1) && (WmGetFocusedWindow() >= 0)))) { DelSafePanic("Files desktop shortcut did not open File Manager", "kernel", 1610); } } while (0);
+    do { if (!(((WmGetWindowCount() == 1) && (WmGetFocusedWindow() >= 0)))) { DelSafePanic("Files desktop shortcut did not open File Manager", "kernel", 1611); } } while (0);
+    do { if (!((FilesGetEntryCount() > 32))) { DelSafePanic("File Manager should list more than 32 entries", "kernel", 1615); } } while (0);
+    WmRenderFrame();
+    WmHandleKey(((char)(KEY_END)));
+    prevScroll = FilesGetScroll();
+    do { if (!((prevScroll > 0))) { DelSafePanic("File Manager End key did not scroll down", "kernel", 1619); } } while (0);
+    WmHandleMouseEvent(496, 90, MOUSE_BTN_LEFT);
+    WmHandleMouseEvent(496, 90, 0);
+    do { if (!((FilesGetScroll() < prevScroll))) { DelSafePanic("File Manager scrollbar up button failed", "kernel", 1622); } } while (0);
+    WmHandleKey(((char)(KEY_HOME)));
+    do { if (!((FilesGetScroll() == 0))) { DelSafePanic("File Manager Home key did not scroll back to top", "kernel", 1624); } } while (0);
     WmHandleMouseEvent(124, 48, MOUSE_BTN_LEFT);
     WmHandleMouseEvent(124, 48, 0);
-    do { if (!((FilesGetMode() == FILES_MODE_NEWDIR))) { DelSafePanic("File Manager [+Dir] mode failed", "kernel", 1616); } } while (0);
+    do { if (!((FilesGetMode() == FILES_MODE_NEWDIR))) { DelSafePanic("File Manager [+Dir] mode failed", "kernel", 1629); } } while (0);
     WmTypeString("p25dir\n");
     VfsFillTestName(((DelSafeSpan_UInt8){ &((dirName)[0]), (size_t)16 }), "p25dir");
-    idx = VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((dirName)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(6), "kernel", 1619));
-    do { if (!(((idx >= 0) && VfsIsDir(idx)))) { DelSafePanic("File Manager failed to create p25dir", "kernel", 1620); } } while (0);
+    idx = VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((dirName)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(6), "kernel", 1632));
+    do { if (!(((idx >= 0) && VfsIsDir(idx)))) { DelSafePanic("File Manager failed to create p25dir", "kernel", 1633); } } while (0);
     WmHandleKey('\n');
     cwdLen = FilesGetCwd(((DelSafeSpan_UInt8){ &((cwdOut)[0]), (size_t)32 }));
-    do { if (!((((cwdLen == 6) && (cwdOut[0] == 112)) && (cwdOut[5] == 114)))) { DelSafePanic("File Manager did not enter p25dir", "kernel", 1624); } } while (0);
+    do { if (!((((cwdLen == 6) && (cwdOut[0] == 112)) && (cwdOut[5] == 114)))) { DelSafePanic("File Manager did not enter p25dir", "kernel", 1637); } } while (0);
     WmHandleMouseEvent(184, 48, MOUSE_BTN_LEFT);
     WmHandleMouseEvent(184, 48, 0);
-    do { if (!((FilesGetMode() == FILES_MODE_NEWFILE))) { DelSafePanic("File Manager [+File] mode failed", "kernel", 1630); } } while (0);
+    do { if (!((FilesGetMode() == FILES_MODE_NEWFILE))) { DelSafePanic("File Manager [+File] mode failed", "kernel", 1643); } } while (0);
     WmTypeString("note.txt\n");
     VfsFillTestName(((DelSafeSpan_UInt8){ &((fileName)[0]), (size_t)24 }), "p25dir/note.txt");
-    do { if (!((VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((fileName)[0]), (size_t)24 }), (int64_t)(0), (int64_t)(15), "kernel", 1633)) >= 0))) { DelSafePanic("File Manager failed to create p25dir/note.txt", "kernel", 1633); } } while (0);
+    do { if (!((VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((fileName)[0]), (size_t)24 }), (int64_t)(0), (int64_t)(15), "kernel", 1646)) >= 0))) { DelSafePanic("File Manager failed to create p25dir/note.txt", "kernel", 1646); } } while (0);
     WmHandleMouseEvent(304, 48, MOUSE_BTN_LEFT);
     WmHandleMouseEvent(304, 48, 0);
     VfsFillTestName(((DelSafeSpan_UInt8){ &((trashFile)[0]), (size_t)32 }), "trash/p25dir~note.txt");
-    do { if (!((VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((fileName)[0]), (size_t)24 }), (int64_t)(0), (int64_t)(15), "kernel", 1640)) < 0))) { DelSafePanic("Deleted file still present in original path", "kernel", 1640); } } while (0);
-    do { if (!(((VfsGetTrashCount() == 1) && (VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((trashFile)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(21), "kernel", 1642)) >= 0)))) { DelSafePanic("File Manager [Del] did not move file to /trash", "kernel", 1642); } } while (0);
+    do { if (!((VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((fileName)[0]), (size_t)24 }), (int64_t)(0), (int64_t)(15), "kernel", 1653)) < 0))) { DelSafePanic("Deleted file still present in original path", "kernel", 1653); } } while (0);
+    do { if (!(((VfsGetTrashCount() == 1) && (VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((trashFile)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(21), "kernel", 1655)) >= 0)))) { DelSafePanic("File Manager [Del] did not move file to /trash", "kernel", 1655); } } while (0);
     WmHandleMouseEvent(359, 48, MOUSE_BTN_LEFT);
     WmHandleMouseEvent(359, 48, 0);
-    do { if (!(((WmGetWindowCount() == 2) && (TrashGetEntryCount() == 1)))) { DelSafePanic("Trash window did not open with 1 item", "kernel", 1648); } } while (0);
+    do { if (!(((WmGetWindowCount() == 2) && (TrashGetEntryCount() == 1)))) { DelSafePanic("Trash window did not open with 1 item", "kernel", 1661); } } while (0);
     WmHandleMouseEvent(170, 106, MOUSE_BTN_LEFT);
     WmHandleMouseEvent(170, 106, 0);
-    do { if (!((((VfsGetTrashCount() == 0) && (TrashGetEntryCount() == 0)) && (VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((fileName)[0]), (size_t)24 }), (int64_t)(0), (int64_t)(15), "kernel", 1654)) >= 0)))) { DelSafePanic("Trash [Restore] button failed", "kernel", 1653); } } while (0);
-    do { if (!(VfsMoveToTrash(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((fileName)[0]), (size_t)24 }), (int64_t)(0), (int64_t)(15), "kernel", 1658)))) { DelSafePanic("VfsMoveToTrash failed on second delete", "kernel", 1658); } } while (0);
+    do { if (!((((VfsGetTrashCount() == 0) && (TrashGetEntryCount() == 0)) && (VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((fileName)[0]), (size_t)24 }), (int64_t)(0), (int64_t)(15), "kernel", 1667)) >= 0)))) { DelSafePanic("Trash [Restore] button failed", "kernel", 1666); } } while (0);
+    do { if (!(VfsMoveToTrash(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((fileName)[0]), (size_t)24 }), (int64_t)(0), (int64_t)(15), "kernel", 1671)))) { DelSafePanic("VfsMoveToTrash failed on second delete", "kernel", 1671); } } while (0);
     TrashRefresh();
-    do { if (!((TrashGetEntryCount() == 1))) { DelSafePanic("TrashRefresh did not find trashed item", "kernel", 1661); } } while (0);
+    do { if (!((TrashGetEntryCount() == 1))) { DelSafePanic("TrashRefresh did not find trashed item", "kernel", 1674); } } while (0);
     WmHandleMouseEvent(265, 106, MOUSE_BTN_LEFT);
     WmHandleMouseEvent(265, 106, 0);
-    do { if (!((((VfsGetTrashCount() == 0) && (TrashGetEntryCount() == 0)) && (VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((fileName)[0]), (size_t)24 }), (int64_t)(0), (int64_t)(15), "kernel", 1666)) < 0)))) { DelSafePanic("Trash [Empty Trash] button failed", "kernel", 1665); } } while (0);
+    do { if (!((((VfsGetTrashCount() == 0) && (TrashGetEntryCount() == 0)) && (VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((fileName)[0]), (size_t)24 }), (int64_t)(0), (int64_t)(15), "kernel", 1679)) < 0)))) { DelSafePanic("Trash [Empty Trash] button failed", "kernel", 1678); } } while (0);
     WmRenderFrame();
-    do { if (!((WmGetFrameCount() >= 1))) { DelSafePanic("Phase 25 GUI frame render failed", "kernel", 1670); } } while (0);
+    do { if (!((WmGetFrameCount() >= 1))) { DelSafePanic("Phase 25 GUI frame render failed", "kernel", 1683); } } while (0);
     VfsFillTestName(((DelSafeSpan_UInt8){ &((trashDir)[0]), (size_t)16 }), "trash");
-    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((dirName)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(6), "kernel", 1674)))) { DelSafePanic("Failed to remove empty p25dir", "kernel", 1674); } } while (0);
-    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((trashDir)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(5), "kernel", 1675)))) { DelSafePanic("Failed to remove empty trash dir", "kernel", 1675); } } while (0);
+    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((dirName)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(6), "kernel", 1687)))) { DelSafePanic("Failed to remove empty p25dir", "kernel", 1687); } } while (0);
+    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((trashDir)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(5), "kernel", 1688)))) { DelSafePanic("Failed to remove empty trash dir", "kernel", 1688); } } while (0);
     FbSetDoubleBuffer(false);
     ConsoleClear();
 }
@@ -1696,22 +1736,22 @@ static void RunPhase26SelfTests(void) {
     WmInit();
     WmHandleMouseEvent(32, 334, MOUSE_BTN_LEFT);
     WmHandleMouseEvent(32, 334, 0);
-    do { if (!(((WmGetWindowCount() == 1) && (WmGetFocusedWindow() >= 0)))) { DelSafePanic("IDE desktop shortcut did not open DelSafe IDE", "kernel", 1695); } } while (0);
+    do { if (!(((WmGetWindowCount() == 1) && (WmGetFocusedWindow() >= 0)))) { DelSafePanic("IDE desktop shortcut did not open DelSafe IDE", "kernel", 1708); } } while (0);
     WmHandleMouseEvent(150, 44, MOUSE_BTN_LEFT);
     WmHandleMouseEvent(150, 44, 0);
-    do { if (!((IdeGetMode() == IDE_MODE_OPEN))) { DelSafePanic("IDE [Open] prompt mode failed", "kernel", 1701); } } while (0);
+    do { if (!((IdeGetMode() == IDE_MODE_OPEN))) { DelSafePanic("IDE [Open] prompt mode failed", "kernel", 1714); } } while (0);
     WmTypeString("demo.dels\n");
-    do { if (!((IdeGetLineCount() >= 15))) { DelSafePanic("IDE failed to load demo.dels", "kernel", 1703); } } while (0);
+    do { if (!((IdeGetLineCount() >= 15))) { DelSafePanic("IDE failed to load demo.dels", "kernel", 1716); } } while (0);
     WmHandleMouseEvent(148, 108, MOUSE_BTN_LEFT);
     WmHandleMouseEvent(148, 108, 0);
-    do { if (!(((IdeGetCurLine() == 2) && (IdeGetCurCol() == 4)))) { DelSafePanic("IDE mouse cursor placement mismatch", "kernel", 1708); } } while (0);
+    do { if (!(((IdeGetCurLine() == 2) && (IdeGetCurCol() == 4)))) { DelSafePanic("IDE mouse cursor placement mismatch", "kernel", 1721); } } while (0);
     WmHandleMouseEvent(100, 44, MOUSE_BTN_LEFT);
     WmHandleMouseEvent(100, 44, 0);
-    do { if (!(((IdeGetLineCount() >= 8) && IdeIsDirty()))) { DelSafePanic("IDE [New] template failed", "kernel", 1714); } } while (0);
+    do { if (!(((IdeGetLineCount() >= 8) && IdeIsDirty()))) { DelSafePanic("IDE [New] template failed", "kernel", 1727); } } while (0);
     WmHandleMouseEvent(206, 44, MOUSE_BTN_LEFT);
     WmHandleMouseEvent(206, 44, 0);
     VfsFillTestName(((DelSafeSpan_UInt8){ &((srcName)[0]), (size_t)16 }), "ide_app.dels");
-    do { if (!(((VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((srcName)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(12), "kernel", 1719)) >= 0) && (!IdeIsDirty())))) { DelSafePanic("IDE [Save] failed to write ide_app.dels", "kernel", 1719); } } while (0);
+    do { if (!(((VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((srcName)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(12), "kernel", 1732)) >= 0) && (!IdeIsDirty())))) { DelSafePanic("IDE [Save] failed to write ide_app.dels", "kernel", 1732); } } while (0);
     freeBefore = PmmGetFreeFrames();
     heapBefore = HeapGetUsedBytes();
     SchedSetPreempt(true);
@@ -1719,15 +1759,15 @@ static void RunPhase26SelfTests(void) {
     WmHandleMouseEvent(406, 44, 0);
     SchedSetPreempt(false);
     VfsFillTestName(((DelSafeSpan_UInt8){ &((elfName)[0]), (size_t)16 }), "ide_app.elf");
-    do { if (!((VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((elfName)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(11), "kernel", 1731)) >= 0))) { DelSafePanic("IDE [Build&Run] did not produce ide_app.elf", "kernel", 1731); } } while (0);
-    do { if (!(IdeOutputContains("[DELSCC] Compiled"))) { DelSafePanic("IDE output pane missing delscc.elf success message", "kernel", 1733); } } while (0);
-    do { if (!((IdeOutputContains("[IDE] OK x=42") && IdeOutputContains("exit=42")))) { DelSafePanic("IDE output pane missing Ring 3 stdout or exit=42", "kernel", 1735); } } while (0);
-    do { if (!((PmmGetFreeFrames() == freeBefore))) { DelSafePanic("PMM leak after IDE Build&Run", "kernel", 1737); } } while (0);
-    do { if (!((HeapGetUsedBytes() == heapBefore))) { DelSafePanic("Heap leak after IDE Build&Run", "kernel", 1738); } } while (0);
+    do { if (!((VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((elfName)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(11), "kernel", 1744)) >= 0))) { DelSafePanic("IDE [Build&Run] did not produce ide_app.elf", "kernel", 1744); } } while (0);
+    do { if (!(IdeOutputContains("[DELSCC] Compiled"))) { DelSafePanic("IDE output pane missing delscc.elf success message", "kernel", 1746); } } while (0);
+    do { if (!((IdeOutputContains("[IDE] OK x=42") && IdeOutputContains("exit=42")))) { DelSafePanic("IDE output pane missing Ring 3 stdout or exit=42", "kernel", 1748); } } while (0);
+    do { if (!((PmmGetFreeFrames() == freeBefore))) { DelSafePanic("PMM leak after IDE Build&Run", "kernel", 1750); } } while (0);
+    do { if (!((HeapGetUsedBytes() == heapBefore))) { DelSafePanic("Heap leak after IDE Build&Run", "kernel", 1751); } } while (0);
     WmRenderFrame();
-    do { if (!((WmGetFrameCount() >= 1))) { DelSafePanic("Phase 26 IDE frame render failed", "kernel", 1741); } } while (0);
-    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((srcName)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(12), "kernel", 1744)))) { DelSafePanic("Failed to remove ide_app.dels", "kernel", 1744); } } while (0);
-    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((elfName)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(11), "kernel", 1745)))) { DelSafePanic("Failed to remove ide_app.elf", "kernel", 1745); } } while (0);
+    do { if (!((WmGetFrameCount() >= 1))) { DelSafePanic("Phase 26 IDE frame render failed", "kernel", 1754); } } while (0);
+    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((srcName)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(12), "kernel", 1757)))) { DelSafePanic("Failed to remove ide_app.dels", "kernel", 1757); } } while (0);
+    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((elfName)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(11), "kernel", 1758)))) { DelSafePanic("Failed to remove ide_app.elf", "kernel", 1758); } } while (0);
     FbSetDoubleBuffer(false);
     ConsoleClear();
 }
@@ -1738,48 +1778,48 @@ static void RunPhase27SelfTests(void) {
     WmInit();
     WmHandleMouseEvent(32, 394, MOUSE_BTN_LEFT);
     WmHandleMouseEvent(32, 394, 0);
-    do { if (!(((WmGetWindowCount() == 1) && (SettingsGetActiveTab() == SETTINGS_TAB_APPEAR)))) { DelSafePanic("Control Panel desktop icon did not open Appear tab", "kernel", 1760); } } while (0);
+    do { if (!(((WmGetWindowCount() == 1) && (SettingsGetActiveTab() == SETTINGS_TAB_APPEAR)))) { DelSafePanic("Control Panel desktop icon did not open Appear tab", "kernel", 1773); } } while (0);
     WmHandleMouseEvent(238, 112, MOUSE_BTN_LEFT);
     WmHandleMouseEvent(238, 112, 0);
-    do { if (!((SettingsGetThemeId() == THEME_EMERALD))) { DelSafePanic("Control Panel Emerald theme failed", "kernel", 1766); } } while (0);
+    do { if (!((SettingsGetThemeId() == THEME_EMERALD))) { DelSafePanic("Control Panel Emerald theme failed", "kernel", 1779); } } while (0);
     WmHandleMouseEvent(348, 112, MOUSE_BTN_LEFT);
     WmHandleMouseEvent(348, 112, 0);
-    do { if (!((SettingsGetThemeId() == THEME_OBSIDIAN))) { DelSafePanic("Control Panel Obsidian theme failed", "kernel", 1770); } } while (0);
+    do { if (!((SettingsGetThemeId() == THEME_OBSIDIAN))) { DelSafePanic("Control Panel Obsidian theme failed", "kernel", 1783); } } while (0);
     WmHandleMouseEvent(148, 150, MOUSE_BTN_LEFT);
     WmHandleMouseEvent(148, 150, 0);
-    do { if (!((!SettingsIsGridEnabled()))) { DelSafePanic("Control Panel grid toggle OFF failed", "kernel", 1774); } } while (0);
+    do { if (!((!SettingsIsGridEnabled()))) { DelSafePanic("Control Panel grid toggle OFF failed", "kernel", 1787); } } while (0);
     WmRenderFrame();
     WmHandleMouseEvent(268, 192, MOUSE_BTN_LEFT);
     WmHandleMouseEvent(268, 192, 0);
-    do { if (!((((FbGetWidth() == 800) && (FbGetHeight() == 600)) && (FbGetPitch() == 3200)))) { DelSafePanic("Control Panel switch to 800x600x32 failed", "kernel", 1780); } } while (0);
+    do { if (!((((FbGetWidth() == 800) && (FbGetHeight() == 600)) && (FbGetPitch() == 3200)))) { DelSafePanic("Control Panel switch to 800x600x32 failed", "kernel", 1793); } } while (0);
     WmRenderFrame();
     WmHandleMouseEvent(148, 192, MOUSE_BTN_LEFT);
     WmHandleMouseEvent(148, 192, 0);
-    do { if (!((((FbGetWidth() == 640) && (FbGetHeight() == 480)) && (FbGetPitch() == 2560)))) { DelSafePanic("Control Panel switch back to 640x480x32 failed", "kernel", 1786); } } while (0);
+    do { if (!((((FbGetWidth() == 640) && (FbGetHeight() == 480)) && (FbGetPitch() == 2560)))) { DelSafePanic("Control Panel switch back to 640x480x32 failed", "kernel", 1799); } } while (0);
     WmHandleMouseEvent(148, 112, MOUSE_BTN_LEFT);
     WmHandleMouseEvent(148, 112, 0);
     WmHandleMouseEvent(148, 150, MOUSE_BTN_LEFT);
     WmHandleMouseEvent(148, 150, 0);
-    do { if (!(((SettingsGetThemeId() == THEME_SAPPHIRE) && SettingsIsGridEnabled()))) { DelSafePanic("Control Panel restore Sapphire/grid failed", "kernel", 1794); } } while (0);
+    do { if (!(((SettingsGetThemeId() == THEME_SAPPHIRE) && SettingsIsGridEnabled()))) { DelSafePanic("Control Panel restore Sapphire/grid failed", "kernel", 1807); } } while (0);
     WmHandleMouseEvent(208, 68, MOUSE_BTN_LEFT);
     WmHandleMouseEvent(208, 68, 0);
-    do { if (!((SettingsGetActiveTab() == SETTINGS_TAB_SYS))) { DelSafePanic("Control Panel System tab failed", "kernel", 1800); } } while (0);
+    do { if (!((SettingsGetActiveTab() == SETTINGS_TAB_SYS))) { DelSafePanic("Control Panel System tab failed", "kernel", 1813); } } while (0);
     WmRenderFrame();
     WmHandleMouseEvent(298, 68, MOUSE_BTN_LEFT);
     WmHandleMouseEvent(298, 68, 0);
-    do { if (!((SettingsGetActiveTab() == SETTINGS_TAB_DEV))) { DelSafePanic("Control Panel Storage tab failed", "kernel", 1805); } } while (0);
+    do { if (!((SettingsGetActiveTab() == SETTINGS_TAB_DEV))) { DelSafePanic("Control Panel Storage tab failed", "kernel", 1818); } } while (0);
     WmRenderFrame();
     WmHandleMouseEvent(386, 68, MOUSE_BTN_LEFT);
     WmHandleMouseEvent(386, 68, 0);
-    do { if (!((SettingsGetActiveTab() == SETTINGS_TAB_NET))) { DelSafePanic("Control Panel Network tab failed", "kernel", 1810); } } while (0);
+    do { if (!((SettingsGetActiveTab() == SETTINGS_TAB_NET))) { DelSafePanic("Control Panel Network tab failed", "kernel", 1823); } } while (0);
     WmRenderFrame();
     WmHandleMouseEvent(468, 68, MOUSE_BTN_LEFT);
     WmHandleMouseEvent(468, 68, 0);
-    do { if (!((SettingsGetActiveTab() == SETTINGS_TAB_POWER))) { DelSafePanic("Control Panel Power tab failed", "kernel", 1815); } } while (0);
+    do { if (!((SettingsGetActiveTab() == SETTINGS_TAB_POWER))) { DelSafePanic("Control Panel Power tab failed", "kernel", 1828); } } while (0);
     WmRenderFrame();
     WmHandleMouseEvent(328, 162, MOUSE_BTN_LEFT);
     WmHandleMouseEvent(328, 162, 0);
-    do { if (!((WmGetPendingAction() == WM_ACT_SHUTDOWN))) { DelSafePanic("Control Panel Power Shutdown action mismatch", "kernel", 1821); } } while (0);
+    do { if (!((WmGetPendingAction() == WM_ACT_SHUTDOWN))) { DelSafePanic("Control Panel Power Shutdown action mismatch", "kernel", 1834); } } while (0);
     WmClearPendingAction();
     FbSetDoubleBuffer(false);
     ConsoleClear();
@@ -1803,7 +1843,7 @@ static bool StrBufContainsCStr(DelSafeSpan_UInt8 buf, int32_t bufLen, const char
         ok = true;
         j = 0;
         while ((j < nLen)) {
-            if (((*DelSafeSpanAt_UInt8(buf, (size_t)((pos + j)), "kernel", 1848)) != ((uint8_t)(needle[j])))) {
+            if (((*DelSafeSpanAt_UInt8(buf, (size_t)((pos + j)), "kernel", 1861)) != ((uint8_t)(needle[j])))) {
                 ok = false;
                 break;
             }
@@ -1825,23 +1865,23 @@ static void RunPhase28SelfTests(void) {
     int32_t cmdLen;
     int32_t outLen;
     int32_t expNextMon;
-    do { if (!(RtcVerifyLayout())) { DelSafePanic("Invalid RtcDateTime layout", "kernel", 1872); } } while (0);
+    do { if (!(RtcVerifyLayout())) { DelSafePanic("Invalid RtcDateTime layout", "kernel", 1885); } } while (0);
     // unsafe block
     {
         RtcGetDateTime((&(dt)));
     }
-    do { if (!(((dt.year >= 2020) && (dt.year <= 2099)))) { DelSafePanic("RTC year out of expected range", "kernel", 1876); } } while (0);
-    do { if (!(((dt.month >= 1) && (dt.month <= 12)))) { DelSafePanic("RTC month out of range", "kernel", 1877); } } while (0);
-    do { if (!(((dt.day >= 1) && (dt.day <= 31)))) { DelSafePanic("RTC day out of range", "kernel", 1878); } } while (0);
-    do { if (!((((dt.hour <= 23) && (dt.minute <= 59)) && (dt.second <= 59)))) { DelSafePanic("RTC time out of range", "kernel", 1879); } } while (0);
-    do { if (!((dt.weekday <= 6))) { DelSafePanic("RTC weekday out of range", "kernel", 1880); } } while (0);
-    do { if (!((((RtcIsLeapYear(2024) && (!RtcIsLeapYear(2025))) && RtcIsLeapYear(2000)) && (!RtcIsLeapYear(1900))))) { DelSafePanic("RtcIsLeapYear check failed", "kernel", 1882); } } while (0);
-    do { if (!(((RtcDaysInMonth(2024, 2) == 29) && (RtcDaysInMonth(2025, 2) == 28)))) { DelSafePanic("RtcDaysInMonth February check failed", "kernel", 1884); } } while (0);
-    do { if (!(((RtcDayOfWeek(2026, 12, 25) == 5) && (RtcDayOfWeek(2000, 1, 1) == 6)))) { DelSafePanic("RtcDayOfWeek check failed", "kernel", 1886); } } while (0);
+    do { if (!(((dt.year >= 2020) && (dt.year <= 2099)))) { DelSafePanic("RTC year out of expected range", "kernel", 1889); } } while (0);
+    do { if (!(((dt.month >= 1) && (dt.month <= 12)))) { DelSafePanic("RTC month out of range", "kernel", 1890); } } while (0);
+    do { if (!(((dt.day >= 1) && (dt.day <= 31)))) { DelSafePanic("RTC day out of range", "kernel", 1891); } } while (0);
+    do { if (!((((dt.hour <= 23) && (dt.minute <= 59)) && (dt.second <= 59)))) { DelSafePanic("RTC time out of range", "kernel", 1892); } } while (0);
+    do { if (!((dt.weekday <= 6))) { DelSafePanic("RTC weekday out of range", "kernel", 1893); } } while (0);
+    do { if (!((((RtcIsLeapYear(2024) && (!RtcIsLeapYear(2025))) && RtcIsLeapYear(2000)) && (!RtcIsLeapYear(1900))))) { DelSafePanic("RtcIsLeapYear check failed", "kernel", 1895); } } while (0);
+    do { if (!(((RtcDaysInMonth(2024, 2) == 29) && (RtcDaysInMonth(2025, 2) == 28)))) { DelSafePanic("RtcDaysInMonth February check failed", "kernel", 1897); } } while (0);
+    do { if (!(((RtcDayOfWeek(2026, 12, 25) == 5) && (RtcDayOfWeek(2000, 1, 1) == 6)))) { DelSafePanic("RtcDayOfWeek check failed", "kernel", 1899); } } while (0);
     RtcSetTzOffset((-3));
-    do { if (!((RtcGetTzOffset() == (-3)))) { DelSafePanic("RtcSetTzOffset(-3) failed", "kernel", 1891); } } while (0);
+    do { if (!((RtcGetTzOffset() == (-3)))) { DelSafePanic("RtcSetTzOffset(-3) failed", "kernel", 1904); } } while (0);
     RtcSetTzOffset(0);
-    do { if (!((RtcGetTzOffset() == 0))) { DelSafePanic("RtcSetTzOffset(0) failed", "kernel", 1893); } } while (0);
+    do { if (!((RtcGetTzOffset() == 0))) { DelSafePanic("RtcSetTzOffset(0) failed", "kernel", 1906); } } while (0);
     cmdLen = 0;
     VfsFillTestName(((DelSafeSpan_UInt8){ &((cmdBuf)[0]), (size_t)24 }), "cal 2 2024");
     cmdLen = 10;
@@ -1849,7 +1889,7 @@ static void RunPhase28SelfTests(void) {
     {
         outLen = ShellExecCaptured(((uintptr_t)((&(cmdBuf[0])))), cmdLen, ((uintptr_t)((&(outBuf[0])))), 512);
     }
-    do { if (!((StrBufContainsCStr(((DelSafeSpan_UInt8){ &((outBuf)[0]), (size_t)512 }), outLen, "February 2024") && StrBufContainsCStr(((DelSafeSpan_UInt8){ &((outBuf)[0]), (size_t)512 }), outLen, "29")))) { DelSafePanic("Shell 'cal 2 2024' output mismatch", "kernel", 1902); } } while (0);
+    do { if (!((StrBufContainsCStr(((DelSafeSpan_UInt8){ &((outBuf)[0]), (size_t)512 }), outLen, "February 2024") && StrBufContainsCStr(((DelSafeSpan_UInt8){ &((outBuf)[0]), (size_t)512 }), outLen, "29")))) { DelSafePanic("Shell 'cal 2 2024' output mismatch", "kernel", 1915); } } while (0);
     FbSetDoubleBuffer(true);
     WmInit();
     // unsafe block
@@ -1858,28 +1898,28 @@ static void RunPhase28SelfTests(void) {
     }
     WmHandleMouseEvent(612, 466, MOUSE_BTN_LEFT);
     WmHandleMouseEvent(612, 466, 0);
-    do { if (!((((WmGetWindowCount() == 1) && (CalendarGetViewYear() == ((int32_t)(dt.year)))) && (CalendarGetViewMonth() == ((int32_t)(dt.month)))))) { DelSafePanic("Taskbar clock did not open GUI Calendar on current month", "kernel", 1915); } } while (0);
+    do { if (!((((WmGetWindowCount() == 1) && (CalendarGetViewYear() == ((int32_t)(dt.year)))) && (CalendarGetViewMonth() == ((int32_t)(dt.month)))))) { DelSafePanic("Taskbar clock did not open GUI Calendar on current month", "kernel", 1928); } } while (0);
     expNextMon = (((int32_t)(dt.month)) + 1);
     if ((expNextMon > 12)) {
         expNextMon = 1;
     }
     WmHandleMouseEvent(598, 184, MOUSE_BTN_LEFT);
     WmHandleMouseEvent(598, 184, 0);
-    do { if (!((CalendarGetViewMonth() == expNextMon))) { DelSafePanic("Calendar [>] next month button failed", "kernel", 1925); } } while (0);
+    do { if (!((CalendarGetViewMonth() == expNextMon))) { DelSafePanic("Calendar [>] next month button failed", "kernel", 1938); } } while (0);
     WmHandleMouseEvent(344, 184, MOUSE_BTN_LEFT);
     WmHandleMouseEvent(344, 184, 0);
-    do { if (!((CalendarGetViewMonth() == ((int32_t)(dt.month))))) { DelSafePanic("Calendar [<] prev month button failed", "kernel", 1929); } } while (0);
+    do { if (!((CalendarGetViewMonth() == ((int32_t)(dt.month))))) { DelSafePanic("Calendar [<] prev month button failed", "kernel", 1942); } } while (0);
     WmHandleMouseEvent(594, 414, MOUSE_BTN_LEFT);
     WmHandleMouseEvent(594, 414, 0);
-    do { if (!((RtcGetTzOffset() == 1))) { DelSafePanic("Calendar [+1h] button failed", "kernel", 1933); } } while (0);
+    do { if (!((RtcGetTzOffset() == 1))) { DelSafePanic("Calendar [+1h] button failed", "kernel", 1946); } } while (0);
     WmHandleMouseEvent(554, 414, MOUSE_BTN_LEFT);
     WmHandleMouseEvent(554, 414, 0);
-    do { if (!((RtcGetTzOffset() == 0))) { DelSafePanic("Calendar [-1h] button failed", "kernel", 1937); } } while (0);
+    do { if (!((RtcGetTzOffset() == 0))) { DelSafePanic("Calendar [-1h] button failed", "kernel", 1950); } } while (0);
     WmRenderFrame();
-    do { if (!((WmGetFrameCount() >= 1))) { DelSafePanic("Phase 28 Calendar frame render failed", "kernel", 1940); } } while (0);
+    do { if (!((WmGetFrameCount() >= 1))) { DelSafePanic("Phase 28 Calendar frame render failed", "kernel", 1953); } } while (0);
     WmHandleMouseEvent(612, 466, MOUSE_BTN_LEFT);
     WmHandleMouseEvent(612, 466, 0);
-    do { if (!((WmGetWindowCount() == 0))) { DelSafePanic("Taskbar clock did not close GUI Calendar", "kernel", 1945); } } while (0);
+    do { if (!((WmGetWindowCount() == 0))) { DelSafePanic("Taskbar clock did not close GUI Calendar", "kernel", 1958); } } while (0);
     RtcSetTzOffset(0);
     FbSetDoubleBuffer(false);
     ConsoleClear();
@@ -1896,17 +1936,17 @@ static void RunPhase29SelfTests(void) {
     SettingsSetTheme(THEME_EMERALD);
     SettingsSetGridEnabled(false);
     RtcSetTzOffset((-3));
-    do { if (!(SettingsSaveConfig())) { DelSafePanic("SettingsSaveConfig failed", "kernel", 1966); } } while (0);
+    do { if (!(SettingsSaveConfig())) { DelSafePanic("SettingsSaveConfig failed", "kernel", 1979); } } while (0);
     VfsFillTestName(((DelSafeSpan_UInt8){ &((cfgPath)[0]), (size_t)24 }), "sys/config.ini");
-    do { if (!((VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((cfgPath)[0]), (size_t)24 }), (int64_t)(0), (int64_t)(14), "kernel", 1969)) >= 0))) { DelSafePanic("sys/config.ini not created on SafiraFS v2", "kernel", 1969); } } while (0);
+    do { if (!((VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((cfgPath)[0]), (size_t)24 }), (int64_t)(0), (int64_t)(14), "kernel", 1982)) >= 0))) { DelSafePanic("sys/config.ini not created on SafiraFS v2", "kernel", 1982); } } while (0);
     SettingsInit();
     RtcSetTzOffset(0);
-    do { if (!((((SettingsGetThemeId() == THEME_SAPPHIRE) && SettingsIsGridEnabled()) && (RtcGetTzOffset() == 0)))) { DelSafePanic("Failed to reset defaults before load", "kernel", 1975); } } while (0);
-    do { if (!(SettingsLoadConfig())) { DelSafePanic("SettingsLoadConfig failed", "kernel", 1977); } } while (0);
-    do { if (!((((SettingsGetThemeId() == THEME_EMERALD) && (!SettingsIsGridEnabled())) && (RtcGetTzOffset() == (-3))))) { DelSafePanic("SettingsLoadConfig did not restore saved values", "kernel", 1978); } } while (0);
+    do { if (!((((SettingsGetThemeId() == THEME_SAPPHIRE) && SettingsIsGridEnabled()) && (RtcGetTzOffset() == 0)))) { DelSafePanic("Failed to reset defaults before load", "kernel", 1988); } } while (0);
+    do { if (!(SettingsLoadConfig())) { DelSafePanic("SettingsLoadConfig failed", "kernel", 1990); } } while (0);
+    do { if (!((((SettingsGetThemeId() == THEME_EMERALD) && (!SettingsIsGridEnabled())) && (RtcGetTzOffset() == (-3))))) { DelSafePanic("SettingsLoadConfig did not restore saved values", "kernel", 1991); } } while (0);
     VfsFillTestName(((DelSafeSpan_UInt8){ &((sysDir)[0]), (size_t)8 }), "sys");
-    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((cfgPath)[0]), (size_t)24 }), (int64_t)(0), (int64_t)(14), "kernel", 1983)))) { DelSafePanic("Failed to remove sys/config.ini", "kernel", 1983); } } while (0);
-    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((sysDir)[0]), (size_t)8 }), (int64_t)(0), (int64_t)(3), "kernel", 1984)))) { DelSafePanic("Failed to remove empty sys dir", "kernel", 1984); } } while (0);
+    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((cfgPath)[0]), (size_t)24 }), (int64_t)(0), (int64_t)(14), "kernel", 1996)))) { DelSafePanic("Failed to remove sys/config.ini", "kernel", 1996); } } while (0);
+    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((sysDir)[0]), (size_t)8 }), (int64_t)(0), (int64_t)(3), "kernel", 1997)))) { DelSafePanic("Failed to remove empty sys dir", "kernel", 1997); } } while (0);
     SettingsInit();
     RtcSetTzOffset(0);
     FbSetDoubleBuffer(true);
@@ -1915,31 +1955,31 @@ static void RunPhase29SelfTests(void) {
     IdeNewTemplate();
     WmHandleKey(((char)(3)));
     cLen = ClipboardGet(((DelSafeSpan_UInt8){ &((clipBuf)[0]), (size_t)64 }));
-    do { if (!((((cLen == 15) && (clipBuf[0] == 109)) && (clipBuf[14] == 59)))) { DelSafePanic("IDE Ctrl+C clipboard copy mismatch", "kernel", 1995); } } while (0);
+    do { if (!((((cLen == 15) && (clipBuf[0] == 109)) && (clipBuf[14] == 59)))) { DelSafePanic("IDE Ctrl+C clipboard copy mismatch", "kernel", 2008); } } while (0);
     linesBeforeCut = IdeGetLineCount();
     WmHandleKey(((char)(24)));
-    do { if (!((IdeGetLineCount() == (linesBeforeCut - 1)))) { DelSafePanic("IDE Ctrl+X did not remove line", "kernel", 2000); } } while (0);
+    do { if (!((IdeGetLineCount() == (linesBeforeCut - 1)))) { DelSafePanic("IDE Ctrl+X did not remove line", "kernel", 2013); } } while (0);
     wTerm = WmOpenApp(WM_APP_TERMINAL);
     WmFocusWindow(wTerm);
     WmHandleKey(((char)(22)));
     WmHandleKey(((char)(3)));
     cLen = ClipboardGet(((DelSafeSpan_UInt8){ &((clipBuf)[0]), (size_t)64 }));
-    do { if (!(((cLen == 15) && (clipBuf[0] == 109)))) { DelSafePanic("Terminal Ctrl+V/Ctrl+C roundtrip failed", "kernel", 2007); } } while (0);
+    do { if (!(((cLen == 15) && (clipBuf[0] == 109)))) { DelSafePanic("Terminal Ctrl+V/Ctrl+C roundtrip failed", "kernel", 2020); } } while (0);
     WmInit();
     WmHandleMouseEvent(220, 120, MOUSE_BTN_RIGHT);
     WmHandleMouseEvent(220, 120, 0);
-    do { if (!((WmIsContextMenuOpen() && (WmGetContextMenuKind() == WM_CTX_DESKTOP)))) { DelSafePanic("Right-click on desktop did not open desktop context menu", "kernel", 2013); } } while (0);
+    do { if (!((WmIsContextMenuOpen() && (WmGetContextMenuKind() == WM_CTX_DESKTOP)))) { DelSafePanic("Right-click on desktop did not open desktop context menu", "kernel", 2026); } } while (0);
     WmHandleMouseEvent(240, 154, MOUSE_BTN_LEFT);
     WmHandleMouseEvent(240, 154, 0);
-    do { if (!(((!WmIsContextMenuOpen()) && (WmGetWindowCount() == 1)))) { DelSafePanic("Desktop context menu 'DelSafe IDE' failed", "kernel", 2019); } } while (0);
+    do { if (!(((!WmIsContextMenuOpen()) && (WmGetWindowCount() == 1)))) { DelSafePanic("Desktop context menu 'DelSafe IDE' failed", "kernel", 2032); } } while (0);
     ClipboardClear();
     WmHandleMouseEvent(220, 140, MOUSE_BTN_RIGHT);
     WmHandleMouseEvent(220, 140, 0);
-    do { if (!((WmIsContextMenuOpen() && (WmGetContextMenuKind() == WM_CTX_IDE)))) { DelSafePanic("Right-click inside IDE did not open IDE context menu", "kernel", 2026); } } while (0);
+    do { if (!((WmIsContextMenuOpen() && (WmGetContextMenuKind() == WM_CTX_IDE)))) { DelSafePanic("Right-click inside IDE did not open IDE context menu", "kernel", 2039); } } while (0);
     WmRenderFrame();
     WmHandleMouseEvent(240, 154, MOUSE_BTN_LEFT);
     WmHandleMouseEvent(240, 154, 0);
-    do { if (!(((!WmIsContextMenuOpen()) && (ClipboardGetLen() > 0)))) { DelSafePanic("IDE context menu 'Copy Line' failed", "kernel", 2032); } } while (0);
+    do { if (!(((!WmIsContextMenuOpen()) && (ClipboardGetLen() > 0)))) { DelSafePanic("IDE context menu 'Copy Line' failed", "kernel", 2045); } } while (0);
     FbSetDoubleBuffer(false);
     ConsoleClear();
 }
@@ -1952,50 +1992,50 @@ static void RunPhase30SelfTests(void) {
     FbSetDoubleBuffer(true);
     WmInit();
     wCalc = WmOpenApp(WM_APP_CALC);
-    do { if (!(((wCalc >= 0) && (WmGetWindowCount() == 1)))) { DelSafePanic("Failed to open Calculator", "kernel", 2051); } } while (0);
+    do { if (!(((wCalc >= 0) && (WmGetWindowCount() == 1)))) { DelSafePanic("Failed to open Calculator", "kernel", 2064); } } while (0);
     WmTypeString("12*7=");
-    do { if (!(((CalcGetValue() == 84) && (!CalcHasError())))) { DelSafePanic("Calculator 12*7=84 failed", "kernel", 2053); } } while (0);
+    do { if (!(((CalcGetValue() == 84) && (!CalcHasError())))) { DelSafePanic("Calculator 12*7=84 failed", "kernel", 2066); } } while (0);
     WmHandleMouseEvent(350, 336, MOUSE_BTN_LEFT);
     WmHandleMouseEvent(350, 336, 0);
     WmHandleMouseEvent(240, 250, MOUSE_BTN_LEFT);
     WmHandleMouseEvent(240, 250, 0);
     WmHandleMouseEvent(295, 336, MOUSE_BTN_LEFT);
     WmHandleMouseEvent(295, 336, 0);
-    do { if (!(((CalcGetValue() == 89) && (!CalcHasError())))) { DelSafePanic("Calculator keypad +5=89 failed", "kernel", 2062); } } while (0);
+    do { if (!(((CalcGetValue() == 89) && (!CalcHasError())))) { DelSafePanic("Calculator keypad +5=89 failed", "kernel", 2075); } } while (0);
     WmHandleKey('h');
-    do { if (!(CalcIsHexMode())) { DelSafePanic("Calculator HEX toggle failed", "kernel", 2065); } } while (0);
+    do { if (!(CalcIsHexMode())) { DelSafePanic("Calculator HEX toggle failed", "kernel", 2078); } } while (0);
     ClipboardClear();
     WmHandleKey(((char)(3)));
-    do { if (!((ClipboardGetLen() > 0))) { DelSafePanic("Calculator Ctrl+C clipboard copy failed", "kernel", 2068); } } while (0);
+    do { if (!((ClipboardGetLen() > 0))) { DelSafePanic("Calculator Ctrl+C clipboard copy failed", "kernel", 2081); } } while (0);
     WmTypeString("/0=");
-    do { if (!(CalcHasError())) { DelSafePanic("Calculator divide-by-zero did not set error", "kernel", 2071); } } while (0);
+    do { if (!(CalcHasError())) { DelSafePanic("Calculator divide-by-zero did not set error", "kernel", 2084); } } while (0);
     WmHandleMouseEvent(185, 165, MOUSE_BTN_LEFT);
     WmHandleMouseEvent(185, 165, 0);
-    do { if (!(((!CalcHasError()) && (CalcGetValue() == 0)))) { DelSafePanic("Calculator clear failed", "kernel", 2075); } } while (0);
+    do { if (!(((!CalcHasError()) && (CalcGetValue() == 0)))) { DelSafePanic("Calculator clear failed", "kernel", 2088); } } while (0);
     WmRenderFrame();
     wTm = WmOpenApp(WM_APP_TASKMGR);
-    do { if (!((wTm >= 0))) { DelSafePanic("Failed to open Task Manager", "kernel", 2080); } } while (0);
+    do { if (!((wTm >= 0))) { DelSafePanic("Failed to open Task Manager", "kernel", 2093); } } while (0);
     WmRenderFrame();
-    do { if (!((TaskMgrGetVisibleCount() >= 1))) { DelSafePanic("Task Manager visible count should be >= 1", "kernel", 2082); } } while (0);
-    do { if (!((!SchedKillTask(0)))) { DelSafePanic("SchedKillTask must refuse idle task 0", "kernel", 2083); } } while (0);
-    do { if (!((!SchedKillTask(SchedGetCurrentId())))) { DelSafePanic("SchedKillTask must refuse current task", "kernel", 2084); } } while (0);
+    do { if (!((TaskMgrGetVisibleCount() >= 1))) { DelSafePanic("Task Manager visible count should be >= 1", "kernel", 2095); } } while (0);
+    do { if (!((!SchedKillTask(0)))) { DelSafePanic("SchedKillTask must refuse idle task 0", "kernel", 2096); } } while (0);
+    do { if (!((!SchedKillTask(SchedGetCurrentId())))) { DelSafePanic("SchedKillTask must refuse current task", "kernel", 2097); } } while (0);
     wNotes = WmOpenApp(WM_APP_NOTES);
-    do { if (!((wNotes >= 0))) { DelSafePanic("Failed to open Notes", "kernel", 2088); } } while (0);
+    do { if (!((wNotes >= 0))) { DelSafePanic("Failed to open Notes", "kernel", 2101); } } while (0);
     NotesClear();
     WmTypeString("Safira Notes OK");
-    do { if (!((NotesIsDirty() && NotesLineStartsWith(0, "Safira Notes OK")))) { DelSafePanic("Notes typing failed", "kernel", 2091); } } while (0);
+    do { if (!((NotesIsDirty() && NotesLineStartsWith(0, "Safira Notes OK")))) { DelSafePanic("Notes typing failed", "kernel", 2104); } } while (0);
     WmHandleMouseEvent(210, 86, MOUSE_BTN_LEFT);
     WmHandleMouseEvent(210, 86, 0);
-    do { if (!((!NotesIsDirty()))) { DelSafePanic("Notes [Save] button did not clear dirty flag", "kernel", 2096); } } while (0);
+    do { if (!((!NotesIsDirty()))) { DelSafePanic("Notes [Save] button did not clear dirty flag", "kernel", 2109); } } while (0);
     VfsFillTestName(((DelSafeSpan_UInt8){ &((notePath)[0]), (size_t)16 }), "notes.txt");
-    do { if (!((VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((notePath)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(9), "kernel", 2099)) >= 0))) { DelSafePanic("notes.txt not created on SafiraFS v2", "kernel", 2099); } } while (0);
+    do { if (!((VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((notePath)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(9), "kernel", 2112)) >= 0))) { DelSafePanic("notes.txt not created on SafiraFS v2", "kernel", 2112); } } while (0);
     NotesClear();
-    do { if (!((!NotesLineStartsWith(0, "Safira Notes OK")))) { DelSafePanic("NotesClear failed", "kernel", 2103); } } while (0);
+    do { if (!((!NotesLineStartsWith(0, "Safira Notes OK")))) { DelSafePanic("NotesClear failed", "kernel", 2116); } } while (0);
     WmHandleMouseEvent(148, 86, MOUSE_BTN_LEFT);
     WmHandleMouseEvent(148, 86, 0);
-    do { if (!((NotesLineStartsWith(0, "Safira Notes OK") && (!NotesIsDirty())))) { DelSafePanic("Notes [Load] button failed to restore notes.txt", "kernel", 2108); } } while (0);
+    do { if (!((NotesLineStartsWith(0, "Safira Notes OK") && (!NotesIsDirty())))) { DelSafePanic("Notes [Load] button failed to restore notes.txt", "kernel", 2121); } } while (0);
     WmRenderFrame();
-    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((notePath)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(9), "kernel", 2113)))) { DelSafePanic("Failed to remove temporary notes.txt", "kernel", 2113); } } while (0);
+    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((notePath)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(9), "kernel", 2126)))) { DelSafePanic("Failed to remove temporary notes.txt", "kernel", 2126); } } while (0);
     FbSetDoubleBuffer(false);
     ConsoleClear();
 }
@@ -2015,34 +2055,34 @@ static void RunPhase31SelfTests(void) {
     VfsFillTestName(((DelSafeSpan_UInt8){ &((ccArgs)[0]), (size_t)32 }), "asm_demo.dels asm_demo.elf");
     VfsFillTestName(((DelSafeSpan_UInt8){ &((outName)[0]), (size_t)16 }), "asm_demo.elf");
     SchedSetPreempt(true);
-    tid = Elf64SpawnFromVfsWithArgs(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((ccName)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(10), "kernel", 2141), DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((ccArgs)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(26), "kernel", 2142));
-    do { if (!((tid > 0))) { DelSafePanic("Failed to spawn delscc.elf v2 for asm_demo.dels", "kernel", 2144); } } while (0);
+    tid = Elf64SpawnFromVfsWithArgs(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((ccName)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(10), "kernel", 2154), DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((ccArgs)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(26), "kernel", 2155));
+    do { if (!((tid > 0))) { DelSafePanic("Failed to spawn delscc.elf v2 for asm_demo.dels", "kernel", 2157); } } while (0);
     guard = 0;
     while (((SchedGetTaskState(tid) != TASK_FINISHED) && (guard < 1600))) {
         HaltCpu();
         guard = (guard + 1);
     }
     SchedSetPreempt(false);
-    do { if (!((SchedGetTaskState(tid) == TASK_FINISHED))) { DelSafePanic("delscc.elf v2 did not finish", "kernel", 2153); } } while (0);
-    do { if (!((SchedGetTaskExitCode(tid) == 0))) { DelSafePanic("delscc.elf v2 failed to compile asm_demo.dels", "kernel", 2154); } } while (0);
-    do { if (!((SchedReapFinished() == 1))) { DelSafePanic("SchedReapFinished did not reap delscc.elf v2", "kernel", 2155); } } while (0);
-    nodeIdx = VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((outName)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(12), "kernel", 2157));
-    do { if (!(((nodeIdx >= 0) && (VfsGetNodeSize(nodeIdx) >= 120)))) { DelSafePanic("asm_demo.elf was not created", "kernel", 2158); } } while (0);
+    do { if (!((SchedGetTaskState(tid) == TASK_FINISHED))) { DelSafePanic("delscc.elf v2 did not finish", "kernel", 2166); } } while (0);
+    do { if (!((SchedGetTaskExitCode(tid) == 0))) { DelSafePanic("delscc.elf v2 failed to compile asm_demo.dels", "kernel", 2167); } } while (0);
+    do { if (!((SchedReapFinished() == 1))) { DelSafePanic("SchedReapFinished did not reap delscc.elf v2", "kernel", 2168); } } while (0);
+    nodeIdx = VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((outName)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(12), "kernel", 2170));
+    do { if (!(((nodeIdx >= 0) && (VfsGetNodeSize(nodeIdx) >= 120)))) { DelSafePanic("asm_demo.elf was not created", "kernel", 2171); } } while (0);
     SchedSetPreempt(true);
-    tid = Elf64SpawnFromVfs(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((outName)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(12), "kernel", 2162));
-    do { if (!((tid > 0))) { DelSafePanic("Failed to spawn asm_demo.elf", "kernel", 2163); } } while (0);
+    tid = Elf64SpawnFromVfs(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((outName)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(12), "kernel", 2175));
+    do { if (!((tid > 0))) { DelSafePanic("Failed to spawn asm_demo.elf", "kernel", 2176); } } while (0);
     guard = 0;
     while (((SchedGetTaskState(tid) != TASK_FINISHED) && (guard < 800))) {
         HaltCpu();
         guard = (guard + 1);
     }
     SchedSetPreempt(false);
-    do { if (!((SchedGetTaskState(tid) == TASK_FINISHED))) { DelSafePanic("asm_demo.elf did not exit cleanly", "kernel", 2172); } } while (0);
-    do { if (!((SchedGetTaskExitCode(tid) == 99))) { DelSafePanic("asm_demo.elf expected exit code 99", "kernel", 2173); } } while (0);
-    do { if (!((SchedReapFinished() == 1))) { DelSafePanic("SchedReapFinished did not reap asm_demo.elf", "kernel", 2174); } } while (0);
-    do { if (!((PmmGetFreeFrames() == freeBefore))) { DelSafePanic("PMM leak after Phase 31 self-test", "kernel", 2175); } } while (0);
-    do { if (!((HeapGetUsedBytes() == heapBefore))) { DelSafePanic("Heap leak after Phase 31 self-test", "kernel", 2176); } } while (0);
-    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((outName)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(12), "kernel", 2179)))) { DelSafePanic("Failed to remove asm_demo.elf", "kernel", 2179); } } while (0);
+    do { if (!((SchedGetTaskState(tid) == TASK_FINISHED))) { DelSafePanic("asm_demo.elf did not exit cleanly", "kernel", 2185); } } while (0);
+    do { if (!((SchedGetTaskExitCode(tid) == 99))) { DelSafePanic("asm_demo.elf expected exit code 99", "kernel", 2186); } } while (0);
+    do { if (!((SchedReapFinished() == 1))) { DelSafePanic("SchedReapFinished did not reap asm_demo.elf", "kernel", 2187); } } while (0);
+    do { if (!((PmmGetFreeFrames() == freeBefore))) { DelSafePanic("PMM leak after Phase 31 self-test", "kernel", 2188); } } while (0);
+    do { if (!((HeapGetUsedBytes() == heapBefore))) { DelSafePanic("Heap leak after Phase 31 self-test", "kernel", 2189); } } while (0);
+    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((outName)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(12), "kernel", 2192)))) { DelSafePanic("Failed to remove asm_demo.elf", "kernel", 2192); } } while (0);
 }
 
 static void RunToolAndWait(const char* exeName, int32_t exeLen, const char* argsStr, int32_t argsLen, int32_t expectedExit) {
@@ -2053,17 +2093,17 @@ static void RunToolAndWait(const char* exeName, int32_t exeLen, const char* args
     VfsFillTestName(((DelSafeSpan_UInt8){ &((exeBuf)[0]), (size_t)16 }), exeName);
     VfsFillTestName(((DelSafeSpan_UInt8){ &((argBuf)[0]), (size_t)48 }), argsStr);
     SchedSetPreempt(true);
-    tid = Elf64SpawnFromVfsWithArgs(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((exeBuf)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(exeLen), "kernel", 2193), DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((argBuf)[0]), (size_t)48 }), (int64_t)(0), (int64_t)(argsLen), "kernel", 2194));
-    do { if (!((tid > 0))) { DelSafePanic("Failed to spawn toolchain binary", "kernel", 2196); } } while (0);
+    tid = Elf64SpawnFromVfsWithArgs(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((exeBuf)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(exeLen), "kernel", 2206), DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((argBuf)[0]), (size_t)48 }), (int64_t)(0), (int64_t)(argsLen), "kernel", 2207));
+    do { if (!((tid > 0))) { DelSafePanic("Failed to spawn toolchain binary", "kernel", 2209); } } while (0);
     guard = 0;
     while (((SchedGetTaskState(tid) != TASK_FINISHED) && (guard < 1600))) {
         HaltCpu();
         guard = (guard + 1);
     }
     SchedSetPreempt(false);
-    do { if (!((SchedGetTaskState(tid) == TASK_FINISHED))) { DelSafePanic("Toolchain binary did not finish", "kernel", 2203); } } while (0);
-    do { if (!((SchedGetTaskExitCode(tid) == expectedExit))) { DelSafePanic("Toolchain binary unexpected exit code", "kernel", 2204); } } while (0);
-    do { if (!((SchedReapFinished() == 1))) { DelSafePanic("SchedReapFinished failed for toolchain binary", "kernel", 2205); } } while (0);
+    do { if (!((SchedGetTaskState(tid) == TASK_FINISHED))) { DelSafePanic("Toolchain binary did not finish", "kernel", 2216); } } while (0);
+    do { if (!((SchedGetTaskExitCode(tid) == expectedExit))) { DelSafePanic("Toolchain binary unexpected exit code", "kernel", 2217); } } while (0);
+    do { if (!((SchedReapFinished() == 1))) { DelSafePanic("SchedReapFinished failed for toolchain binary", "kernel", 2218); } } while (0);
 }
 
 static void RunPhase32SelfTests(void) {
@@ -2078,16 +2118,16 @@ static void RunPhase32SelfTests(void) {
     RunToolAndWait("sasm.elf", 8, "math.s math.sobj", 16, 0);
     RunToolAndWait("slink.elf", 9, "mix.sobj math.sobj mix.elf", 26, 0);
     RunToolAndWait("mix.elf", 7, "", 0, 42);
-    do { if (!((PmmGetFreeFrames() == freeBefore))) { DelSafePanic("PMM leak after Phase 32 self-test", "kernel", 2228); } } while (0);
-    do { if (!((HeapGetUsedBytes() == heapBefore))) { DelSafePanic("Heap leak after Phase 32 self-test", "kernel", 2229); } } while (0);
+    do { if (!((PmmGetFreeFrames() == freeBefore))) { DelSafePanic("PMM leak after Phase 32 self-test", "kernel", 2241); } } while (0);
+    do { if (!((HeapGetUsedBytes() == heapBefore))) { DelSafePanic("Heap leak after Phase 32 self-test", "kernel", 2242); } } while (0);
     VfsFillTestName(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)16 }), "hello_asm.elf");
-    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(13), "kernel", 2233)))) { DelSafePanic("Failed to remove hello_asm.elf", "kernel", 2233); } } while (0);
+    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(13), "kernel", 2246)))) { DelSafePanic("Failed to remove hello_asm.elf", "kernel", 2246); } } while (0);
     VfsFillTestName(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)16 }), "mix.sobj");
-    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(8), "kernel", 2235)))) { DelSafePanic("Failed to remove mix.sobj", "kernel", 2235); } } while (0);
+    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(8), "kernel", 2248)))) { DelSafePanic("Failed to remove mix.sobj", "kernel", 2248); } } while (0);
     VfsFillTestName(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)16 }), "math.sobj");
-    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(9), "kernel", 2237)))) { DelSafePanic("Failed to remove math.sobj", "kernel", 2237); } } while (0);
+    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(9), "kernel", 2250)))) { DelSafePanic("Failed to remove math.sobj", "kernel", 2250); } } while (0);
     VfsFillTestName(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)16 }), "mix.elf");
-    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(7), "kernel", 2239)))) { DelSafePanic("Failed to remove mix.elf", "kernel", 2239); } } while (0);
+    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(7), "kernel", 2252)))) { DelSafePanic("Failed to remove mix.elf", "kernel", 2252); } } while (0);
 }
 
 static void RunPhase33SelfTests(void) {
@@ -2097,16 +2137,16 @@ static void RunPhase33SelfTests(void) {
     freeBefore = PmmGetFreeFrames();
     heapBefore = HeapGetUsedBytes();
     SpeakerBeep(440, 20);
-    do { if (!((((SpeakerGetLastFreq() == 440) && (SpeakerGetBeepCount() >= 1)) && (!SpeakerIsActive())))) { DelSafePanic("SpeakerBeep 440 Hz failed", "kernel", 2253); } } while (0);
+    do { if (!((((SpeakerGetLastFreq() == 440) && (SpeakerGetBeepCount() >= 1)) && (!SpeakerIsActive())))) { DelSafePanic("SpeakerBeep 440 Hz failed", "kernel", 2266); } } while (0);
     RunToolAndWait("snake.elf", 9, "--demo", 6, 0);
     guard = 0;
     while ((SpeakerIsActive() && (guard < 200))) {
         HaltCpu();
         guard = (guard + 1);
     }
-    do { if (!((((SpeakerGetBeepCount() >= 2) && (SpeakerGetLastFreq() == 880)) && (!SpeakerIsActive())))) { DelSafePanic("Snake SYS_BEEP 880 Hz verification failed", "kernel", 2263); } } while (0);
-    do { if (!((PmmGetFreeFrames() == freeBefore))) { DelSafePanic("PMM leak after Phase 33 self-test", "kernel", 2265); } } while (0);
-    do { if (!((HeapGetUsedBytes() == heapBefore))) { DelSafePanic("Heap leak after Phase 33 self-test", "kernel", 2266); } } while (0);
+    do { if (!((((SpeakerGetBeepCount() >= 2) && (SpeakerGetLastFreq() == 880)) && (!SpeakerIsActive())))) { DelSafePanic("Snake SYS_BEEP 880 Hz verification failed", "kernel", 2276); } } while (0);
+    do { if (!((PmmGetFreeFrames() == freeBefore))) { DelSafePanic("PMM leak after Phase 33 self-test", "kernel", 2278); } } while (0);
+    do { if (!((HeapGetUsedBytes() == heapBefore))) { DelSafePanic("Heap leak after Phase 33 self-test", "kernel", 2279); } } while (0);
     ConsoleClear();
 }
 
@@ -2119,8 +2159,8 @@ static void RunPhase34SelfTests(void) {
     FbSetDoubleBuffer(true);
     WmInit();
     wWeb = WmOpenApp(WM_APP_BROWSER);
-    do { if (!(((wWeb >= 0) && (WmGetWindowCount() == 1)))) { DelSafePanic("Failed to open Safira Web", "kernel", 2284); } } while (0);
-    do { if (!(((BrowserGetLineCount() >= 4) && BrowserGetTitleStartsWith("Safira Web")))) { DelSafePanic("Browser about:safira home page failed", "kernel", 2285); } } while (0);
+    do { if (!(((wWeb >= 0) && (WmGetWindowCount() == 1)))) { DelSafePanic("Failed to open Safira Web", "kernel", 2297); } } while (0);
+    do { if (!(((BrowserGetLineCount() >= 4) && BrowserGetTitleStartsWith("Safira Web")))) { DelSafePanic("Browser about:safira home page failed", "kernel", 2298); } } while (0);
     htmlLen = 0;
     // unsafe block
     {
@@ -2129,23 +2169,23 @@ static void RunPhase34SelfTests(void) {
         WriteSrcChunk(((DelSafeSpan_UInt8){ &((htmlBuf)[0]), (size_t)192 }), (&(htmlLen)), "<body><h1>Hello v4.0</h1><p>TCP &amp; HTTP OK</p></body></html>");
         BrowserLoadHtmlBuffer(((uintptr_t)((&(htmlBuf[0])))), htmlLen);
     }
-    do { if (!(BrowserGetTitleStartsWith("Safira Test"))) { DelSafePanic("Browser <title> parsing failed", "kernel", 2296); } } while (0);
-    do { if (!(BrowserContainsText("Hello v4.0"))) { DelSafePanic("Browser <h1> text rendering failed", "kernel", 2297); } } while (0);
-    do { if (!(BrowserContainsText("TCP & HTTP OK"))) { DelSafePanic("Browser &amp; entity decoding failed", "kernel", 2298); } } while (0);
+    do { if (!(BrowserGetTitleStartsWith("Safira Test"))) { DelSafePanic("Browser <title> parsing failed", "kernel", 2309); } } while (0);
+    do { if (!(BrowserContainsText("Hello v4.0"))) { DelSafePanic("Browser <h1> text rendering failed", "kernel", 2310); } } while (0);
+    do { if (!(BrowserContainsText("TCP & HTTP OK"))) { DelSafePanic("Browser &amp; entity decoding failed", "kernel", 2311); } } while (0);
     WmRenderFrame();
     WmHandleMouseEvent(492, 60, MOUSE_BTN_LEFT);
     WmHandleMouseEvent(492, 60, 0);
-    do { if (!(BrowserGetTitleStartsWith("Safira Web"))) { DelSafePanic("Browser [Home] button failed", "kernel", 2304); } } while (0);
+    do { if (!(BrowserGetTitleStartsWith("Safira Web"))) { DelSafePanic("Browser [Home] button failed", "kernel", 2317); } } while (0);
     SettingsInit();
     SettingsSetBootGui(true);
-    do { if (!(SettingsSaveConfig())) { DelSafePanic("Failed to save boot_gui=1", "kernel", 2309); } } while (0);
+    do { if (!(SettingsSaveConfig())) { DelSafePanic("Failed to save boot_gui=1", "kernel", 2322); } } while (0);
     SettingsInit();
-    do { if (!((!SettingsIsBootGuiEnabled()))) { DelSafePanic("Failed to reset boot_gui default", "kernel", 2311); } } while (0);
-    do { if (!((SettingsLoadConfig() && SettingsIsBootGuiEnabled()))) { DelSafePanic("SettingsLoadConfig did not restore boot_gui=1", "kernel", 2312); } } while (0);
+    do { if (!((!SettingsIsBootGuiEnabled()))) { DelSafePanic("Failed to reset boot_gui default", "kernel", 2324); } } while (0);
+    do { if (!((SettingsLoadConfig() && SettingsIsBootGuiEnabled()))) { DelSafePanic("SettingsLoadConfig did not restore boot_gui=1", "kernel", 2325); } } while (0);
     VfsFillTestName(((DelSafeSpan_UInt8){ &((cfgPath)[0]), (size_t)24 }), "sys/config.ini");
     VfsFillTestName(((DelSafeSpan_UInt8){ &((sysDir)[0]), (size_t)8 }), "sys");
-    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((cfgPath)[0]), (size_t)24 }), (int64_t)(0), (int64_t)(14), "kernel", 2318)))) { DelSafePanic("Failed to remove sys/config.ini", "kernel", 2318); } } while (0);
-    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((sysDir)[0]), (size_t)8 }), (int64_t)(0), (int64_t)(3), "kernel", 2319)))) { DelSafePanic("Failed to remove empty sys dir", "kernel", 2319); } } while (0);
+    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((cfgPath)[0]), (size_t)24 }), (int64_t)(0), (int64_t)(14), "kernel", 2331)))) { DelSafePanic("Failed to remove sys/config.ini", "kernel", 2331); } } while (0);
+    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((sysDir)[0]), (size_t)8 }), (int64_t)(0), (int64_t)(3), "kernel", 2332)))) { DelSafePanic("Failed to remove empty sys dir", "kernel", 2332); } } while (0);
     SettingsInit();
     FbSetDoubleBuffer(false);
     ConsoleClear();
@@ -2157,26 +2197,26 @@ static void RunPhase35SelfTests(void) {
     FbSetDoubleBuffer(true);
     WmInit();
     wImg = WmOpenApp(WM_APP_IMGVIEW);
-    do { if (!((((((wImg >= 0) && (ImgViewGetWidth() == 32)) && (ImgViewGetHeight() == 32)) && (ImgViewGetFormat() == IMG_FMT_BMP24)) && (ImgViewGetPixel(16, 16) != 0x000B1B34)))) { DelSafePanic("Image Viewer failed to decode logo.bmp", "kernel", 2336); } } while (0);
+    do { if (!((((((wImg >= 0) && (ImgViewGetWidth() == 32)) && (ImgViewGetHeight() == 32)) && (ImgViewGetFormat() == IMG_FMT_BMP24)) && (ImgViewGetPixel(16, 16) != 0x000B1B34)))) { DelSafePanic("Image Viewer failed to decode logo.bmp", "kernel", 2349); } } while (0);
     WmHandleMouseEvent(234, 76, MOUSE_BTN_LEFT);
     WmHandleMouseEvent(234, 76, 0);
-    do { if (!((((ImgViewGetWidth() == 16) && (ImgViewGetHeight() == 16)) && (ImgViewGetFormat() == IMG_FMT_PPM6)))) { DelSafePanic("Image Viewer failed to decode pattern.ppm", "kernel", 2343); } } while (0);
+    do { if (!((((ImgViewGetWidth() == 16) && (ImgViewGetHeight() == 16)) && (ImgViewGetFormat() == IMG_FMT_PPM6)))) { DelSafePanic("Image Viewer failed to decode pattern.ppm", "kernel", 2356); } } while (0);
     WmHandleMouseEvent(426, 76, MOUSE_BTN_LEFT);
     WmHandleMouseEvent(426, 76, 0);
-    do { if (!((ImgViewGetZoom() == 2))) { DelSafePanic("Image Viewer 2x zoom failed", "kernel", 2349); } } while (0);
+    do { if (!((ImgViewGetZoom() == 2))) { DelSafePanic("Image Viewer 2x zoom failed", "kernel", 2362); } } while (0);
     WmRenderFrame();
     wPl = WmOpenApp(WM_APP_PLAYER);
-    do { if (!(((wPl >= 0) && (PlayerGetNoteCount() == 12)))) { DelSafePanic("Music Player failed to load safira.mel", "kernel", 2354); } } while (0);
+    do { if (!(((wPl >= 0) && (PlayerGetNoteCount() == 12)))) { DelSafePanic("Music Player failed to load safira.mel", "kernel", 2367); } } while (0);
     WmHandleMouseEvent(148, 114, MOUSE_BTN_LEFT);
     WmHandleMouseEvent(148, 114, 0);
-    do { if (!(((PlayerGetState() == PLAYER_PLAYING) && (PlayerGetCurFreq() == 524)))) { DelSafePanic("Music Player [Play] failed", "kernel", 2359); } } while (0);
+    do { if (!(((PlayerGetState() == PLAYER_PLAYING) && (PlayerGetCurFreq() == 524)))) { DelSafePanic("Music Player [Play] failed", "kernel", 2372); } } while (0);
     WmRenderFrame();
     WmHandleMouseEvent(276, 114, MOUSE_BTN_LEFT);
     WmHandleMouseEvent(276, 114, 0);
-    do { if (!(((PlayerGetState() == PLAYER_STOPPED) && (!SpeakerIsActive())))) { DelSafePanic("Music Player [Stop] failed", "kernel", 2366); } } while (0);
+    do { if (!(((PlayerGetState() == PLAYER_STOPPED) && (!SpeakerIsActive())))) { DelSafePanic("Music Player [Stop] failed", "kernel", 2379); } } while (0);
     WmHandleMouseEvent(458, 114, MOUSE_BTN_LEFT);
     WmHandleMouseEvent(458, 114, 0);
-    do { if (!((PlayerGetNoteCount() == 8))) { DelSafePanic("Music Player failed to load scale.mel", "kernel", 2372); } } while (0);
+    do { if (!((PlayerGetNoteCount() == 8))) { DelSafePanic("Music Player failed to load scale.mel", "kernel", 2385); } } while (0);
     FbSetDoubleBuffer(false);
     ConsoleClear();
 }
@@ -2187,37 +2227,37 @@ static void RunPhase36SelfTests(void) {
     uintptr_t fSize;
     uintptr_t got;
     int32_t wPl;
-    do { if (!(Ac97VerifyLayout())) { DelSafePanic("Invalid Ac97BdlEntry layout", "kernel", 2387); } } while (0);
-    do { if (!(Ac97IsPresent())) { DelSafePanic("Intel AC97 PCI audio controller not detected", "kernel", 2388); } } while (0);
-    do { if (!(((Ac97GetNambar() != 0) && (Ac97GetNabmbar() != 0)))) { DelSafePanic("AC97 BAR0/BAR1 must be non-zero", "kernel", 2389); } } while (0);
+    do { if (!(Ac97VerifyLayout())) { DelSafePanic("Invalid Ac97BdlEntry layout", "kernel", 2400); } } while (0);
+    do { if (!(Ac97IsPresent())) { DelSafePanic("Intel AC97 PCI audio controller not detected", "kernel", 2401); } } while (0);
+    do { if (!(((Ac97GetNambar() != 0) && (Ac97GetNabmbar() != 0)))) { DelSafePanic("AC97 BAR0/BAR1 must be non-zero", "kernel", 2402); } } while (0);
     VfsFillTestName(((DelSafeSpan_UInt8){ &((wavPath)[0]), (size_t)16 }), "chime.wav");
-    nodeIdx = VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((wavPath)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(9), "kernel", 2393));
-    do { if (!(((nodeIdx >= 0) && (!VfsIsDir(nodeIdx))))) { DelSafePanic("chime.wav missing from InitRD", "kernel", 2394); } } while (0);
+    nodeIdx = VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((wavPath)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(9), "kernel", 2406));
+    do { if (!(((nodeIdx >= 0) && (!VfsIsDir(nodeIdx))))) { DelSafePanic("chime.wav missing from InitRD", "kernel", 2407); } } while (0);
     fSize = VfsGetNodeSize(nodeIdx);
-    do { if (!(((fSize >= 44) && (fSize <= 32768)))) { DelSafePanic("Unexpected chime.wav size", "kernel", 2396); } } while (0);
+    do { if (!(((fSize >= 44) && (fSize <= 32768)))) { DelSafePanic("Unexpected chime.wav size", "kernel", 2409); } } while (0);
     // unsafe block
     {
         got = VfsRead(nodeIdx, 0, ((uint8_t*)(uintptr_t)(((uintptr_t)((&(KernelWavTestBuf[0])))))), fSize);
-        do { if (!((got == fSize))) { DelSafePanic("Failed to read chime.wav", "kernel", 2399); } } while (0);
-        do { if (!(Ac97PlayWavBuffer(((uintptr_t)((&(KernelWavTestBuf[0])))), ((int32_t)(got))))) { DelSafePanic("Ac97PlayWavBuffer failed for chime.wav", "kernel", 2400); } } while (0);
+        do { if (!((got == fSize))) { DelSafePanic("Failed to read chime.wav", "kernel", 2412); } } while (0);
+        do { if (!(Ac97PlayWavBuffer(((uintptr_t)((&(KernelWavTestBuf[0])))), ((int32_t)(got))))) { DelSafePanic("Ac97PlayWavBuffer failed for chime.wav", "kernel", 2413); } } while (0);
     }
-    do { if (!((((Ac97GetPlayCount() >= 1) && (Ac97GetSampleRate() == 22050)) && (Ac97GetLastSamples() == 16000)))) { DelSafePanic("AC97 WAV playback metrics mismatch", "kernel", 2403); } } while (0);
+    do { if (!((((Ac97GetPlayCount() >= 1) && (Ac97GetSampleRate() == 22050)) && (Ac97GetLastSamples() == 16000)))) { DelSafePanic("AC97 WAV playback metrics mismatch", "kernel", 2416); } } while (0);
     Ac97Stop();
-    do { if (!((!Ac97IsPlaying()))) { DelSafePanic("Ac97Stop did not halt playback", "kernel", 2406); } } while (0);
+    do { if (!((!Ac97IsPlaying()))) { DelSafePanic("Ac97Stop did not halt playback", "kernel", 2419); } } while (0);
     FbSetDoubleBuffer(true);
     WmInit();
     wPl = WmOpenApp(WM_APP_PLAYER);
-    do { if (!((wPl >= 0))) { DelSafePanic("Failed to open Music Player for WAV test", "kernel", 2412); } } while (0);
+    do { if (!((wPl >= 0))) { DelSafePanic("Failed to open Music Player for WAV test", "kernel", 2425); } } while (0);
     WmHandleMouseEvent(556, 114, MOUSE_BTN_LEFT);
     WmHandleMouseEvent(556, 114, 0);
-    do { if (!((PlayerGetMode() == PLAYER_MODE_WAV))) { DelSafePanic("Music Player failed to switch to WAV mode", "kernel", 2417); } } while (0);
+    do { if (!((PlayerGetMode() == PLAYER_MODE_WAV))) { DelSafePanic("Music Player failed to switch to WAV mode", "kernel", 2430); } } while (0);
     WmHandleMouseEvent(148, 114, MOUSE_BTN_LEFT);
     WmHandleMouseEvent(148, 114, 0);
-    do { if (!(((PlayerGetState() == PLAYER_PLAYING) && (Ac97GetPlayCount() >= 2)))) { DelSafePanic("Music Player WAV [Play] failed", "kernel", 2422); } } while (0);
+    do { if (!(((PlayerGetState() == PLAYER_PLAYING) && (Ac97GetPlayCount() >= 2)))) { DelSafePanic("Music Player WAV [Play] failed", "kernel", 2435); } } while (0);
     WmRenderFrame();
     WmHandleMouseEvent(276, 114, MOUSE_BTN_LEFT);
     WmHandleMouseEvent(276, 114, 0);
-    do { if (!(((PlayerGetState() == PLAYER_STOPPED) && (!Ac97IsPlaying())))) { DelSafePanic("Music Player WAV [Stop] failed", "kernel", 2429); } } while (0);
+    do { if (!(((PlayerGetState() == PLAYER_STOPPED) && (!Ac97IsPlaying())))) { DelSafePanic("Music Player WAV [Stop] failed", "kernel", 2442); } } while (0);
     FbSetDoubleBuffer(false);
     ConsoleClear();
 }
@@ -2237,37 +2277,37 @@ static void RunPhase37SelfTests(void) {
     VfsFillTestName(((DelSafeSpan_UInt8){ &((ccArgs)[0]), (size_t)32 }), "vfs_demo.dels vfs_demo.elf");
     VfsFillTestName(((DelSafeSpan_UInt8){ &((outName)[0]), (size_t)16 }), "vfs_demo.elf");
     SchedSetPreempt(true);
-    tid = Elf64SpawnFromVfsWithArgs(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((ccName)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(10), "kernel", 2457), DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((ccArgs)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(26), "kernel", 2458));
-    do { if (!((tid > 0))) { DelSafePanic("Failed to spawn delscc.elf v3 for vfs_demo.dels", "kernel", 2460); } } while (0);
+    tid = Elf64SpawnFromVfsWithArgs(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((ccName)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(10), "kernel", 2470), DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((ccArgs)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(26), "kernel", 2471));
+    do { if (!((tid > 0))) { DelSafePanic("Failed to spawn delscc.elf v3 for vfs_demo.dels", "kernel", 2473); } } while (0);
     guard = 0;
     while (((SchedGetTaskState(tid) != TASK_FINISHED) && (guard < 2400))) {
         HaltCpu();
         guard = (guard + 1);
     }
     SchedSetPreempt(false);
-    do { if (!((SchedGetTaskState(tid) == TASK_FINISHED))) { DelSafePanic("delscc.elf v3 did not finish", "kernel", 2469); } } while (0);
-    do { if (!((SchedGetTaskExitCode(tid) == 0))) { DelSafePanic("delscc.elf v3 failed to compile vfs_demo.dels", "kernel", 2470); } } while (0);
-    do { if (!((SchedReapFinished() == 1))) { DelSafePanic("SchedReapFinished did not reap delscc.elf v3", "kernel", 2471); } } while (0);
-    nodeIdx = VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((outName)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(12), "kernel", 2473));
-    do { if (!(((nodeIdx >= 0) && (VfsGetNodeSize(nodeIdx) >= 120)))) { DelSafePanic("vfs_demo.elf was not created", "kernel", 2474); } } while (0);
+    do { if (!((SchedGetTaskState(tid) == TASK_FINISHED))) { DelSafePanic("delscc.elf v3 did not finish", "kernel", 2482); } } while (0);
+    do { if (!((SchedGetTaskExitCode(tid) == 0))) { DelSafePanic("delscc.elf v3 failed to compile vfs_demo.dels", "kernel", 2483); } } while (0);
+    do { if (!((SchedReapFinished() == 1))) { DelSafePanic("SchedReapFinished did not reap delscc.elf v3", "kernel", 2484); } } while (0);
+    nodeIdx = VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((outName)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(12), "kernel", 2486));
+    do { if (!(((nodeIdx >= 0) && (VfsGetNodeSize(nodeIdx) >= 120)))) { DelSafePanic("vfs_demo.elf was not created", "kernel", 2487); } } while (0);
     SchedSetPreempt(true);
-    tid = Elf64SpawnFromVfs(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((outName)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(12), "kernel", 2478));
-    do { if (!((tid > 0))) { DelSafePanic("Failed to spawn vfs_demo.elf", "kernel", 2479); } } while (0);
+    tid = Elf64SpawnFromVfs(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((outName)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(12), "kernel", 2491));
+    do { if (!((tid > 0))) { DelSafePanic("Failed to spawn vfs_demo.elf", "kernel", 2492); } } while (0);
     guard = 0;
     while (((SchedGetTaskState(tid) != TASK_FINISHED) && (guard < 1200))) {
         HaltCpu();
         guard = (guard + 1);
     }
     SchedSetPreempt(false);
-    do { if (!((SchedGetTaskState(tid) == TASK_FINISHED))) { DelSafePanic("vfs_demo.elf did not exit cleanly", "kernel", 2488); } } while (0);
-    do { if (!((SchedGetTaskExitCode(tid) == 37))) { DelSafePanic("vfs_demo.elf expected exit code 37", "kernel", 2489); } } while (0);
-    do { if (!((SchedReapFinished() == 1))) { DelSafePanic("SchedReapFinished did not reap vfs_demo.elf", "kernel", 2490); } } while (0);
+    do { if (!((SchedGetTaskState(tid) == TASK_FINISHED))) { DelSafePanic("vfs_demo.elf did not exit cleanly", "kernel", 2501); } } while (0);
+    do { if (!((SchedGetTaskExitCode(tid) == 37))) { DelSafePanic("vfs_demo.elf expected exit code 37", "kernel", 2502); } } while (0);
+    do { if (!((SchedReapFinished() == 1))) { DelSafePanic("SchedReapFinished did not reap vfs_demo.elf", "kernel", 2503); } } while (0);
     VfsFillTestName(((DelSafeSpan_UInt8){ &((pFile)[0]), (size_t)16 }), "p37lab/b.txt");
     VfsFillTestName(((DelSafeSpan_UInt8){ &((pDir)[0]), (size_t)16 }), "p37lab");
-    do { if (!((VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pFile)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(12), "kernel", 2495)) < 0))) { DelSafePanic("p37lab/b.txt was not unlinked", "kernel", 2495); } } while (0);
-    do { if (!((VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pDir)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(6), "kernel", 2496)) < 0))) { DelSafePanic("p37lab was not removed", "kernel", 2496); } } while (0);
-    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((outName)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(12), "kernel", 2497)))) { DelSafePanic("Failed to remove vfs_demo.elf", "kernel", 2497); } } while (0);
-    do { if (!((PmmGetFreeFrames() == freeBefore))) { DelSafePanic("PMM leak after Phase 37 self-test", "kernel", 2498); } } while (0);
+    do { if (!((VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pFile)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(12), "kernel", 2508)) < 0))) { DelSafePanic("p37lab/b.txt was not unlinked", "kernel", 2508); } } while (0);
+    do { if (!((VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pDir)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(6), "kernel", 2509)) < 0))) { DelSafePanic("p37lab was not removed", "kernel", 2509); } } while (0);
+    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((outName)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(12), "kernel", 2510)))) { DelSafePanic("Failed to remove vfs_demo.elf", "kernel", 2510); } } while (0);
+    do { if (!((PmmGetFreeFrames() == freeBefore))) { DelSafePanic("PMM leak after Phase 37 self-test", "kernel", 2511); } } while (0);
 }
 
 static void RunPhase38SelfTests(void) {
@@ -2279,43 +2319,43 @@ static void RunPhase38SelfTests(void) {
     int32_t guard;
     int32_t nodeIdx;
     uintptr_t freeBefore;
-    do { if (!(FwVerifyLayouts())) { DelSafePanic("Invalid firewall record layouts", "kernel", 2512); } } while (0);
+    do { if (!(FwVerifyLayouts())) { DelSafePanic("Invalid firewall record layouts", "kernel", 2525); } } while (0);
     freeBefore = PmmGetFreeFrames();
     VfsFillTestName(((DelSafeSpan_UInt8){ &((ccName)[0]), (size_t)16 }), "delscc.elf");
     VfsFillTestName(((DelSafeSpan_UInt8){ &((ccArgs)[0]), (size_t)32 }), "safira_fw.dels safira_fw.elf");
     VfsFillTestName(((DelSafeSpan_UInt8){ &((outName)[0]), (size_t)16 }), "safira_fw.elf");
     VfsFillTestName(((DelSafeSpan_UInt8){ &((fwArgs)[0]), (size_t)16 }), "--test");
     SchedSetPreempt(true);
-    tid = Elf64SpawnFromVfsWithArgs(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((ccName)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(10), "kernel", 2523), DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((ccArgs)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(28), "kernel", 2524));
-    do { if (!((tid > 0))) { DelSafePanic("Failed to spawn delscc.elf for safira_fw.dels", "kernel", 2526); } } while (0);
+    tid = Elf64SpawnFromVfsWithArgs(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((ccName)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(10), "kernel", 2536), DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((ccArgs)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(28), "kernel", 2537));
+    do { if (!((tid > 0))) { DelSafePanic("Failed to spawn delscc.elf for safira_fw.dels", "kernel", 2539); } } while (0);
     guard = 0;
     while (((SchedGetTaskState(tid) != TASK_FINISHED) && (guard < 2400))) {
         HaltCpu();
         guard = (guard + 1);
     }
     SchedSetPreempt(false);
-    do { if (!((SchedGetTaskState(tid) == TASK_FINISHED))) { DelSafePanic("delscc.elf did not finish compiling safira_fw.dels", "kernel", 2535); } } while (0);
-    do { if (!((SchedGetTaskExitCode(tid) == 0))) { DelSafePanic("delscc.elf failed to compile safira_fw.dels", "kernel", 2536); } } while (0);
-    do { if (!((SchedReapFinished() == 1))) { DelSafePanic("SchedReapFinished did not reap delscc.elf", "kernel", 2537); } } while (0);
-    nodeIdx = VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((outName)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(13), "kernel", 2539));
-    do { if (!(((nodeIdx >= 0) && (VfsGetNodeSize(nodeIdx) >= 120)))) { DelSafePanic("safira_fw.elf was not created", "kernel", 2540); } } while (0);
+    do { if (!((SchedGetTaskState(tid) == TASK_FINISHED))) { DelSafePanic("delscc.elf did not finish compiling safira_fw.dels", "kernel", 2548); } } while (0);
+    do { if (!((SchedGetTaskExitCode(tid) == 0))) { DelSafePanic("delscc.elf failed to compile safira_fw.dels", "kernel", 2549); } } while (0);
+    do { if (!((SchedReapFinished() == 1))) { DelSafePanic("SchedReapFinished did not reap delscc.elf", "kernel", 2550); } } while (0);
+    nodeIdx = VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((outName)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(13), "kernel", 2552));
+    do { if (!(((nodeIdx >= 0) && (VfsGetNodeSize(nodeIdx) >= 120)))) { DelSafePanic("safira_fw.elf was not created", "kernel", 2553); } } while (0);
     SchedSetPreempt(true);
-    tid = Elf64SpawnFromVfsWithArgs(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((outName)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(13), "kernel", 2545), DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((fwArgs)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(6), "kernel", 2546));
-    do { if (!((tid > 0))) { DelSafePanic("Failed to spawn safira_fw.elf", "kernel", 2548); } } while (0);
+    tid = Elf64SpawnFromVfsWithArgs(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((outName)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(13), "kernel", 2558), DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((fwArgs)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(6), "kernel", 2559));
+    do { if (!((tid > 0))) { DelSafePanic("Failed to spawn safira_fw.elf", "kernel", 2561); } } while (0);
     guard = 0;
     while (((SchedGetTaskState(tid) != TASK_FINISHED) && (guard < 2400))) {
         HaltCpu();
         guard = (guard + 1);
     }
     SchedSetPreempt(false);
-    do { if (!((SchedGetTaskState(tid) == TASK_FINISHED))) { DelSafePanic("safira_fw.elf did not exit cleanly", "kernel", 2557); } } while (0);
-    do { if (!((SchedGetTaskExitCode(tid) == 38))) { DelSafePanic("safira_fw.elf expected exit code 38", "kernel", 2558); } } while (0);
-    do { if (!((SchedReapFinished() == 1))) { DelSafePanic("SchedReapFinished did not reap safira_fw.elf", "kernel", 2559); } } while (0);
-    do { if (!((FwGetRuleCount() == 0))) { DelSafePanic("Firewall rules were not cleared", "kernel", 2562); } } while (0);
-    do { if (!((FwGetDroppedPackets() >= 2))) { DelSafePanic("Firewall did not drop expected ICMP/TCP packets", "kernel", 2563); } } while (0);
-    do { if (!((FwGetAllowedPackets() >= 2))) { DelSafePanic("Firewall did not count allowed packets", "kernel", 2564); } } while (0);
-    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((outName)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(13), "kernel", 2565)))) { DelSafePanic("Failed to remove safira_fw.elf", "kernel", 2565); } } while (0);
-    do { if (!((PmmGetFreeFrames() == freeBefore))) { DelSafePanic("PMM leak after Phase 38 self-test", "kernel", 2566); } } while (0);
+    do { if (!((SchedGetTaskState(tid) == TASK_FINISHED))) { DelSafePanic("safira_fw.elf did not exit cleanly", "kernel", 2570); } } while (0);
+    do { if (!((SchedGetTaskExitCode(tid) == 38))) { DelSafePanic("safira_fw.elf expected exit code 38", "kernel", 2571); } } while (0);
+    do { if (!((SchedReapFinished() == 1))) { DelSafePanic("SchedReapFinished did not reap safira_fw.elf", "kernel", 2572); } } while (0);
+    do { if (!((FwGetRuleCount() == 0))) { DelSafePanic("Firewall rules were not cleared", "kernel", 2575); } } while (0);
+    do { if (!((FwGetDroppedPackets() >= 2))) { DelSafePanic("Firewall did not drop expected ICMP/TCP packets", "kernel", 2576); } } while (0);
+    do { if (!((FwGetAllowedPackets() >= 2))) { DelSafePanic("Firewall did not count allowed packets", "kernel", 2577); } } while (0);
+    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((outName)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(13), "kernel", 2578)))) { DelSafePanic("Failed to remove safira_fw.elf", "kernel", 2578); } } while (0);
+    do { if (!((PmmGetFreeFrames() == freeBefore))) { DelSafePanic("PMM leak after Phase 38 self-test", "kernel", 2579); } } while (0);
 }
 
 static void RunPhase39SelfTests(void) {
@@ -2335,36 +2375,36 @@ static void RunPhase39SelfTests(void) {
     VfsFillTestName(((DelSafeSpan_UInt8){ &((outName)[0]), (size_t)16 }), "safira_web.elf");
     VfsFillTestName(((DelSafeSpan_UInt8){ &((webArgs)[0]), (size_t)16 }), "--demo");
     SchedSetPreempt(true);
-    tid = Elf64SpawnFromVfsWithArgs(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((ccName)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(10), "kernel", 2592), DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((ccArgs)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(30), "kernel", 2593));
-    do { if (!((tid > 0))) { DelSafePanic("Failed to spawn delscc.elf for safira_web.dels", "kernel", 2595); } } while (0);
+    tid = Elf64SpawnFromVfsWithArgs(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((ccName)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(10), "kernel", 2605), DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((ccArgs)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(30), "kernel", 2606));
+    do { if (!((tid > 0))) { DelSafePanic("Failed to spawn delscc.elf for safira_web.dels", "kernel", 2608); } } while (0);
     guard = 0;
     while (((SchedGetTaskState(tid) != TASK_FINISHED) && (guard < 2400))) {
         HaltCpu();
         guard = (guard + 1);
     }
     SchedSetPreempt(false);
-    do { if (!((SchedGetTaskState(tid) == TASK_FINISHED))) { DelSafePanic("delscc.elf did not finish compiling safira_web.dels", "kernel", 2604); } } while (0);
-    do { if (!((SchedGetTaskExitCode(tid) == 0))) { DelSafePanic("delscc.elf failed to compile safira_web.dels", "kernel", 2605); } } while (0);
-    do { if (!((SchedReapFinished() == 1))) { DelSafePanic("SchedReapFinished did not reap delscc.elf", "kernel", 2606); } } while (0);
-    nodeIdx = VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((outName)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(14), "kernel", 2608));
-    do { if (!(((nodeIdx >= 0) && (VfsGetNodeSize(nodeIdx) >= 120)))) { DelSafePanic("safira_web.elf was not created", "kernel", 2609); } } while (0);
+    do { if (!((SchedGetTaskState(tid) == TASK_FINISHED))) { DelSafePanic("delscc.elf did not finish compiling safira_web.dels", "kernel", 2617); } } while (0);
+    do { if (!((SchedGetTaskExitCode(tid) == 0))) { DelSafePanic("delscc.elf failed to compile safira_web.dels", "kernel", 2618); } } while (0);
+    do { if (!((SchedReapFinished() == 1))) { DelSafePanic("SchedReapFinished did not reap delscc.elf", "kernel", 2619); } } while (0);
+    nodeIdx = VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((outName)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(14), "kernel", 2621));
+    do { if (!(((nodeIdx >= 0) && (VfsGetNodeSize(nodeIdx) >= 120)))) { DelSafePanic("safira_web.elf was not created", "kernel", 2622); } } while (0);
     SchedSetPreempt(true);
-    tid = Elf64SpawnFromVfsWithArgs(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((outName)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(14), "kernel", 2614), DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((webArgs)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(6), "kernel", 2615));
-    do { if (!((tid > 0))) { DelSafePanic("Failed to spawn safira_web.elf", "kernel", 2617); } } while (0);
+    tid = Elf64SpawnFromVfsWithArgs(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((outName)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(14), "kernel", 2627), DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((webArgs)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(6), "kernel", 2628));
+    do { if (!((tid > 0))) { DelSafePanic("Failed to spawn safira_web.elf", "kernel", 2630); } } while (0);
     guard = 0;
     while (((SchedGetTaskState(tid) != TASK_FINISHED) && (guard < 1600))) {
         HaltCpu();
         guard = (guard + 1);
     }
     SchedSetPreempt(false);
-    do { if (!((SchedGetTaskState(tid) == TASK_FINISHED))) { DelSafePanic("safira_web.elf did not exit cleanly", "kernel", 2626); } } while (0);
-    do { if (!((SchedGetTaskExitCode(tid) == 39))) { DelSafePanic("safira_web.elf expected exit code 39", "kernel", 2627); } } while (0);
-    do { if (!((SchedReapFinished() == 1))) { DelSafePanic("SchedReapFinished did not reap safira_web.elf", "kernel", 2628); } } while (0);
-    do { if (!((Ac97GetPlayCount() > playsBefore))) { DelSafePanic("safira_web did not trigger AC97 audio playback", "kernel", 2630); } } while (0);
-    do { if (!((!Ac97IsPlaying()))) { DelSafePanic("safira_web did not stop AC97 playback", "kernel", 2631); } } while (0);
-    do { if (!((!FbIsDoubleBuffered()))) { DelSafePanic("safira_web did not restore framebuffer mode", "kernel", 2632); } } while (0);
-    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((outName)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(14), "kernel", 2633)))) { DelSafePanic("Failed to remove safira_web.elf", "kernel", 2633); } } while (0);
-    do { if (!((PmmGetFreeFrames() == freeBefore))) { DelSafePanic("PMM leak after Phase 39 self-test", "kernel", 2634); } } while (0);
+    do { if (!((SchedGetTaskState(tid) == TASK_FINISHED))) { DelSafePanic("safira_web.elf did not exit cleanly", "kernel", 2639); } } while (0);
+    do { if (!((SchedGetTaskExitCode(tid) == 39))) { DelSafePanic("safira_web.elf expected exit code 39", "kernel", 2640); } } while (0);
+    do { if (!((SchedReapFinished() == 1))) { DelSafePanic("SchedReapFinished did not reap safira_web.elf", "kernel", 2641); } } while (0);
+    do { if (!((Ac97GetPlayCount() > playsBefore))) { DelSafePanic("safira_web did not trigger AC97 audio playback", "kernel", 2643); } } while (0);
+    do { if (!((!Ac97IsPlaying()))) { DelSafePanic("safira_web did not stop AC97 playback", "kernel", 2644); } } while (0);
+    do { if (!((!FbIsDoubleBuffered()))) { DelSafePanic("safira_web did not restore framebuffer mode", "kernel", 2645); } } while (0);
+    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((outName)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(14), "kernel", 2646)))) { DelSafePanic("Failed to remove safira_web.elf", "kernel", 2646); } } while (0);
+    do { if (!((PmmGetFreeFrames() == freeBefore))) { DelSafePanic("PMM leak after Phase 39 self-test", "kernel", 2647); } } while (0);
 }
 
 static bool CompileAndRunHelper(const char* srcFile, const char* elfFile, const char* argsStr, int32_t expectedExit) {
@@ -2406,7 +2446,7 @@ static bool CompileAndRunHelper(const char* srcFile, const char* elfFile, const 
         cLen = (cLen + 1);
     }
     SchedSetPreempt(true);
-    tid = Elf64SpawnFromVfsWithArgs(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((ccName)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(10), "kernel", 2663), DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((ccArgs)[0]), (size_t)48 }), (int64_t)(0), (int64_t)(cLen), "kernel", 2664));
+    tid = Elf64SpawnFromVfsWithArgs(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((ccName)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(10), "kernel", 2676), DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((ccArgs)[0]), (size_t)48 }), (int64_t)(0), (int64_t)(cLen), "kernel", 2677));
     if ((tid <= 0)) {
         SchedSetPreempt(false);
         return false;
@@ -2428,9 +2468,9 @@ static bool CompileAndRunHelper(const char* srcFile, const char* elfFile, const 
     }
     SchedSetPreempt(true);
     if ((aLen > 0)) {
-        tid = Elf64SpawnFromVfsWithArgs(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((outName)[0]), (size_t)24 }), (int64_t)(0), (int64_t)(eLen), "kernel", 2680), DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((runArgs)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(aLen), "kernel", 2680));
+        tid = Elf64SpawnFromVfsWithArgs(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((outName)[0]), (size_t)24 }), (int64_t)(0), (int64_t)(eLen), "kernel", 2693), DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((runArgs)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(aLen), "kernel", 2693));
     } else {
-        tid = Elf64SpawnFromVfs(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((outName)[0]), (size_t)24 }), (int64_t)(0), (int64_t)(eLen), "kernel", 2682));
+        tid = Elf64SpawnFromVfs(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((outName)[0]), (size_t)24 }), (int64_t)(0), (int64_t)(eLen), "kernel", 2695));
     }
     if ((tid <= 0)) {
         SchedSetPreempt(false);
@@ -2469,9 +2509,9 @@ static bool RunElfOnlyHelper(const char* elfFile, const char* argsStr, int32_t e
     }
     SchedSetPreempt(true);
     if ((aLen > 0)) {
-        tid = Elf64SpawnFromVfsWithArgs(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((outName)[0]), (size_t)24 }), (int64_t)(0), (int64_t)(eLen), "kernel", 2710), DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((runArgs)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(aLen), "kernel", 2710));
+        tid = Elf64SpawnFromVfsWithArgs(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((outName)[0]), (size_t)24 }), (int64_t)(0), (int64_t)(eLen), "kernel", 2723), DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((runArgs)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(aLen), "kernel", 2723));
     } else {
-        tid = Elf64SpawnFromVfs(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((outName)[0]), (size_t)24 }), (int64_t)(0), (int64_t)(eLen), "kernel", 2712));
+        tid = Elf64SpawnFromVfs(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((outName)[0]), (size_t)24 }), (int64_t)(0), (int64_t)(eLen), "kernel", 2725));
     }
     if ((tid <= 0)) {
         SchedSetPreempt(false);
@@ -2497,66 +2537,66 @@ static void RunPhase40SelfTests(void) {
     int32_t nIdx;
     freeBefore = PmmGetFreeFrames();
     VfsFillTestName(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), "lab");
-    do { if (!((VfsCreateDir(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(3), "kernel", 2737)) >= 0))) { DelSafePanic("Failed to create lab dir", "kernel", 2737); } } while (0);
+    do { if (!((VfsCreateDir(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(3), "kernel", 2750)) >= 0))) { DelSafePanic("Failed to create lab dir", "kernel", 2750); } } while (0);
     VfsFillTestName(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), "lab/doc1.txt");
     VfsFillTestName(((DelSafeSpan_UInt8){ &((dBuf)[0]), (size_t)32 }), "Hello Safira Kernel!");
     // unsafe block
     {
-        do { if (!((VfsCreateAndWrite(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(12), "kernel", 2742), ((uint8_t*)(uintptr_t)(((uintptr_t)((&(dBuf[0])))))), 20) >= 0))) { DelSafePanic("Failed doc1", "kernel", 2742); } } while (0);
+        do { if (!((VfsCreateAndWrite(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(12), "kernel", 2755), ((uint8_t*)(uintptr_t)(((uintptr_t)((&(dBuf[0])))))), 20) >= 0))) { DelSafePanic("Failed doc1", "kernel", 2755); } } while (0);
     }
     VfsFillTestName(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), "lab/doc2.txt");
     VfsFillTestName(((DelSafeSpan_UInt8){ &((dBuf)[0]), (size_t)32 }), "Safe document two.");
     // unsafe block
     {
-        do { if (!((VfsCreateAndWrite(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(12), "kernel", 2748), ((uint8_t*)(uintptr_t)(((uintptr_t)((&(dBuf[0])))))), 18) >= 0))) { DelSafePanic("Failed doc2", "kernel", 2748); } } while (0);
+        do { if (!((VfsCreateAndWrite(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(12), "kernel", 2761), ((uint8_t*)(uintptr_t)(((uintptr_t)((&(dBuf[0])))))), 18) >= 0))) { DelSafePanic("Failed doc2", "kernel", 2761); } } while (0);
     }
-    do { if (!(CompileAndRunHelper("safira_av.dels", "safira_av.elf", "baseline", 0))) { DelSafePanic("AV baseline failed", "kernel", 2752); } } while (0);
+    do { if (!(CompileAndRunHelper("safira_av.dels", "safira_av.elf", "baseline", 0))) { DelSafePanic("AV baseline failed", "kernel", 2765); } } while (0);
     VfsFillTestName(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), "sys/av_db.txt");
-    do { if (!((VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(13), "kernel", 2754)) >= 0))) { DelSafePanic("sys/av_db.txt missing", "kernel", 2754); } } while (0);
-    do { if (!(CompileAndRunHelper("sim_sample.dels", "sim_sample.elf", "", 2))) { DelSafePanic("sim_sample mark (2) failed", "kernel", 2756); } } while (0);
-    do { if (!(RunElfOnlyHelper("safira_av.elf", "scan", 2))) { DelSafePanic("AV scan expected 2 threats", "kernel", 2757); } } while (0);
-    do { if (!(RunElfOnlyHelper("safira_av.elf", "--clean", 2))) { DelSafePanic("AV --clean expected 2 files", "kernel", 2758); } } while (0);
+    do { if (!((VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(13), "kernel", 2767)) >= 0))) { DelSafePanic("sys/av_db.txt missing", "kernel", 2767); } } while (0);
+    do { if (!(CompileAndRunHelper("sim_sample.dels", "sim_sample.elf", "", 2))) { DelSafePanic("sim_sample mark (2) failed", "kernel", 2769); } } while (0);
+    do { if (!(RunElfOnlyHelper("safira_av.elf", "scan", 2))) { DelSafePanic("AV scan expected 2 threats", "kernel", 2770); } } while (0);
+    do { if (!(RunElfOnlyHelper("safira_av.elf", "--clean", 2))) { DelSafePanic("AV --clean expected 2 files", "kernel", 2771); } } while (0);
     VfsFillTestName(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), "lab/doc1.txt");
-    nIdx = VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(12), "kernel", 2761));
-    do { if (!(((nIdx >= 0) && (VfsGetNodeSize(nIdx) == 20)))) { DelSafePanic("doc1.txt size not restored after clean", "kernel", 2762); } } while (0);
-    do { if (!(RunElfOnlyHelper("safira_av.elf", "--vaccinate", 2))) { DelSafePanic("AV --vaccinate expected 2 files", "kernel", 2764); } } while (0);
-    do { if (!(RunElfOnlyHelper("sim_sample.elf", "", 0))) { DelSafePanic("sim_sample should skip vaccinated files", "kernel", 2765); } } while (0);
+    nIdx = VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(12), "kernel", 2774));
+    do { if (!(((nIdx >= 0) && (VfsGetNodeSize(nIdx) == 20)))) { DelSafePanic("doc1.txt size not restored after clean", "kernel", 2775); } } while (0);
+    do { if (!(RunElfOnlyHelper("safira_av.elf", "--vaccinate", 2))) { DelSafePanic("AV --vaccinate expected 2 files", "kernel", 2777); } } while (0);
+    do { if (!(RunElfOnlyHelper("sim_sample.elf", "", 0))) { DelSafePanic("sim_sample should skip vaccinated files", "kernel", 2778); } } while (0);
     VfsFillTestName(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), "lab/doc3.txt");
     VfsFillTestName(((DelSafeSpan_UInt8){ &((dBuf)[0]), (size_t)32 }), "Quarantine target.");
     // unsafe block
     {
-        do { if (!((VfsCreateAndWrite(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(12), "kernel", 2771), ((uint8_t*)(uintptr_t)(((uintptr_t)((&(dBuf[0])))))), 18) >= 0))) { DelSafePanic("Failed doc3", "kernel", 2771); } } while (0);
+        do { if (!((VfsCreateAndWrite(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(12), "kernel", 2784), ((uint8_t*)(uintptr_t)(((uintptr_t)((&(dBuf[0])))))), 18) >= 0))) { DelSafePanic("Failed doc3", "kernel", 2784); } } while (0);
     }
-    do { if (!(RunElfOnlyHelper("sim_sample.elf", "", 1))) { DelSafePanic("sim_sample should mark doc3.txt", "kernel", 2773); } } while (0);
-    do { if (!(RunElfOnlyHelper("safira_av.elf", "--quarantine", 1))) { DelSafePanic("AV --quarantine expected 1 file", "kernel", 2774); } } while (0);
+    do { if (!(RunElfOnlyHelper("sim_sample.elf", "", 1))) { DelSafePanic("sim_sample should mark doc3.txt", "kernel", 2786); } } while (0);
+    do { if (!(RunElfOnlyHelper("safira_av.elf", "--quarantine", 1))) { DelSafePanic("AV --quarantine expected 1 file", "kernel", 2787); } } while (0);
     VfsFillTestName(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), "lab/doc3.txt");
-    do { if (!((VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(12), "kernel", 2777)) < 0))) { DelSafePanic("doc3.txt still in lab/", "kernel", 2777); } } while (0);
+    do { if (!((VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(12), "kernel", 2790)) < 0))) { DelSafePanic("doc3.txt still in lab/", "kernel", 2790); } } while (0);
     VfsFillTestName(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), "quarantine/lab_doc3.txt");
-    do { if (!((VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(23), "kernel", 2779)) >= 0))) { DelSafePanic("doc3.txt missing in quarantine/", "kernel", 2779); } } while (0);
-    do { if (!(RunElfOnlyHelper("safira_av.elf", "--gui-demo", 40))) { DelSafePanic("AV --gui-demo failed", "kernel", 2782); } } while (0);
-    do { if (!(CompileAndRunHelper("safira_fw.dels", "safira_fw.elf", "--gui-demo", 40))) { DelSafePanic("FW --gui-demo failed", "kernel", 2783); } } while (0);
-    do { if (!(((!FbIsDoubleBuffered()) && (!Ac97IsPlaying())))) { DelSafePanic("GUI/audio state not restored", "kernel", 2784); } } while (0);
+    do { if (!((VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(23), "kernel", 2792)) >= 0))) { DelSafePanic("doc3.txt missing in quarantine/", "kernel", 2792); } } while (0);
+    do { if (!(RunElfOnlyHelper("safira_av.elf", "--gui-demo", 40))) { DelSafePanic("AV --gui-demo failed", "kernel", 2795); } } while (0);
+    do { if (!(CompileAndRunHelper("safira_fw.dels", "safira_fw.elf", "--gui-demo", 40))) { DelSafePanic("FW --gui-demo failed", "kernel", 2796); } } while (0);
+    do { if (!(((!FbIsDoubleBuffered()) && (!Ac97IsPlaying())))) { DelSafePanic("GUI/audio state not restored", "kernel", 2797); } } while (0);
     VfsFillTestName(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), "lab/doc1.txt");
-    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(12), "kernel", 2787)))) { DelSafePanic("rm doc1", "kernel", 2787); } } while (0);
+    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(12), "kernel", 2800)))) { DelSafePanic("rm doc1", "kernel", 2800); } } while (0);
     VfsFillTestName(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), "lab/doc2.txt");
-    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(12), "kernel", 2788)))) { DelSafePanic("rm doc2", "kernel", 2788); } } while (0);
+    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(12), "kernel", 2801)))) { DelSafePanic("rm doc2", "kernel", 2801); } } while (0);
     VfsFillTestName(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), "lab");
-    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(3), "kernel", 2789)))) { DelSafePanic("rm lab", "kernel", 2789); } } while (0);
+    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(3), "kernel", 2802)))) { DelSafePanic("rm lab", "kernel", 2802); } } while (0);
     VfsFillTestName(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), "quarantine/lab_doc3.txt");
-    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(23), "kernel", 2790)))) { DelSafePanic("rm q/doc3", "kernel", 2790); } } while (0);
+    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(23), "kernel", 2803)))) { DelSafePanic("rm q/doc3", "kernel", 2803); } } while (0);
     VfsFillTestName(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), "quarantine");
-    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(10), "kernel", 2791)))) { DelSafePanic("rm quarantine", "kernel", 2791); } } while (0);
+    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(10), "kernel", 2804)))) { DelSafePanic("rm quarantine", "kernel", 2804); } } while (0);
     VfsFillTestName(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), "sys/av_db.txt");
-    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(13), "kernel", 2792)))) { DelSafePanic("rm av_db", "kernel", 2792); } } while (0);
+    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(13), "kernel", 2805)))) { DelSafePanic("rm av_db", "kernel", 2805); } } while (0);
     VfsFillTestName(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), "sys");
-    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(3), "kernel", 2793)))) { DelSafePanic("rm sys", "kernel", 2793); } } while (0);
+    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(3), "kernel", 2806)))) { DelSafePanic("rm sys", "kernel", 2806); } } while (0);
     VfsFillTestName(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), "sim_sample.elf");
-    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(14), "kernel", 2794)))) { DelSafePanic("rm sim_sample", "kernel", 2794); } } while (0);
+    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(14), "kernel", 2807)))) { DelSafePanic("rm sim_sample", "kernel", 2807); } } while (0);
     VfsFillTestName(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), "safira_av.elf");
-    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(13), "kernel", 2795)))) { DelSafePanic("rm safira_av", "kernel", 2795); } } while (0);
+    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(13), "kernel", 2808)))) { DelSafePanic("rm safira_av", "kernel", 2808); } } while (0);
     VfsFillTestName(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), "safira_fw.elf");
-    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(13), "kernel", 2796)))) { DelSafePanic("rm safira_fw", "kernel", 2796); } } while (0);
-    do { if (!((PmmGetFreeFrames() == freeBefore))) { DelSafePanic("PMM leak after Phase 40 self-test", "kernel", 2798); } } while (0);
+    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(13), "kernel", 2809)))) { DelSafePanic("rm safira_fw", "kernel", 2809); } } while (0);
+    do { if (!((PmmGetFreeFrames() == freeBefore))) { DelSafePanic("PMM leak after Phase 40 self-test", "kernel", 2811); } } while (0);
 }
 
 static void RunPhase41SelfTests(void) {
@@ -2568,72 +2608,72 @@ static void RunPhase41SelfTests(void) {
     int32_t guard;
     uint64_t framesBefore;
     freeBefore = PmmGetFreeFrames();
-    do { if (!(CompileAndRunHelper("notes_app.dels", "notes_app.elf", "--demo", 41))) { DelSafePanic("notes_app --demo failed", "kernel", 2814); } } while (0);
-    do { if (!(CompileAndRunHelper("media_app.dels", "media_app.elf", "--demo", 41))) { DelSafePanic("media_app --demo failed", "kernel", 2815); } } while (0);
-    do { if (!(CompileAndRunHelper("taskmgr_app.dels", "taskmgr_app.elf", "--demo", 41))) { DelSafePanic("taskmgr_app --demo failed", "kernel", 2816); } } while (0);
+    do { if (!(CompileAndRunHelper("notes_app.dels", "notes_app.elf", "--demo", 41))) { DelSafePanic("notes_app --demo failed", "kernel", 2827); } } while (0);
+    do { if (!(CompileAndRunHelper("media_app.dels", "media_app.elf", "--demo", 41))) { DelSafePanic("media_app --demo failed", "kernel", 2828); } } while (0);
+    do { if (!(CompileAndRunHelper("taskmgr_app.dels", "taskmgr_app.elf", "--demo", 41))) { DelSafePanic("taskmgr_app --demo failed", "kernel", 2829); } } while (0);
     VfsFillTestName(((DelSafeSpan_UInt8){ &((ccName)[0]), (size_t)16 }), "delscc.elf");
     VfsFillTestName(((DelSafeSpan_UInt8){ &((ccArgs)[0]), (size_t)48 }), "calc_app.dels calc_app.elf");
     SchedSetPreempt(true);
-    tid = Elf64SpawnFromVfsWithArgs(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((ccName)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(10), "kernel", 2823), DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((ccArgs)[0]), (size_t)48 }), (int64_t)(0), (int64_t)(26), "kernel", 2824));
-    do { if (!((tid > 0))) { DelSafePanic("Failed to spawn delscc.elf for calc_app.dels", "kernel", 2826); } } while (0);
+    tid = Elf64SpawnFromVfsWithArgs(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((ccName)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(10), "kernel", 2836), DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((ccArgs)[0]), (size_t)48 }), (int64_t)(0), (int64_t)(26), "kernel", 2837));
+    do { if (!((tid > 0))) { DelSafePanic("Failed to spawn delscc.elf for calc_app.dels", "kernel", 2839); } } while (0);
     guard = 0;
     while (((SchedGetTaskState(tid) != TASK_FINISHED) && (guard < 2400))) {
         HaltCpu();
         guard = (guard + 1);
     }
     SchedSetPreempt(false);
-    do { if (!(((SchedGetTaskState(tid) == TASK_FINISHED) && (SchedGetTaskExitCode(tid) == 0)))) { DelSafePanic("calc_app compile failed", "kernel", 2832); } } while (0);
-    do { if (!((SchedReapFinished() == 1))) { DelSafePanic("Failed to reap delscc.elf for calc_app", "kernel", 2833); } } while (0);
+    do { if (!(((SchedGetTaskState(tid) == TASK_FINISHED) && (SchedGetTaskExitCode(tid) == 0)))) { DelSafePanic("calc_app compile failed", "kernel", 2845); } } while (0);
+    do { if (!((SchedReapFinished() == 1))) { DelSafePanic("Failed to reap delscc.elf for calc_app", "kernel", 2846); } } while (0);
     FbSetDoubleBuffer(true);
     WmInit();
     WmRenderFrame();
     framesBefore = WmGetFrameCount();
-    do { if (!((WmLaunchElfCStr("calc_app.elf", "--demo") == 41))) { DelSafePanic("WM ELF launcher calc_app failed", "kernel", 2839); } } while (0);
-    do { if (!((((WmGetLaunchedElfCount() >= 1) && FbIsDoubleBuffered()) && (WmGetFrameCount() > framesBefore)))) { DelSafePanic("Desktop did not restore after ELF launch", "kernel", 2840); } } while (0);
+    do { if (!((WmLaunchElfCStr("calc_app.elf", "--demo") == 41))) { DelSafePanic("WM ELF launcher calc_app failed", "kernel", 2852); } } while (0);
+    do { if (!((((WmGetLaunchedElfCount() >= 1) && FbIsDoubleBuffered()) && (WmGetFrameCount() > framesBefore)))) { DelSafePanic("Desktop did not restore after ELF launch", "kernel", 2853); } } while (0);
     FbSetDoubleBuffer(false);
     ConsoleClear();
     VfsFillTestName(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), "calc_app.elf");
-    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(12), "kernel", 2846)))) { DelSafePanic("rm calc_app", "kernel", 2846); } } while (0);
+    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(12), "kernel", 2859)))) { DelSafePanic("rm calc_app", "kernel", 2859); } } while (0);
     VfsFillTestName(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), "notes_app.elf");
-    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(13), "kernel", 2847)))) { DelSafePanic("rm notes_app", "kernel", 2847); } } while (0);
+    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(13), "kernel", 2860)))) { DelSafePanic("rm notes_app", "kernel", 2860); } } while (0);
     VfsFillTestName(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), "media_app.elf");
-    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(13), "kernel", 2848)))) { DelSafePanic("rm media_app", "kernel", 2848); } } while (0);
+    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(13), "kernel", 2861)))) { DelSafePanic("rm media_app", "kernel", 2861); } } while (0);
     VfsFillTestName(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), "taskmgr_app.elf");
-    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(15), "kernel", 2849)))) { DelSafePanic("rm taskmgr_app", "kernel", 2849); } } while (0);
-    do { if (!((PmmGetFreeFrames() == freeBefore))) { DelSafePanic("PMM leak after Phase 41 self-test", "kernel", 2851); } } while (0);
+    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(15), "kernel", 2862)))) { DelSafePanic("rm taskmgr_app", "kernel", 2862); } } while (0);
+    do { if (!((PmmGetFreeFrames() == freeBefore))) { DelSafePanic("PMM leak after Phase 41 self-test", "kernel", 2864); } } while (0);
 }
 
 static void RunPhase42SelfTests(void) {
     uint8_t pBuf[32] = {0};
     uintptr_t freeBefore;
     freeBefore = PmmGetFreeFrames();
-    do { if (!(CompileAndRunHelper("spkg.dels", "spkg.elf", "-Sy", 0))) { DelSafePanic("spkg -Sy failed", "kernel", 2862); } } while (0);
+    do { if (!(CompileAndRunHelper("spkg.dels", "spkg.elf", "-Sy", 0))) { DelSafePanic("spkg -Sy failed", "kernel", 2875); } } while (0);
     VfsFillTestName(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), "sys/pkg/repo.db");
-    do { if (!((VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(15), "kernel", 2864)) >= 0))) { DelSafePanic("sys/pkg/repo.db missing", "kernel", 2864); } } while (0);
-    do { if (!(RunElfOnlyHelper("spkg.elf", "-Ss calc", 0))) { DelSafePanic("spkg -Ss calc failed", "kernel", 2867); } } while (0);
-    do { if (!(RunElfOnlyHelper("spkg.elf", "-S demo", 0))) { DelSafePanic("spkg -S demo failed", "kernel", 2868); } } while (0);
+    do { if (!((VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(15), "kernel", 2877)) >= 0))) { DelSafePanic("sys/pkg/repo.db missing", "kernel", 2877); } } while (0);
+    do { if (!(RunElfOnlyHelper("spkg.elf", "-Ss calc", 0))) { DelSafePanic("spkg -Ss calc failed", "kernel", 2880); } } while (0);
+    do { if (!(RunElfOnlyHelper("spkg.elf", "-S demo", 0))) { DelSafePanic("spkg -S demo failed", "kernel", 2881); } } while (0);
     VfsFillTestName(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), "bin/calc.elf");
-    do { if (!((VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(12), "kernel", 2871)) >= 0))) { DelSafePanic("bin/calc.elf missing", "kernel", 2871); } } while (0);
+    do { if (!((VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(12), "kernel", 2884)) >= 0))) { DelSafePanic("bin/calc.elf missing", "kernel", 2884); } } while (0);
     VfsFillTestName(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), "bin/demo.elf");
-    do { if (!((VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(12), "kernel", 2873)) >= 0))) { DelSafePanic("bin/demo.elf missing", "kernel", 2873); } } while (0);
-    do { if (!(RunElfOnlyHelper("spkg.elf", "-Q", 2))) { DelSafePanic("spkg -Q expected 2", "kernel", 2876); } } while (0);
-    do { if (!(RunElfOnlyHelper("spkg.elf", "-Qi demo", 0))) { DelSafePanic("spkg -Qi demo failed", "kernel", 2877); } } while (0);
-    do { if (!(RunElfOnlyHelper("spkg.elf", "-V", 0))) { DelSafePanic("spkg -V integrity check failed", "kernel", 2878); } } while (0);
-    do { if (!(RunElfOnlyHelper("spkg.elf", "-R calc", 2))) { DelSafePanic("spkg -R calc should be blocked (exit 2)", "kernel", 2881); } } while (0);
-    do { if (!(RunElfOnlyHelper("spkg.elf", "-R demo", 0))) { DelSafePanic("spkg -R demo failed", "kernel", 2882); } } while (0);
-    do { if (!(RunElfOnlyHelper("spkg.elf", "-R calc", 0))) { DelSafePanic("spkg -R calc failed", "kernel", 2883); } } while (0);
-    do { if (!(RunElfOnlyHelper("spkg.elf", "-Q", 0))) { DelSafePanic("spkg -Q expected 0 after remove", "kernel", 2884); } } while (0);
+    do { if (!((VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(12), "kernel", 2886)) >= 0))) { DelSafePanic("bin/demo.elf missing", "kernel", 2886); } } while (0);
+    do { if (!(RunElfOnlyHelper("spkg.elf", "-Q", 2))) { DelSafePanic("spkg -Q expected 2", "kernel", 2889); } } while (0);
+    do { if (!(RunElfOnlyHelper("spkg.elf", "-Qi demo", 0))) { DelSafePanic("spkg -Qi demo failed", "kernel", 2890); } } while (0);
+    do { if (!(RunElfOnlyHelper("spkg.elf", "-V", 0))) { DelSafePanic("spkg -V integrity check failed", "kernel", 2891); } } while (0);
+    do { if (!(RunElfOnlyHelper("spkg.elf", "-R calc", 2))) { DelSafePanic("spkg -R calc should be blocked (exit 2)", "kernel", 2894); } } while (0);
+    do { if (!(RunElfOnlyHelper("spkg.elf", "-R demo", 0))) { DelSafePanic("spkg -R demo failed", "kernel", 2895); } } while (0);
+    do { if (!(RunElfOnlyHelper("spkg.elf", "-R calc", 0))) { DelSafePanic("spkg -R calc failed", "kernel", 2896); } } while (0);
+    do { if (!(RunElfOnlyHelper("spkg.elf", "-Q", 0))) { DelSafePanic("spkg -Q expected 0 after remove", "kernel", 2897); } } while (0);
     VfsFillTestName(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), "sys/pkg/repo.db");
-    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(15), "kernel", 2887)))) { DelSafePanic("rm repo.db", "kernel", 2887); } } while (0);
+    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(15), "kernel", 2900)))) { DelSafePanic("rm repo.db", "kernel", 2900); } } while (0);
     VfsFillTestName(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), "sys/pkg");
-    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(7), "kernel", 2888)))) { DelSafePanic("rm sys/pkg", "kernel", 2888); } } while (0);
+    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(7), "kernel", 2901)))) { DelSafePanic("rm sys/pkg", "kernel", 2901); } } while (0);
     VfsFillTestName(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), "sys");
-    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(3), "kernel", 2889)))) { DelSafePanic("rm sys", "kernel", 2889); } } while (0);
+    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(3), "kernel", 2902)))) { DelSafePanic("rm sys", "kernel", 2902); } } while (0);
     VfsFillTestName(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), "bin");
-    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(3), "kernel", 2890)))) { DelSafePanic("rm bin", "kernel", 2890); } } while (0);
+    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(3), "kernel", 2903)))) { DelSafePanic("rm bin", "kernel", 2903); } } while (0);
     VfsFillTestName(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), "spkg.elf");
-    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(8), "kernel", 2891)))) { DelSafePanic("rm spkg.elf", "kernel", 2891); } } while (0);
-    do { if (!((PmmGetFreeFrames() == freeBefore))) { DelSafePanic("PMM leak after Phase 42 self-test", "kernel", 2893); } } while (0);
+    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(8), "kernel", 2904)))) { DelSafePanic("rm spkg.elf", "kernel", 2904); } } while (0);
+    do { if (!((PmmGetFreeFrames() == freeBefore))) { DelSafePanic("PMM leak after Phase 42 self-test", "kernel", 2906); } } while (0);
 }
 
 static bool CompileOnlyExactHelper(const char* srcFile, const char* outFile) {
@@ -2661,7 +2701,7 @@ static bool CompileOnlyExactHelper(const char* srcFile, const char* outFile) {
         i = (i + 1);
     }
     SchedSetPreempt(true);
-    tid = Elf64SpawnFromVfsWithArgs(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((ccName)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(10), "kernel", 2919), DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((ccArgs)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(pos), "kernel", 2920));
+    tid = Elf64SpawnFromVfsWithArgs(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((ccName)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(10), "kernel", 2932), DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((ccArgs)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(pos), "kernel", 2933));
     if ((tid <= 0)) {
         SchedSetPreempt(false);
         return false;
@@ -2682,7 +2722,7 @@ static bool CompileOnlyExactHelper(const char* srcFile, const char* outFile) {
 static bool RunElfExactHelper(const char* elfFile, const char* argsStr, int32_t expectedExit) {
     bool result = {0};
     uint8_t outName[24] = {0};
-    uint8_t runArgs[48] = {0};
+    uint8_t runArgs[64] = {0};
     int32_t eLen;
     int32_t aLen;
     int32_t tid;
@@ -2699,9 +2739,9 @@ static bool RunElfExactHelper(const char* elfFile, const char* argsStr, int32_t 
     }
     SchedSetPreempt(true);
     if ((aLen > 0)) {
-        tid = Elf64SpawnFromVfsWithArgs(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((outName)[0]), (size_t)24 }), (int64_t)(0), (int64_t)(eLen), "kernel", 2948), DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((runArgs)[0]), (size_t)48 }), (int64_t)(0), (int64_t)(aLen), "kernel", 2948));
+        tid = Elf64SpawnFromVfsWithArgs(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((outName)[0]), (size_t)24 }), (int64_t)(0), (int64_t)(eLen), "kernel", 2961), DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((runArgs)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(aLen), "kernel", 2961));
     } else {
-        tid = Elf64SpawnFromVfs(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((outName)[0]), (size_t)24 }), (int64_t)(0), (int64_t)(eLen), "kernel", 2950));
+        tid = Elf64SpawnFromVfs(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((outName)[0]), (size_t)24 }), (int64_t)(0), (int64_t)(eLen), "kernel", 2963));
     }
     if ((tid <= 0)) {
         SchedSetPreempt(false);
@@ -2739,7 +2779,7 @@ static bool CopyVfsFileHelper(const char* srcName, const char* dstName) {
         dBuf[dLen] = ((uint8_t)(dstName[dLen]));
         dLen = (dLen + 1);
     }
-    nodeIdx = VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((sBuf)[0]), (size_t)48 }), (int64_t)(0), (int64_t)(sLen), "kernel", 2976));
+    nodeIdx = VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((sBuf)[0]), (size_t)48 }), (int64_t)(0), (int64_t)(sLen), "kernel", 2989));
     if ((nodeIdx < 0)) {
         return false;
     }
@@ -2749,7 +2789,7 @@ static bool CopyVfsFileHelper(const char* srcName, const char* dstName) {
         if ((got == 0)) {
             return false;
         }
-        return (VfsCreateAndWrite(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((dBuf)[0]), (size_t)48 }), (int64_t)(0), (int64_t)(dLen), "kernel", 2981), ((uint8_t*)(uintptr_t)(((uintptr_t)((&(dataBuf[0])))))), got) >= 0);
+        return (VfsCreateAndWrite(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((dBuf)[0]), (size_t)48 }), (int64_t)(0), (int64_t)(dLen), "kernel", 2994), ((uint8_t*)(uintptr_t)(((uintptr_t)((&(dataBuf[0])))))), got) >= 0);
     }
     return result;
 }
@@ -2760,57 +2800,202 @@ static void RunPhase43SelfTests(void) {
     uint64_t startTick;
     freeBefore = PmmGetFreeFrames();
     VfsFillTestName(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)48 }), "bin");
-    do { if (!((VfsCreateDir(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)48 }), (int64_t)(0), (int64_t)(3), "kernel", 2994)) >= 0))) { DelSafePanic("mkdir bin", "kernel", 2994); } } while (0);
+    do { if (!((VfsCreateDir(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)48 }), (int64_t)(0), (int64_t)(3), "kernel", 3007)) >= 0))) { DelSafePanic("mkdir bin", "kernel", 3007); } } while (0);
     VfsFillTestName(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)48 }), "sys");
-    do { if (!((VfsCreateDir(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)48 }), (int64_t)(0), (int64_t)(3), "kernel", 2995)) >= 0))) { DelSafePanic("mkdir sys", "kernel", 2995); } } while (0);
+    do { if (!((VfsCreateDir(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)48 }), (int64_t)(0), (int64_t)(3), "kernel", 3008)) >= 0))) { DelSafePanic("mkdir sys", "kernel", 3008); } } while (0);
     VfsFillTestName(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)48 }), "sys/services");
-    do { if (!((VfsCreateDir(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)48 }), (int64_t)(0), (int64_t)(12), "kernel", 2996)) >= 0))) { DelSafePanic("mkdir sys/services", "kernel", 2996); } } while (0);
-    do { if (!(CopyVfsFileHelper("heartbeat.svc", "sys/services/heartbeat.svc"))) { DelSafePanic("copy heartbeat.svc", "kernel", 2997); } } while (0);
-    do { if (!(CopyVfsFileHelper("crash_svc.svc", "sys/services/crash_svc.svc"))) { DelSafePanic("copy crash_svc.svc", "kernel", 2998); } } while (0);
-    do { if (!(CompileOnlyExactHelper("heartbeat.dels", "bin/heartbeat.elf"))) { DelSafePanic("compile heartbeat.dels", "kernel", 3001); } } while (0);
-    do { if (!(CompileOnlyExactHelper("safirad.dels", "safirad.elf"))) { DelSafePanic("compile safirad.dels", "kernel", 3002); } } while (0);
-    do { if (!(CompileOnlyExactHelper("svcctl.dels", "svcctl.elf"))) { DelSafePanic("compile svcctl.dels", "kernel", 3003); } } while (0);
-    do { if (!(RunElfExactHelper("safirad.elf", "--boot", 0))) { DelSafePanic("safirad --boot failed", "kernel", 3006); } } while (0);
+    do { if (!((VfsCreateDir(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)48 }), (int64_t)(0), (int64_t)(12), "kernel", 3009)) >= 0))) { DelSafePanic("mkdir sys/services", "kernel", 3009); } } while (0);
+    do { if (!(CopyVfsFileHelper("heartbeat.svc", "sys/services/heartbeat.svc"))) { DelSafePanic("copy heartbeat.svc", "kernel", 3010); } } while (0);
+    do { if (!(CopyVfsFileHelper("crash_svc.svc", "sys/services/crash_svc.svc"))) { DelSafePanic("copy crash_svc.svc", "kernel", 3011); } } while (0);
+    do { if (!(CompileOnlyExactHelper("heartbeat.dels", "bin/heartbeat.elf"))) { DelSafePanic("compile heartbeat.dels", "kernel", 3014); } } while (0);
+    do { if (!(CompileOnlyExactHelper("safirad.dels", "safirad.elf"))) { DelSafePanic("compile safirad.dels", "kernel", 3015); } } while (0);
+    do { if (!(CompileOnlyExactHelper("svcctl.dels", "svcctl.elf"))) { DelSafePanic("compile svcctl.dels", "kernel", 3016); } } while (0);
+    do { if (!(RunElfExactHelper("safirad.elf", "--boot", 0))) { DelSafePanic("safirad --boot failed", "kernel", 3019); } } while (0);
     startTick = PitGetTicks();
     SchedSetPreempt(true);
     while (((PitGetTicks() - startTick) < 12)) {
         HaltCpu();
     }
     SchedSetPreempt(false);
-    do { if (!(RunElfExactHelper("safirad.elf", "--tick", 1))) { DelSafePanic("safirad --tick expected 1 restart", "kernel", 3017); } } while (0);
-    do { if (!(RunElfExactHelper("svcctl.elf", "list", 2))) { DelSafePanic("svcctl list expected 2 units", "kernel", 3020); } } while (0);
-    do { if (!(RunElfExactHelper("svcctl.elf", "status crash_svc", 0))) { DelSafePanic("svcctl status crash_svc failed", "kernel", 3021); } } while (0);
-    do { if (!(RunElfExactHelper("svcctl.elf", "restart heartbeat", 0))) { DelSafePanic("svcctl restart heartbeat failed", "kernel", 3022); } } while (0);
-    do { if (!(RunElfExactHelper("svcctl.elf", "logs", 0))) { DelSafePanic("svcctl logs failed", "kernel", 3023); } } while (0);
-    do { if (!(RunElfExactHelper("svcctl.elf", "stop heartbeat", 0))) { DelSafePanic("svcctl stop heartbeat failed", "kernel", 3024); } } while (0);
-    do { if (!(RunElfExactHelper("svcctl.elf", "stop crash_svc", 0))) { DelSafePanic("svcctl stop crash_svc failed", "kernel", 3025); } } while (0);
-    do { if (!(RunElfExactHelper("safirad.elf", "--stop-all", 0))) { DelSafePanic("safirad --stop-all failed", "kernel", 3026); } } while (0);
-    do { if (!((SchedReapFinished() == 0))) { DelSafePanic("Residual unreaped tasks after Phase 43", "kernel", 3029); } } while (0);
+    do { if (!(RunElfExactHelper("safirad.elf", "--tick", 1))) { DelSafePanic("safirad --tick expected 1 restart", "kernel", 3030); } } while (0);
+    do { if (!(RunElfExactHelper("svcctl.elf", "list", 2))) { DelSafePanic("svcctl list expected 2 units", "kernel", 3033); } } while (0);
+    do { if (!(RunElfExactHelper("svcctl.elf", "status crash_svc", 0))) { DelSafePanic("svcctl status crash_svc failed", "kernel", 3034); } } while (0);
+    do { if (!(RunElfExactHelper("svcctl.elf", "restart heartbeat", 0))) { DelSafePanic("svcctl restart heartbeat failed", "kernel", 3035); } } while (0);
+    do { if (!(RunElfExactHelper("svcctl.elf", "logs", 0))) { DelSafePanic("svcctl logs failed", "kernel", 3036); } } while (0);
+    do { if (!(RunElfExactHelper("svcctl.elf", "stop heartbeat", 0))) { DelSafePanic("svcctl stop heartbeat failed", "kernel", 3037); } } while (0);
+    do { if (!(RunElfExactHelper("svcctl.elf", "stop crash_svc", 0))) { DelSafePanic("svcctl stop crash_svc failed", "kernel", 3038); } } while (0);
+    do { if (!(RunElfExactHelper("safirad.elf", "--stop-all", 0))) { DelSafePanic("safirad --stop-all failed", "kernel", 3039); } } while (0);
+    do { if (!((SchedReapFinished() == 0))) { DelSafePanic("Residual unreaped tasks after Phase 43", "kernel", 3042); } } while (0);
     VfsFillTestName(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)48 }), "sys/service.log");
-    do { if (!((VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)48 }), (int64_t)(0), (int64_t)(15), "kernel", 3031)) >= 0))) { DelSafePanic("sys/service.log missing", "kernel", 3031); } } while (0);
+    do { if (!((VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)48 }), (int64_t)(0), (int64_t)(15), "kernel", 3044)) >= 0))) { DelSafePanic("sys/service.log missing", "kernel", 3044); } } while (0);
     VfsFillTestName(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)48 }), "sys/services/state.db");
-    do { if (!((VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)48 }), (int64_t)(0), (int64_t)(21), "kernel", 3033)) >= 0))) { DelSafePanic("state.db missing", "kernel", 3033); } } while (0);
+    do { if (!((VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)48 }), (int64_t)(0), (int64_t)(21), "kernel", 3046)) >= 0))) { DelSafePanic("state.db missing", "kernel", 3046); } } while (0);
     VfsFillTestName(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)48 }), "sys/services/heartbeat.svc");
-    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)48 }), (int64_t)(0), (int64_t)(26), "kernel", 3036)))) { DelSafePanic("rm heartbeat.svc", "kernel", 3036); } } while (0);
+    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)48 }), (int64_t)(0), (int64_t)(26), "kernel", 3049)))) { DelSafePanic("rm heartbeat.svc", "kernel", 3049); } } while (0);
     VfsFillTestName(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)48 }), "sys/services/crash_svc.svc");
-    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)48 }), (int64_t)(0), (int64_t)(26), "kernel", 3037)))) { DelSafePanic("rm crash_svc.svc", "kernel", 3037); } } while (0);
+    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)48 }), (int64_t)(0), (int64_t)(26), "kernel", 3050)))) { DelSafePanic("rm crash_svc.svc", "kernel", 3050); } } while (0);
     VfsFillTestName(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)48 }), "sys/services/state.db");
-    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)48 }), (int64_t)(0), (int64_t)(21), "kernel", 3038)))) { DelSafePanic("rm state.db", "kernel", 3038); } } while (0);
+    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)48 }), (int64_t)(0), (int64_t)(21), "kernel", 3051)))) { DelSafePanic("rm state.db", "kernel", 3051); } } while (0);
     VfsFillTestName(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)48 }), "sys/services");
-    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)48 }), (int64_t)(0), (int64_t)(12), "kernel", 3039)))) { DelSafePanic("rm sys/services", "kernel", 3039); } } while (0);
+    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)48 }), (int64_t)(0), (int64_t)(12), "kernel", 3052)))) { DelSafePanic("rm sys/services", "kernel", 3052); } } while (0);
     VfsFillTestName(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)48 }), "sys/service.log");
-    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)48 }), (int64_t)(0), (int64_t)(15), "kernel", 3040)))) { DelSafePanic("rm sys/service.log", "kernel", 3040); } } while (0);
+    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)48 }), (int64_t)(0), (int64_t)(15), "kernel", 3053)))) { DelSafePanic("rm sys/service.log", "kernel", 3053); } } while (0);
     VfsFillTestName(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)48 }), "sys");
-    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)48 }), (int64_t)(0), (int64_t)(3), "kernel", 3041)))) { DelSafePanic("rm sys", "kernel", 3041); } } while (0);
+    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)48 }), (int64_t)(0), (int64_t)(3), "kernel", 3054)))) { DelSafePanic("rm sys", "kernel", 3054); } } while (0);
     VfsFillTestName(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)48 }), "bin/heartbeat.elf");
-    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)48 }), (int64_t)(0), (int64_t)(17), "kernel", 3042)))) { DelSafePanic("rm bin/heartbeat.elf", "kernel", 3042); } } while (0);
+    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)48 }), (int64_t)(0), (int64_t)(17), "kernel", 3055)))) { DelSafePanic("rm bin/heartbeat.elf", "kernel", 3055); } } while (0);
     VfsFillTestName(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)48 }), "bin");
-    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)48 }), (int64_t)(0), (int64_t)(3), "kernel", 3043)))) { DelSafePanic("rm bin", "kernel", 3043); } } while (0);
+    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)48 }), (int64_t)(0), (int64_t)(3), "kernel", 3056)))) { DelSafePanic("rm bin", "kernel", 3056); } } while (0);
     VfsFillTestName(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)48 }), "safirad.elf");
-    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)48 }), (int64_t)(0), (int64_t)(11), "kernel", 3044)))) { DelSafePanic("rm safirad.elf", "kernel", 3044); } } while (0);
+    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)48 }), (int64_t)(0), (int64_t)(11), "kernel", 3057)))) { DelSafePanic("rm safirad.elf", "kernel", 3057); } } while (0);
     VfsFillTestName(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)48 }), "svcctl.elf");
-    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)48 }), (int64_t)(0), (int64_t)(10), "kernel", 3045)))) { DelSafePanic("rm svcctl.elf", "kernel", 3045); } } while (0);
-    do { if (!((PmmGetFreeFrames() == freeBefore))) { DelSafePanic("PMM leak after Phase 43 self-test", "kernel", 3047); } } while (0);
+    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)48 }), (int64_t)(0), (int64_t)(10), "kernel", 3058)))) { DelSafePanic("rm svcctl.elf", "kernel", 3058); } } while (0);
+    do { if (!((PmmGetFreeFrames() == freeBefore))) { DelSafePanic("PMM leak after Phase 43 self-test", "kernel", 3060); } } while (0);
+}
+
+static void RunPhase44SelfTests(void) {
+    uint8_t pBuf[32] = {0};
+    uint8_t bBuf[4] = {0};
+    uintptr_t freeBefore;
+    int32_t nodeIdx;
+    uintptr_t got;
+    freeBefore = PmmGetFreeFrames();
+    do { if (!(CompileOnlyExactHelper("cutter.dels", "cutter.elf"))) { DelSafePanic("compile cutter.dels failed", "kernel", 3074); } } while (0);
+    do { if (!(CompileOnlyExactHelper("crackme1.dels", "crackme1.elf"))) { DelSafePanic("compile crackme1.dels failed", "kernel", 3075); } } while (0);
+    do { if (!(CompileOnlyExactHelper("crackme2.dels", "crackme2.elf"))) { DelSafePanic("compile crackme2.dels failed", "kernel", 3076); } } while (0);
+    do { if (!(RunElfExactHelper("crackme1.elf", "wrong", 1))) { DelSafePanic("crackme1 wrong should exit 1", "kernel", 3079); } } while (0);
+    do { if (!(RunElfExactHelper("crackme1.elf", "SAFIRA_KEY_44", 0))) { DelSafePanic("crackme1 right should exit 0", "kernel", 3080); } } while (0);
+    do { if (!(RunElfExactHelper("crackme2.elf", "wrong", 1))) { DelSafePanic("crackme2 wrong should exit 1", "kernel", 3081); } } while (0);
+    do { if (!(RunElfExactHelper("crackme2.elf", "REX44", 0))) { DelSafePanic("crackme2 right should exit 0", "kernel", 3082); } } while (0);
+    do { if (!(RunElfExactHelper("cutter.elf", "info crackme1.elf", 0))) { DelSafePanic("cutter info failed", "kernel", 3085); } } while (0);
+    do { if (!(RunElfExactHelper("cutter.elf", "hex crackme1.elf 0", 0))) { DelSafePanic("cutter hex failed", "kernel", 3086); } } while (0);
+    do { if (!(RunElfExactHelper("cutter.elf", "strings crackme1.elf", 0))) { DelSafePanic("cutter strings failed", "kernel", 3087); } } while (0);
+    do { if (!(RunElfExactHelper("cutter.elf", "disasm crackme1.elf", 0))) { DelSafePanic("cutter disasm failed", "kernel", 3088); } } while (0);
+    do { if (!(RunElfExactHelper("cutter.elf", "patch crackme1.elf 120 90 patched.elf", 0))) { DelSafePanic("cutter patch failed", "kernel", 3091); } } while (0);
+    VfsFillTestName(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), "patched.elf");
+    nodeIdx = VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(11), "kernel", 3093));
+    do { if (!((nodeIdx >= 0))) { DelSafePanic("patched.elf missing in VFS", "kernel", 3094); } } while (0);
+    // unsafe block
+    {
+        got = VfsRead(nodeIdx, 120, ((uint8_t*)(uintptr_t)(((uintptr_t)((&(bBuf[0])))))), 1);
+    }
+    do { if (!(((got == 1) && (bBuf[0] == 0x90)))) { DelSafePanic("patched.elf byte at 120 is not 0x90", "kernel", 3098); } } while (0);
+    do { if (!(RunElfExactHelper("cutter.elf", "--gui-demo crackme1.elf", 44))) { DelSafePanic("cutter --gui-demo failed", "kernel", 3101); } } while (0);
+    do { if (!((!FbIsDoubleBuffered()))) { DelSafePanic("Double buffer still active after cutter --gui-demo", "kernel", 3102); } } while (0);
+    VfsFillTestName(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), "cutter.elf");
+    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(10), "kernel", 3105)))) { DelSafePanic("rm cutter.elf", "kernel", 3105); } } while (0);
+    VfsFillTestName(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), "crackme1.elf");
+    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(12), "kernel", 3106)))) { DelSafePanic("rm crackme1.elf", "kernel", 3106); } } while (0);
+    VfsFillTestName(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), "crackme2.elf");
+    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(12), "kernel", 3107)))) { DelSafePanic("rm crackme2.elf", "kernel", 3107); } } while (0);
+    VfsFillTestName(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), "patched.elf");
+    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(11), "kernel", 3108)))) { DelSafePanic("rm patched.elf", "kernel", 3108); } } while (0);
+    do { if (!((PmmGetFreeFrames() == freeBefore))) { DelSafePanic("PMM leak after Phase 44 self-test", "kernel", 3110); } } while (0);
+}
+
+static void RunPhase45SelfTests(void) {
+    uint8_t pBuf[32] = {0};
+    uintptr_t freeBefore;
+    freeBefore = PmmGetFreeFrames();
+    do { if (!(CompileOnlyExactHelper("safira_dbg.dels", "safira_dbg.elf"))) { DelSafePanic("compile safira_dbg.dels failed", "kernel", 3121); } } while (0);
+    do { if (!(CompileOnlyExactHelper("crackme1.dels", "crackme1.elf"))) { DelSafePanic("compile crackme1.dels failed", "kernel", 3122); } } while (0);
+    do { if (!(RunElfExactHelper("safira_dbg.elf", "--demo crackme1.elf SAFIRA_KEY_44", 45))) { DelSafePanic("safira_dbg --demo failed", "kernel", 3125); } } while (0);
+    do { if (!((SchedReapFinished() == 0))) { DelSafePanic("Unreaped task left after Phase 45", "kernel", 3126); } } while (0);
+    VfsFillTestName(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), "safira_dbg.elf");
+    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(14), "kernel", 3129)))) { DelSafePanic("rm safira_dbg.elf", "kernel", 3129); } } while (0);
+    VfsFillTestName(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), "crackme1.elf");
+    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(12), "kernel", 3130)))) { DelSafePanic("rm crackme1.elf", "kernel", 3130); } } while (0);
+    do { if (!((PmmGetFreeFrames() == freeBefore))) { DelSafePanic("PMM leak after Phase 45 self-test", "kernel", 3132); } } while (0);
+}
+
+static void RunPhase46SelfTests(void) {
+    uint8_t pBuf[32] = {0};
+    uint8_t srvName[16] = {0};
+    uint8_t srvArgs[24] = {0};
+    uintptr_t freeBefore;
+    int32_t srvTid;
+    uint64_t startTick;
+    int32_t guard;
+    freeBefore = PmmGetFreeFrames();
+    do { if (!(CompileOnlyExactHelper("snc.dels", "snc.elf"))) { DelSafePanic("compile snc.dels failed", "kernel", 3148); } } while (0);
+    do { if (!(CompileOnlyExactHelper("sniffer.dels", "sniffer.elf"))) { DelSafePanic("compile sniffer.dels failed", "kernel", 3149); } } while (0);
+    do { if (!(CompileOnlyExactHelper("portscan.dels", "portscan.elf"))) { DelSafePanic("compile portscan.dels failed", "kernel", 3150); } } while (0);
+    do { if (!(CompileOnlyExactHelper("pktcraft.dels", "pktcraft.elf"))) { DelSafePanic("compile pktcraft.dels failed", "kernel", 3151); } } while (0);
+    do { if (!(RunElfExactHelper("sniffer.elf", "clear", 0))) { DelSafePanic("sniffer clear failed", "kernel", 3154); } } while (0);
+    VfsFillTestName(((DelSafeSpan_UInt8){ &((srvName)[0]), (size_t)16 }), "snc.elf");
+    VfsFillTestName(((DelSafeSpan_UInt8){ &((srvArgs)[0]), (size_t)24 }), "-l 8080 --echo");
+    SchedSetPreempt(true);
+    srvTid = Elf64SpawnFromVfsWithArgs(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((srvName)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(7), "kernel", 3161), DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((srvArgs)[0]), (size_t)24 }), (int64_t)(0), (int64_t)(14), "kernel", 3162));
+    do { if (!((srvTid > 0))) { DelSafePanic("Failed to spawn snc server", "kernel", 3164); } } while (0);
+    startTick = PitGetTicks();
+    while (((PitGetTicks() - startTick) < 4)) {
+        HaltCpu();
+    }
+    SchedSetPreempt(false);
+    do { if (!(RunElfExactHelper("portscan.elf", "127.0.0.1 8079 8081", 1))) { DelSafePanic("portscan expected 1 open port", "kernel", 3172); } } while (0);
+    do { if (!(RunElfExactHelper("snc.elf", "127.0.0.1 8080 HELLO_NETCAT", 0))) { DelSafePanic("snc client exchange failed", "kernel", 3175); } } while (0);
+    SchedSetPreempt(true);
+    guard = 0;
+    while (((SchedGetTaskState(srvTid) != TASK_FINISHED) && (guard < 800))) {
+        HaltCpu();
+        guard = (guard + 1);
+    }
+    SchedSetPreempt(false);
+    do { if (!(((SchedGetTaskState(srvTid) == TASK_FINISHED) && (SchedGetTaskExitCode(srvTid) == 0)))) { DelSafePanic("snc server exit failed", "kernel", 3184); } } while (0);
+    do { if (!(SchedReapTask(srvTid))) { DelSafePanic("Failed to reap snc server", "kernel", 3185); } } while (0);
+    do { if (!(RunElfExactHelper("pktcraft.elf", "10.0.2.2 64", 0))) { DelSafePanic("pktcraft ICMP failed", "kernel", 3188); } } while (0);
+    do { if (!(RunElfExactHelper("sniffer.elf", "summary", 0))) { DelSafePanic("sniffer summary failed", "kernel", 3191); } } while (0);
+    do { if (!((SchedReapFinished() == 0))) { DelSafePanic("Unreaped task left after Phase 46", "kernel", 3192); } } while (0);
+    VfsFillTestName(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), "snc.elf");
+    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(7), "kernel", 3195)))) { DelSafePanic("rm snc.elf", "kernel", 3195); } } while (0);
+    VfsFillTestName(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), "sniffer.elf");
+    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(11), "kernel", 3196)))) { DelSafePanic("rm sniffer.elf", "kernel", 3196); } } while (0);
+    VfsFillTestName(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), "portscan.elf");
+    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(12), "kernel", 3197)))) { DelSafePanic("rm portscan.elf", "kernel", 3197); } } while (0);
+    VfsFillTestName(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), "pktcraft.elf");
+    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(12), "kernel", 3198)))) { DelSafePanic("rm pktcraft.elf", "kernel", 3198); } } while (0);
+    do { if (!((PmmGetFreeFrames() == freeBefore))) { DelSafePanic("PMM leak after Phase 46 self-test", "kernel", 3200); } } while (0);
+}
+
+static void RunPhase47SelfTests(void) {
+    uint8_t pBuf[32] = {0};
+    uintptr_t freeBefore;
+    freeBefore = PmmGetFreeFrames();
+    do { if (!(CompileOnlyExactHelper("shash.dels", "shash.elf"))) { DelSafePanic("compile shash.dels failed", "kernel", 3211); } } while (0);
+    do { if (!(CompileOnlyExactHelper("safira_db.dels", "safira_db.elf"))) { DelSafePanic("compile safira_db.dels failed", "kernel", 3212); } } while (0);
+    do { if (!(RunElfExactHelper("shash.elf", "sha256 abc", 0))) { DelSafePanic("shash sha256 abc failed", "kernel", 3215); } } while (0);
+    do { if (!(RunElfExactHelper("shash.elf", "file version.txt", 0))) { DelSafePanic("shash file version.txt failed", "kernel", 3216); } } while (0);
+    do { if (!(RunElfExactHelper("shash.elf", "salt s4f1r4 secret123", 0))) { DelSafePanic("shash salt failed", "kernel", 3217); } } while (0);
+    do { if (!(RunElfExactHelper("shash.elf", "xor K47 SAFIRA_XOR", 0))) { DelSafePanic("shash xor failed", "kernel", 3218); } } while (0);
+    do { if (!(RunElfExactHelper("shash.elf", "chacha20 SAFIRA_KEY47 NONCE47 HELLO_CRYPTO", 0))) { DelSafePanic("shash chacha20 failed", "kernel", 3219); } } while (0);
+    do { if (!(RunElfExactHelper("safira_db.elf", "init plain", 0))) { DelSafePanic("db init plain failed", "kernel", 3222); } } while (0);
+    do { if (!(RunElfExactHelper("safira_db.elf", "useradd alice secret123", 0))) { DelSafePanic("db useradd alice failed", "kernel", 3223); } } while (0);
+    do { if (!(RunElfExactHelper("safira_db.elf", "mode sha256", 0))) { DelSafePanic("db mode sha256 failed", "kernel", 3224); } } while (0);
+    do { if (!(RunElfExactHelper("safira_db.elf", "useradd bob secret123 s4f1r4", 0))) { DelSafePanic("db useradd bob failed", "kernel", 3225); } } while (0);
+    do { if (!(RunElfExactHelper("safira_db.elf", "auth alice secret123", 0))) { DelSafePanic("db auth alice ok failed", "kernel", 3226); } } while (0);
+    do { if (!(RunElfExactHelper("safira_db.elf", "auth alice wrong", 1))) { DelSafePanic("db auth alice fail expected", "kernel", 3227); } } while (0);
+    do { if (!(RunElfExactHelper("safira_db.elf", "auth bob secret123", 0))) { DelSafePanic("db auth bob ok failed", "kernel", 3228); } } while (0);
+    do { if (!(RunElfExactHelper("safira_db.elf", "auth bob wrong", 1))) { DelSafePanic("db auth bob fail expected", "kernel", 3229); } } while (0);
+    do { if (!(RunElfExactHelper("safira_db.elf", "query alice", 0))) { DelSafePanic("db query alice failed", "kernel", 3230); } } while (0);
+    do { if (!(RunElfExactHelper("safira_db.elf", "query bob", 0))) { DelSafePanic("db query bob failed", "kernel", 3231); } } while (0);
+    do { if (!(RunElfExactHelper("safira_db.elf", "msgadd alice bob Welcome Hello_Safira_DB", 0))) { DelSafePanic("db msgadd failed", "kernel", 3232); } } while (0);
+    do { if (!(RunElfExactHelper("safira_db.elf", "msgs bob", 0))) { DelSafePanic("db msgs bob failed", "kernel", 3233); } } while (0);
+    do { if (!((SchedReapFinished() == 0))) { DelSafePanic("Unreaped task left after Phase 47", "kernel", 3234); } } while (0);
+    VfsFillTestName(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), "sys/db/mode.cfg");
+    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(15), "kernel", 3237)))) { DelSafePanic("rm mode.cfg", "kernel", 3237); } } while (0);
+    VfsFillTestName(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), "sys/db/users.db");
+    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(15), "kernel", 3238)))) { DelSafePanic("rm users.db", "kernel", 3238); } } while (0);
+    VfsFillTestName(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), "sys/db/messages.db");
+    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(18), "kernel", 3239)))) { DelSafePanic("rm messages.db", "kernel", 3239); } } while (0);
+    VfsFillTestName(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), "sys/db");
+    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(6), "kernel", 3240)))) { DelSafePanic("rm sys/db", "kernel", 3240); } } while (0);
+    VfsFillTestName(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), "sys");
+    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(3), "kernel", 3241)))) { DelSafePanic("rm sys", "kernel", 3241); } } while (0);
+    VfsFillTestName(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), "shash.elf");
+    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(9), "kernel", 3242)))) { DelSafePanic("rm shash.elf", "kernel", 3242); } } while (0);
+    VfsFillTestName(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), "safira_db.elf");
+    do { if (!(VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)32 }), (int64_t)(0), (int64_t)(13), "kernel", 3243)))) { DelSafePanic("rm safira_db.elf", "kernel", 3243); } } while (0);
+    do { if (!((PmmGetFreeFrames() == freeBefore))) { DelSafePanic("PMM leak after Phase 47 self-test", "kernel", 3245); } } while (0);
 }
 
 static void __delsafe_thunk_ShellTaskMain(void* _env, uintptr_t arg) {

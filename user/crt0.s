@@ -319,6 +319,41 @@ user_sys_kill:
     int 0x80
     ret
 
+/* uint64_t user_sys_debug(uint64_t op, uint64_t a1, uint64_t a2, uint64_t a3) */
+.global user_sys_debug
+user_sys_debug:
+    mov eax, 40
+    int 0x80
+    ret
+
+/* uint64_t user_sys_tcp_listen(uint64_t port) */
+.global user_sys_tcp_listen
+user_sys_tcp_listen:
+    mov eax, 41
+    int 0x80
+    ret
+
+/* uint64_t user_sys_tcp_sock(uint64_t op, uint64_t a1, uint64_t a2, uint64_t a3) */
+.global user_sys_tcp_sock
+user_sys_tcp_sock:
+    mov eax, 42
+    int 0x80
+    ret
+
+/* uint64_t user_sys_net_sniff(uint64_t op, uint64_t idx, uint64_t outAddr) */
+.global user_sys_net_sniff
+user_sys_net_sniff:
+    mov eax, 43
+    int 0x80
+    ret
+
+/* uint64_t user_sys_net_craft(uint64_t proto, uint64_t ipPacked, uint64_t a2, uint64_t a3) */
+.global user_sys_net_craft
+user_sys_net_craft:
+    mov eax, 44
+    int 0x80
+    ret
+
 /* SSE / IEEE 754 Float64 helpers for Ring 3 FXSAVE/FXRSTOR verification */
 .global user_sse_add_f64
 user_sse_add_f64:

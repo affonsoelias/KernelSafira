@@ -49,6 +49,19 @@ const
   SYS_AUDIO_PLAY = 37;
   SYS_PROC_LIST = 38;
   SYS_KILL = 39;
+  SYS_DEBUG = 40;
+  SYS_TCP_LISTEN = 41;
+  SYS_TCP_SOCK = 42;
+  SYS_NET_SNIFF = 43;
+  SYS_NET_CRAFT = 44;
+  DBG_OP_SPAWN_STOPPED = 0;
+  DBG_OP_GET_REGS = 1;
+  DBG_OP_SET_BP = 2;
+  DBG_OP_CLEAR_BP = 3;
+  DBG_OP_STEP = 4;
+  DBG_OP_CONT = 5;
+  DBG_OP_WAIT = 6;
+  DBG_OP_PEEK_BYTE = 7;
 
 type
   TDelSafeCFn_P4_400F366A = vfs.TDelSafeCFn_P4_400F366A;
@@ -68,6 +81,9 @@ type
 
   PDelSafeSpanElem_USize = sched.PDelSafeSpanElem_USize;
   TDelSafeSpan_USize = sched.TDelSafeSpan_USize;
+
+  PDelSafeSpanElem_UInt64 = sched.PDelSafeSpanElem_UInt64;
+  TDelSafeSpan_UInt64 = sched.TDelSafeSpan_UInt64;
 
 
 
@@ -138,6 +154,11 @@ function SyscallHandleKeyPoll(): UInt64; forward;
 function SyscallHandleAudioPlay(const srcAddr: PtrUInt; const lenOrZero: PtrUInt): UInt64; forward;
 function SyscallHandleProcList(const slot: UInt64; const outAddr: PtrUInt): UInt64; forward;
 function SyscallHandleKill(const taskId: UInt64): UInt64; forward;
+function SyscallHandleDebug(const op: UInt64; const a1: UInt64; const a2: UInt64; const a3: UInt64): UInt64; forward;
+function SyscallHandleTcpListen(const port: UInt64): UInt64; forward;
+function SyscallHandleTcpSock(const op: UInt64; const a1: UInt64; const a2: UInt64; const a3: UInt64): UInt64; forward;
+function SyscallHandleNetSniff(const op: UInt64; const idx: UInt64; const outAddr: PtrUInt): UInt64; forward;
+function SyscallHandleNetCraft(const proto: UInt64; const ipPacked: UInt64; const a2: UInt64; const a3: UInt64): UInt64; forward;
 function SyscallHandleMkDir(const pathAddr: PtrUInt; const pathLen: PtrUInt): UInt64; forward;
 function SyscallHandleOpen(const pathAddr: PtrUInt; const pathLen: PtrUInt; const flags: UInt64): UInt64; forward;
 function SyscallHandleStat(const pathAddr: PtrUInt; const pathLen: PtrUInt; const statAddr: PtrUInt): UInt64; forward;
@@ -187,6 +208,30 @@ begin
     DelSafePanic(PChar('SubSpan out of bounds'#0), f, ln);
   if subLen > 0 then
     Result.ptr := PDelSafeSpanElem_USize(PtrUInt(s.ptr) + PtrUInt(startIdx) * SizeOf(PtrUInt))
+  else
+    Result.ptr := nil;
+  Result.len := PtrUInt(subLen);
+end;
+
+function DelSafeMakeSpan_UInt64(const p: PDelSafeSpanElem_UInt64; const n: PtrUInt): TDelSafeSpan_UInt64;
+begin
+  Result.ptr := p;
+  Result.len := n;
+end;
+
+function DelSafeSpanAt_UInt64(const s: TDelSafeSpan_UInt64; const idx: PtrUInt; const f: PChar; const ln: Int32): PDelSafeSpanElem_UInt64;
+begin
+  if idx >= s.len then
+    DelSafePanic(PChar('Span index out of bounds'#0), f, ln);
+  Result := PDelSafeSpanElem_UInt64(PtrUInt(s.ptr) + idx * SizeOf(UInt64));
+end;
+
+function DelSafeSubSpan_UInt64(const s: TDelSafeSpan_UInt64; const startIdx: Int64; const subLen: Int64; const f: PChar; const ln: Int32): TDelSafeSpan_UInt64;
+begin
+  if (startIdx < 0) or (subLen < 0) or (PtrUInt(startIdx) > s.len) or (PtrUInt(subLen) > (s.len - PtrUInt(startIdx))) then
+    DelSafePanic(PChar('SubSpan out of bounds'#0), f, ln);
+  if subLen > 0 then
+    Result.ptr := PDelSafeSpanElem_UInt64(PtrUInt(s.ptr) + PtrUInt(startIdx) * SizeOf(UInt64))
   else
     Result.ptr := nil;
   Result.len := PtrUInt(subLen);
@@ -816,9 +861,9 @@ begin
                                                                 end
                                                                 else
                                                                 begin
-                                                                  if (sysNum = SYS_FB_BLIT) then
+                                                                  if (sysNum = SYS_DEBUG) then
                                                                   begin
-                                                                    retVal := SyscallHandleFbBlit(arg0, arg1, PtrUInt(arg2), arg3);
+                                                                    retVal := SyscallHandleDebug(arg0, arg1, arg2, arg3);
                                                                     // unsafe block
                                                                     begin
                                                                       frame^.rax := retVal;
@@ -827,9 +872,9 @@ begin
                                                                   end
                                                                   else
                                                                   begin
-                                                                    if (sysNum = SYS_OPEN) then
+                                                                    if (sysNum = SYS_TCP_LISTEN) then
                                                                     begin
-                                                                      retVal := SyscallHandleOpen(PtrUInt(arg0), PtrUInt(arg1), arg2);
+                                                                      retVal := SyscallHandleTcpListen(arg0);
                                                                       // unsafe block
                                                                       begin
                                                                         frame^.rax := retVal;
@@ -838,9 +883,9 @@ begin
                                                                     end
                                                                     else
                                                                     begin
-                                                                      if (sysNum = SYS_STAT) then
+                                                                      if (sysNum = SYS_TCP_SOCK) then
                                                                       begin
-                                                                        retVal := SyscallHandleStat(PtrUInt(arg0), PtrUInt(arg1), PtrUInt(arg2));
+                                                                        retVal := SyscallHandleTcpSock(arg0, arg1, arg2, arg3);
                                                                         // unsafe block
                                                                         begin
                                                                           frame^.rax := retVal;
@@ -849,56 +894,20 @@ begin
                                                                       end
                                                                       else
                                                                       begin
-                                                                        if (sysNum = SYS_WAITPID) then
+                                                                        if (sysNum = SYS_NET_SNIFF) then
                                                                         begin
-                                                                          wnohang := ((arg0 and $80000000) <> UInt64(0));
-                                                                          fd := Int32((arg0 and $7FFFFFFF));
-                                                                          if (((fd <= 0) or (fd >= MAX_TASKS)) or (SchedGetTaskState(fd) = TASK_UNUSED)) then
-                                                                          begin
-                                                                            // unsafe block
-                                                                            begin
-                                                                              frame^.rax := $FFFFFFFFFFFFFFFF;
-                                                                            end;
-                                                                            Exit(frameAddr);
-                                                                          end;
-                                                                          if (SchedGetTaskState(fd) = TASK_FINISHED) then
-                                                                          begin
-                                                                            if ((arg1 <> UInt64(0)) and VmmIsUserRange(PtrUInt(arg1), 4)) then
-                                                                            begin
-                                                                              // unsafe block
-                                                                              begin
-                                                                                PInt32(PtrUInt(PtrUInt(arg1)))^ := SchedGetTaskExitCode(fd);
-                                                                              end;
-                                                                            end;
-                                                                            SchedReapTask(fd);
-                                                                            SyscallPosixCount := (SyscallPosixCount + 1);
-                                                                            // unsafe block
-                                                                            begin
-                                                                              frame^.rax := UInt64(fd);
-                                                                            end;
-                                                                            Exit(frameAddr);
-                                                                          end;
-                                                                          if wnohang then
-                                                                          begin
-                                                                            SyscallPosixCount := (SyscallPosixCount + 1);
-                                                                            // unsafe block
-                                                                            begin
-                                                                              frame^.rax := 0;
-                                                                            end;
-                                                                            Exit(frameAddr);
-                                                                          end;
+                                                                          retVal := SyscallHandleNetSniff(arg0, arg1, PtrUInt(arg2));
                                                                           // unsafe block
                                                                           begin
-                                                                            frame^.rip := (frame^.rip - 2);
+                                                                            frame^.rax := retVal;
                                                                           end;
-                                                                          SchedSleepCurrent(1);
-                                                                          Exit(SchedOnYield(frameAddr));
+                                                                          Exit(frameAddr);
                                                                         end
                                                                         else
                                                                         begin
-                                                                          if (sysNum = SYS_SPAWN) then
+                                                                          if (sysNum = SYS_NET_CRAFT) then
                                                                           begin
-                                                                            retVal := SyscallHandleSpawn(PtrUInt(arg0), PtrUInt(arg1), PtrUInt(arg2), PtrUInt(arg3));
+                                                                            retVal := SyscallHandleNetCraft(arg0, arg1, arg2, arg3);
                                                                             // unsafe block
                                                                             begin
                                                                               frame^.rax := retVal;
@@ -907,17 +916,9 @@ begin
                                                                           end
                                                                           else
                                                                           begin
-                                                                            if (sysNum = SYS_SBRK) then
+                                                                            if (sysNum = SYS_FB_BLIT) then
                                                                             begin
-                                                                              retVal := UInt64(SchedSbrkCurrent(PtrUInt(arg0)));
-                                                                              if (retVal = UInt64(0)) then
-                                                                              begin
-                                                                                retVal := $FFFFFFFFFFFFFFFF;
-                                                                              end
-                                                                              else
-                                                                              begin
-                                                                                SyscallPosixCount := (SyscallPosixCount + 1);
-                                                                              end;
+                                                                              retVal := SyscallHandleFbBlit(arg0, arg1, PtrUInt(arg2), arg3);
                                                                               // unsafe block
                                                                               begin
                                                                                 frame^.rax := retVal;
@@ -926,14 +927,118 @@ begin
                                                                             end
                                                                             else
                                                                             begin
-                                                                              if (sysNum = SYS_SYSINFO) then
+                                                                              if (sysNum = SYS_OPEN) then
                                                                               begin
-                                                                                retVal := SyscallHandleSysInfo(PtrUInt(arg0));
+                                                                                retVal := SyscallHandleOpen(PtrUInt(arg0), PtrUInt(arg1), arg2);
                                                                                 // unsafe block
                                                                                 begin
                                                                                   frame^.rax := retVal;
                                                                                 end;
                                                                                 Exit(frameAddr);
+                                                                              end
+                                                                              else
+                                                                              begin
+                                                                                if (sysNum = SYS_STAT) then
+                                                                                begin
+                                                                                  retVal := SyscallHandleStat(PtrUInt(arg0), PtrUInt(arg1), PtrUInt(arg2));
+                                                                                  // unsafe block
+                                                                                  begin
+                                                                                    frame^.rax := retVal;
+                                                                                  end;
+                                                                                  Exit(frameAddr);
+                                                                                end
+                                                                                else
+                                                                                begin
+                                                                                  if (sysNum = SYS_WAITPID) then
+                                                                                  begin
+                                                                                    wnohang := ((arg0 and $80000000) <> UInt64(0));
+                                                                                    fd := Int32((arg0 and $7FFFFFFF));
+                                                                                    if (((fd <= 0) or (fd >= MAX_TASKS)) or (SchedGetTaskState(fd) = TASK_UNUSED)) then
+                                                                                    begin
+                                                                                      // unsafe block
+                                                                                      begin
+                                                                                        frame^.rax := $FFFFFFFFFFFFFFFF;
+                                                                                      end;
+                                                                                      Exit(frameAddr);
+                                                                                    end;
+                                                                                    if (SchedGetTaskState(fd) = TASK_FINISHED) then
+                                                                                    begin
+                                                                                      if ((arg1 <> UInt64(0)) and VmmIsUserRange(PtrUInt(arg1), 4)) then
+                                                                                      begin
+                                                                                        // unsafe block
+                                                                                        begin
+                                                                                          PInt32(PtrUInt(PtrUInt(arg1)))^ := SchedGetTaskExitCode(fd);
+                                                                                        end;
+                                                                                      end;
+                                                                                      SchedReapTask(fd);
+                                                                                      SyscallPosixCount := (SyscallPosixCount + 1);
+                                                                                      // unsafe block
+                                                                                      begin
+                                                                                        frame^.rax := UInt64(fd);
+                                                                                      end;
+                                                                                      Exit(frameAddr);
+                                                                                    end;
+                                                                                    if wnohang then
+                                                                                    begin
+                                                                                      SyscallPosixCount := (SyscallPosixCount + 1);
+                                                                                      // unsafe block
+                                                                                      begin
+                                                                                        frame^.rax := 0;
+                                                                                      end;
+                                                                                      Exit(frameAddr);
+                                                                                    end;
+                                                                                    // unsafe block
+                                                                                    begin
+                                                                                      frame^.rip := (frame^.rip - 2);
+                                                                                    end;
+                                                                                    SchedSleepCurrent(1);
+                                                                                    Exit(SchedOnYield(frameAddr));
+                                                                                  end
+                                                                                  else
+                                                                                  begin
+                                                                                    if (sysNum = SYS_SPAWN) then
+                                                                                    begin
+                                                                                      retVal := SyscallHandleSpawn(PtrUInt(arg0), PtrUInt(arg1), PtrUInt(arg2), PtrUInt(arg3));
+                                                                                      // unsafe block
+                                                                                      begin
+                                                                                        frame^.rax := retVal;
+                                                                                      end;
+                                                                                      Exit(frameAddr);
+                                                                                    end
+                                                                                    else
+                                                                                    begin
+                                                                                      if (sysNum = SYS_SBRK) then
+                                                                                      begin
+                                                                                        retVal := UInt64(SchedSbrkCurrent(PtrUInt(arg0)));
+                                                                                        if (retVal = UInt64(0)) then
+                                                                                        begin
+                                                                                          retVal := $FFFFFFFFFFFFFFFF;
+                                                                                        end
+                                                                                        else
+                                                                                        begin
+                                                                                          SyscallPosixCount := (SyscallPosixCount + 1);
+                                                                                        end;
+                                                                                        // unsafe block
+                                                                                        begin
+                                                                                          frame^.rax := retVal;
+                                                                                        end;
+                                                                                        Exit(frameAddr);
+                                                                                      end
+                                                                                      else
+                                                                                      begin
+                                                                                        if (sysNum = SYS_SYSINFO) then
+                                                                                        begin
+                                                                                          retVal := SyscallHandleSysInfo(PtrUInt(arg0));
+                                                                                          // unsafe block
+                                                                                          begin
+                                                                                            frame^.rax := retVal;
+                                                                                          end;
+                                                                                          Exit(frameAddr);
+                                                                                        end;
+                                                                                      end;
+                                                                                    end;
+                                                                                  end;
+                                                                                end;
                                                                               end;
                                                                             end;
                                                                           end;
@@ -1192,7 +1297,7 @@ begin
       i := (i + 1);
     end;
   end;
-  nodeIdx := VfsFindBySpan(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((nameBuf)[0]), PtrUInt(Length(nameBuf))), Int64(0), Int64(Int32(nameLen)), PChar('syscall'#0), 260));
+  nodeIdx := VfsFindBySpan(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((nameBuf)[0]), PtrUInt(Length(nameBuf))), Int64(0), Int64(Int32(nameLen)), PChar('syscall'#0), 274));
   if (nodeIdx < 0) then
   begin
     Exit($FFFFFFFFFFFFFFFF);
@@ -1248,7 +1353,7 @@ begin
       SyscallFileBuf[i] := p^;
       i := (i + 1);
     end;
-    nodeIdx := VfsCreateAndWrite(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((nameBuf)[0]), PtrUInt(Length(nameBuf))), Int64(0), Int64(Int32(nameLen)), PChar('syscall'#0), 308), PUInt8(PtrUInt(PtrUInt((@SyscallFileBuf[0])))), len);
+    nodeIdx := VfsCreateAndWrite(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((nameBuf)[0]), PtrUInt(Length(nameBuf))), Int64(0), Int64(Int32(nameLen)), PChar('syscall'#0), 322), PUInt8(PtrUInt(PtrUInt((@SyscallFileBuf[0])))), len);
   end;
   if (nodeIdx < 0) then
   begin
@@ -1525,7 +1630,7 @@ begin
       Exit($FFFFFFFFFFFFFFFF);
     end;
   end;
-  if (not VfsRemoveBySpan(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pathBuf)[0]), PtrUInt(Length(pathBuf))), Int64(0), Int64(Int32(pathLen)), PChar('syscall'#0), 530))) then
+  if (not VfsRemoveBySpan(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pathBuf)[0]), PtrUInt(Length(pathBuf))), Int64(0), Int64(Int32(pathLen)), PChar('syscall'#0), 544))) then
   begin
     Exit($FFFFFFFFFFFFFFFF);
   end;
@@ -1551,7 +1656,7 @@ begin
       Exit($FFFFFFFFFFFFFFFF);
     end;
   end;
-  if (not VfsRename(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((oldBuf)[0]), PtrUInt(Length(oldBuf))), Int64(0), Int64(Int32(oldLen)), PChar('syscall'#0), 552), DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((newBuf)[0]), PtrUInt(Length(newBuf))), Int64(0), Int64(Int32(newLen)), PChar('syscall'#0), 553))) then
+  if (not VfsRename(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((oldBuf)[0]), PtrUInt(Length(oldBuf))), Int64(0), Int64(Int32(oldLen)), PChar('syscall'#0), 566), DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((newBuf)[0]), PtrUInt(Length(newBuf))), Int64(0), Int64(Int32(newLen)), PChar('syscall'#0), 567))) then
   begin
     Exit($FFFFFFFFFFFFFFFF);
   end;
@@ -1699,7 +1804,7 @@ begin
   wasPreempt := SchedIsPreemptEnabled();
   SchedSetPreempt(false);
   EnableInterrupts();
-  ok := DnsResolve(dns.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((hostBuf)[0]), PtrUInt(Length(hostBuf))), Int64(0), Int64(Int32(hostLen)), PChar('syscall'#0), 649)), dns.TDelSafeSpan_UInt8(DelSafeMakeSpan_UInt8(@((outIp)[0]), PtrUInt(Length(outIp)))));
+  ok := DnsResolve(dns.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((hostBuf)[0]), PtrUInt(Length(hostBuf))), Int64(0), Int64(Int32(hostLen)), PChar('syscall'#0), 663)), dns.TDelSafeSpan_UInt8(DelSafeMakeSpan_UInt8(@((outIp)[0]), PtrUInt(Length(outIp)))));
   DisableInterrupts();
   SchedSetPreempt(wasPreempt);
   if (not ok) then
@@ -1767,7 +1872,7 @@ begin
     begin
       Exit(i);
     end;
-    DelSafeSpanAt_UInt8(dst, PtrUInt(i), PChar('syscall'#0), 711)^ := b;
+    DelSafeSpanAt_UInt8(dst, PtrUInt(i), PChar('syscall'#0), 725)^ := b;
     i := (i + 1);
   end;
   Exit(i);
@@ -1810,7 +1915,7 @@ begin
   EnableInterrupts();
   // unsafe block
   begin
-    ok := TcpHttpGet(tcp.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((hostBuf)[0]), PtrUInt(Length(hostBuf))), Int64(0), Int64(hostLen), PChar('syscall'#0), 751)), tcp.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pathBuf)[0]), PtrUInt(Length(pathBuf))), Int64(0), Int64(pathLen), PChar('syscall'#0), 752)), port, tcp.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((SyscallFileBuf)[0]), PtrUInt(Length(SyscallFileBuf))), Int64(0), Int64(Int32(maxLen)), PChar('syscall'#0), 754)), (@gotLen));
+    ok := TcpHttpGet(tcp.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((hostBuf)[0]), PtrUInt(Length(hostBuf))), Int64(0), Int64(hostLen), PChar('syscall'#0), 765)), tcp.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pathBuf)[0]), PtrUInt(Length(pathBuf))), Int64(0), Int64(pathLen), PChar('syscall'#0), 766)), port, tcp.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((SyscallFileBuf)[0]), PtrUInt(Length(SyscallFileBuf))), Int64(0), Int64(Int32(maxLen)), PChar('syscall'#0), 768)), (@gotLen));
   end;
   DisableInterrupts();
   SchedSetPreempt(wasPreempt);
@@ -2022,7 +2127,7 @@ begin
     begin
       Exit($FFFFFFFFFFFFFFFF);
     end;
-    nodeIdx := VfsFindBySpan(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pathBuf)[0]), PtrUInt(Length(pathBuf))), Int64(0), Int64(pathLen), PChar('syscall'#0), 925));
+    nodeIdx := VfsFindBySpan(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pathBuf)[0]), PtrUInt(Length(pathBuf))), Int64(0), Int64(pathLen), PChar('syscall'#0), 939));
     if ((nodeIdx < 0) or VfsIsDir(nodeIdx)) then
     begin
       Exit($FFFFFFFFFFFFFFFF);
@@ -2123,6 +2228,394 @@ begin
   Exit($FFFFFFFFFFFFFFFF);
 end;
 
+function SyscallHandleDebug(const op: UInt64; const a1: UInt64; const a2: UInt64; const a3: UInt64): UInt64;
+var
+  elfBuf: array[0..63] of UInt8;
+  argsBuf: array[0..127] of UInt8;
+  regs: array[0..15] of UInt64;
+  argsLen: Int32;
+  wasPreempt: Boolean;
+  tid: Int32;
+  st: UInt32;
+  slot: Int32;
+  bVal: Int32;
+  i: Int32;
+begin
+  FillChar(elfBuf, SizeOf(elfBuf), 0);
+  FillChar(argsBuf, SizeOf(argsBuf), 0);
+  FillChar(regs, SizeOf(regs), 0);
+  if (op = DBG_OP_SPAWN_STOPPED) then
+  begin
+    if ((a2 = UInt64(0)) or (a2 > UInt64(47))) then
+    begin
+      Exit($FFFFFFFFFFFFFFFF);
+    end;
+    // unsafe block
+    begin
+      if (not SyscallCopyUserBytes(PtrUInt(a1), PtrUInt((@elfBuf[0])), PtrUInt(a2))) then
+      begin
+        Exit($FFFFFFFFFFFFFFFF);
+      end;
+    end;
+    argsLen := 0;
+    if (a3 <> UInt64(0)) then
+    begin
+      argsLen := SyscallCopyUserCStr(PtrUInt(a3), DelSafeMakeSpan_UInt8(@((argsBuf)[0]), PtrUInt(Length(argsBuf))), 127);
+      if (argsLen < 0) then
+      begin
+        Exit($FFFFFFFFFFFFFFFF);
+      end;
+    end;
+    wasPreempt := SchedIsPreemptEnabled();
+    SchedSetPreempt(false);
+    tid := Elf64SpawnFromVfsWithArgs(elf64.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((elfBuf)[0]), PtrUInt(Length(elfBuf))), Int64(0), Int64(Int32(a2)), PChar('syscall'#0), 1055)), elf64.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((argsBuf)[0]), PtrUInt(Length(argsBuf))), Int64(0), Int64(argsLen), PChar('syscall'#0), 1056)));
+    if (tid <= 0) then
+    begin
+      SchedSetPreempt(wasPreempt);
+      Exit($FFFFFFFFFFFFFFFF);
+    end;
+    if (not SchedDebugAttachStopped(tid)) then
+    begin
+      SchedKillTask(tid);
+      SchedReapTask(tid);
+      SchedSetPreempt(wasPreempt);
+      Exit($FFFFFFFFFFFFFFFF);
+    end;
+    SchedSetPreempt(wasPreempt);
+    Exit(UInt64(tid));
+  end
+  else
+  begin
+    if (op = DBG_OP_GET_REGS) then
+    begin
+      if (not VmmIsUserRange(PtrUInt(a2), 128)) then
+      begin
+        Exit($FFFFFFFFFFFFFFFF);
+      end;
+      if (not SchedDebugGetRegs(Int32(a1), DelSafeMakeSpan_UInt64(@((regs)[0]), PtrUInt(Length(regs))))) then
+      begin
+        Exit($FFFFFFFFFFFFFFFF);
+      end;
+      // unsafe block
+      begin
+        i := 0;
+        while (i < 16) do
+        begin
+          PUInt64(PtrUInt((PtrUInt(a2) + (PtrUInt(i) * 8))))^ := regs[i];
+          i := (i + 1);
+        end;
+      end;
+      Exit(0);
+    end
+    else
+    begin
+      if (op = DBG_OP_SET_BP) then
+      begin
+        slot := SchedDebugSetBp(Int32(a1), PtrUInt(a2));
+        if (slot < 0) then
+        begin
+          Exit($FFFFFFFFFFFFFFFF);
+        end;
+        Exit(UInt64(slot));
+      end
+      else
+      begin
+        if (op = DBG_OP_CLEAR_BP) then
+        begin
+          if SchedDebugClearBp(Int32(a1), PtrUInt(a2)) then
+          begin
+            Exit(0);
+          end;
+          Exit($FFFFFFFFFFFFFFFF);
+        end
+        else
+        begin
+          if (op = DBG_OP_STEP) then
+          begin
+            if SchedDebugResume(Int32(a1), true) then
+            begin
+              Exit(0);
+            end;
+            Exit($FFFFFFFFFFFFFFFF);
+          end
+          else
+          begin
+            if (op = DBG_OP_CONT) then
+            begin
+              if SchedDebugResume(Int32(a1), false) then
+              begin
+                Exit(0);
+              end;
+              Exit($FFFFFFFFFFFFFFFF);
+            end
+            else
+            begin
+              if (op = DBG_OP_WAIT) then
+              begin
+                tid := Int32(a1);
+                st := SchedGetTaskState(tid);
+                if (st = TASK_UNUSED) then
+                begin
+                  Exit($FFFFFFFFFFFFFFFF);
+                end
+                else
+                begin
+                  if (st = TASK_STOPPED) then
+                  begin
+                    Exit(UInt64(SchedDebugGetStopVec(tid)));
+                  end
+                  else
+                  begin
+                    if (st = TASK_FINISHED) then
+                    begin
+                      if ((a2 <> UInt64(0)) and VmmIsUserRange(PtrUInt(a2), 4)) then
+                      begin
+                        // unsafe block
+                        begin
+                          PInt32(PtrUInt(PtrUInt(a2)))^ := SchedGetTaskExitCode(tid);
+                        end;
+                      end;
+                      SchedReapTask(tid);
+                      Exit(2);
+                    end;
+                  end;
+                end;
+                Exit(0);
+              end
+              else
+              begin
+                if (op = DBG_OP_PEEK_BYTE) then
+                begin
+                  bVal := SchedDebugPeekByte(Int32(a1), PtrUInt(a2));
+                  if (bVal < 0) then
+                  begin
+                    Exit($FFFFFFFFFFFFFFFF);
+                  end;
+                  Exit(UInt64(bVal));
+                end;
+              end;
+            end;
+          end;
+        end;
+      end;
+    end;
+  end;
+  Exit($FFFFFFFFFFFFFFFF);
+end;
+
+function SyscallHandleTcpListen(const port: UInt64): UInt64;
+var
+  sid: Int32;
+begin
+  sid := TcpSockListen(UInt16(port));
+  if (sid < 0) then
+  begin
+    Exit($FFFFFFFFFFFFFFFF);
+  end;
+  Exit(UInt64(sid));
+end;
+
+function SyscallHandleTcpSock(const op: UInt64; const a1: UInt64; const a2: UInt64; const a3: UInt64): UInt64;
+var
+  ip0: UInt8;
+  ip1: UInt8;
+  ip2: UInt8;
+  ip3: UInt8;
+  tmpBuf: array[0..1407] of UInt8;
+  res: Int32;
+  nLen: Int32;
+  wasPreempt: Boolean;
+  i: Int32;
+begin
+  FillChar(tmpBuf, SizeOf(tmpBuf), 0);
+  if (op = UInt64(0)) then
+  begin
+    res := TcpSockAccept(Int32(a1));
+    if (res < 0) then
+    begin
+      Exit($FFFFFFFFFFFFFFFF);
+    end;
+    Exit(UInt64(res));
+  end
+  else
+  begin
+    if (op = UInt64(1)) then
+    begin
+      ip0 := UInt8(((a1 shr 24) and $FF));
+      ip1 := UInt8(((a1 shr 16) and $FF));
+      ip2 := UInt8(((a1 shr 8) and $FF));
+      ip3 := UInt8((a1 and $FF));
+      wasPreempt := SchedIsPreemptEnabled();
+      SchedSetPreempt(false);
+      EnableInterrupts();
+      res := TcpSockConnect(ip0, ip1, ip2, ip3, UInt16(a2), a3);
+      DisableInterrupts();
+      SchedSetPreempt(wasPreempt);
+      if (res < 0) then
+      begin
+        Exit($FFFFFFFFFFFFFFFF);
+      end;
+      Exit(UInt64(res));
+    end
+    else
+    begin
+      if (op = UInt64(2)) then
+      begin
+        nLen := Int32(a3);
+        if (((nLen < 0) or (nLen > 1400)) or ((nLen > 0) and (not VmmIsUserRange(PtrUInt(a2), PtrUInt(nLen))))) then
+        begin
+          Exit($FFFFFFFFFFFFFFFF);
+        end;
+        // unsafe block
+        begin
+          if ((nLen > 0) and (not SyscallCopyUserBytes(PtrUInt(a2), PtrUInt((@tmpBuf[0])), PtrUInt(nLen)))) then
+          begin
+            Exit($FFFFFFFFFFFFFFFF);
+          end;
+          res := TcpSockSend(Int32(a1), PtrUInt((@tmpBuf[0])), nLen);
+        end;
+        if (res < 0) then
+        begin
+          Exit($FFFFFFFFFFFFFFFF);
+        end;
+        Exit(UInt64(res));
+      end
+      else
+      begin
+        if (op = UInt64(3)) then
+        begin
+          nLen := Int32(a3);
+          if (((nLen <= 0) or (nLen > 1400)) or (not VmmIsUserRange(PtrUInt(a2), PtrUInt(nLen)))) then
+          begin
+            Exit($FFFFFFFFFFFFFFFF);
+          end;
+          // unsafe block
+          begin
+            res := TcpSockRecv(Int32(a1), PtrUInt((@tmpBuf[0])), nLen);
+            if (res > 0) then
+            begin
+              i := 0;
+              while (i < res) do
+              begin
+                PUInt8(PtrUInt((PtrUInt(a2) + PtrUInt(i))))^ := tmpBuf[i];
+                i := (i + 1);
+              end;
+            end;
+          end;
+          if (res = (- 2)) then
+          begin
+            Exit($FFFFFFFFFFFFFFFE);
+          end;
+          if (res < 0) then
+          begin
+            Exit($FFFFFFFFFFFFFFFF);
+          end;
+          Exit(UInt64(res));
+        end
+        else
+        begin
+          if (op = UInt64(4)) then
+          begin
+            if TcpSockClose(Int32(a1)) then
+            begin
+              Exit(0);
+            end;
+            Exit($FFFFFFFFFFFFFFFF);
+          end;
+        end;
+      end;
+    end;
+  end;
+  Exit($FFFFFFFFFFFFFFFF);
+end;
+
+function SyscallHandleNetSniff(const op: UInt64; const idx: UInt64; const outAddr: PtrUInt): UInt64;
+var
+  cap: TFwPktCapture;
+begin
+  if (op = UInt64(0)) then
+  begin
+    Exit(UInt64(FwGetCaptureCount()));
+  end
+  else
+  begin
+    if (op = UInt64(1)) then
+    begin
+      if (not VmmIsUserRange(outAddr, 48)) then
+      begin
+        Exit($FFFFFFFFFFFFFFFF);
+      end;
+      // unsafe block
+      begin
+        if FwGetCapture(Int32(idx), (@cap)) then
+        begin
+          PTFwPktCapture(PtrUInt(outAddr))^ := cap;
+          Exit(1);
+        end;
+      end;
+      Exit(0);
+    end
+    else
+    begin
+      if (op = UInt64(2)) then
+      begin
+        FwClearCaptures();
+        Exit(0);
+      end;
+    end;
+  end;
+  Exit($FFFFFFFFFFFFFFFF);
+end;
+
+function SyscallHandleNetCraft(const proto: UInt64; const ipPacked: UInt64; const a2: UInt64; const a3: UInt64): UInt64;
+var
+  ip0: UInt8;
+  ip1: UInt8;
+  ip2: UInt8;
+  ip3: UInt8;
+  rtt: UInt64;
+  wasPreempt: Boolean;
+  ok: Boolean;
+  pr: Int32;
+begin
+  ip0 := UInt8(((ipPacked shr 24) and $FF));
+  ip1 := UInt8(((ipPacked shr 16) and $FF));
+  ip2 := UInt8(((ipPacked shr 8) and $FF));
+  ip3 := UInt8((ipPacked and $FF));
+  if (proto = UInt64(1)) then
+  begin
+    rtt := 0;
+    wasPreempt := SchedIsPreemptEnabled();
+    SchedSetPreempt(false);
+    EnableInterrupts();
+    // unsafe block
+    begin
+      ok := NetPingTtl(ip0, ip1, ip2, ip3, UInt16(a3), UInt8(a2), (@rtt));
+    end;
+    DisableInterrupts();
+    SchedSetPreempt(wasPreempt);
+    if ok then
+    begin
+      Exit(1);
+    end;
+    Exit(0);
+  end
+  else
+  begin
+    if (proto = UInt64(6)) then
+    begin
+      wasPreempt := SchedIsPreemptEnabled();
+      SchedSetPreempt(false);
+      EnableInterrupts();
+      pr := TcpProbePort(ip0, ip1, ip2, ip3, UInt16(a2));
+      DisableInterrupts();
+      SchedSetPreempt(wasPreempt);
+      Exit(UInt64(pr));
+    end;
+  end;
+  Exit($FFFFFFFFFFFFFFFF);
+end;
+
 function SyscallHandleMkDir(const pathAddr: PtrUInt; const pathLen: PtrUInt): UInt64;
 var
   pathBuf: array[0..63] of UInt8;
@@ -2139,7 +2632,7 @@ begin
       Exit($FFFFFFFFFFFFFFFF);
     end;
   end;
-  if (VfsCreateDir(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pathBuf)[0]), PtrUInt(Length(pathBuf))), Int64(0), Int64(Int32(pathLen)), PChar('syscall'#0), 1021)) < 0) then
+  if (VfsCreateDir(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pathBuf)[0]), PtrUInt(Length(pathBuf))), Int64(0), Int64(Int32(pathLen)), PChar('syscall'#0), 1280)) < 0) then
   begin
     Exit($FFFFFFFFFFFFFFFF);
   end;
@@ -2168,7 +2661,7 @@ begin
       Exit($FFFFFFFFFFFFFFFF);
     end;
   end;
-  pathSpan := DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pathBuf)[0]), PtrUInt(Length(pathBuf))), Int64(0), Int64(Int32(pathLen)), PChar('syscall'#0), 1044);
+  pathSpan := DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pathBuf)[0]), PtrUInt(Length(pathBuf))), Int64(0), Int64(Int32(pathLen)), PChar('syscall'#0), 1303);
   nodeIdx := VfsFindBySpan(pathSpan);
   if ((nodeIdx < 0) and ((flags and 4) <> UInt64(0))) then
   begin
@@ -2213,7 +2706,7 @@ begin
       Exit($FFFFFFFFFFFFFFFF);
     end;
   end;
-  nodeIdx := VfsFindBySpan(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pathBuf)[0]), PtrUInt(Length(pathBuf))), Int64(0), Int64(Int32(pathLen)), PChar('syscall'#0), 1079));
+  nodeIdx := VfsFindBySpan(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pathBuf)[0]), PtrUInt(Length(pathBuf))), Int64(0), Int64(Int32(pathLen)), PChar('syscall'#0), 1338));
   if (nodeIdx < 0) then
   begin
     Exit($FFFFFFFFFFFFFFFF);
@@ -2265,7 +2758,7 @@ begin
       end;
     end;
   end;
-  tid := Elf64SpawnFromVfsWithArgs(elf64.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((elfBuf)[0]), PtrUInt(Length(elfBuf))), Int64(0), Int64(Int32(elfLen)), PChar('syscall'#0), 1120)), elf64.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((argsBuf)[0]), PtrUInt(Length(argsBuf))), Int64(0), Int64(Int32(argsLen)), PChar('syscall'#0), 1121)));
+  tid := Elf64SpawnFromVfsWithArgs(elf64.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((elfBuf)[0]), PtrUInt(Length(elfBuf))), Int64(0), Int64(Int32(elfLen)), PChar('syscall'#0), 1379)), elf64.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((argsBuf)[0]), PtrUInt(Length(argsBuf))), Int64(0), Int64(Int32(argsLen)), PChar('syscall'#0), 1380)));
   if (tid <= 0) then
   begin
     Exit($FFFFFFFFFFFFFFFF);

@@ -1595,6 +1595,7 @@ var
     cwdOut: array[32] of UInt8 := Default(array[32] of UInt8);
     cwdLen: Int32;
     idx: Int32;
+    prevScroll: Int32;
 begin
     // 1. Read-only TarFS file must be refused by VfsMoveToTrash
     VfsFillTestName(SpanFromArray(roName), "version.txt");
@@ -1609,6 +1610,18 @@ begin
     WmHandleMouseEvent(32, 214, 0);
     Assert((WmGetWindowCount() = 1) and (WmGetFocusedWindow() >= 0),
            "Files desktop shortcut did not open File Manager");
+
+    // 2b. Verify >32-entry listing, keyboard End/Home scrolling, and scrollbar click
+    Assert(FilesGetEntryCount() > 32, "File Manager should list more than 32 entries");
+    WmRenderFrame();
+    WmHandleKey(KEY_END as Char);
+    prevScroll := FilesGetScroll();
+    Assert(prevScroll > 0, "File Manager End key did not scroll down");
+    WmHandleMouseEvent(496, 90, MOUSE_BTN_LEFT);
+    WmHandleMouseEvent(496, 90, 0);
+    Assert(FilesGetScroll() < prevScroll, "File Manager scrollbar up button failed");
+    WmHandleKey(KEY_HOME as Char);
+    Assert(FilesGetScroll() = 0, "File Manager Home key did not scroll back to top");
 
     // 3. Create directory 'p25dir' via [+Dir] button and enter it with Enter
     WmHandleMouseEvent(124, 48, MOUSE_BTN_LEFT);
@@ -2934,7 +2947,7 @@ end CompileOnlyExactHelper;
 function RunElfExactHelper(elfFile: CStr; argsStr: CStr; expectedExit: Int32) return Bool is
 var
     outName: array[24] of UInt8 := Default(array[24] of UInt8);
-    runArgs: array[48] of UInt8 := Default(array[48] of UInt8);
+    runArgs: array[64] of UInt8 := Default(array[64] of UInt8);
     eLen: Int32;
     aLen: Int32;
     tid: Int32;
@@ -3046,6 +3059,191 @@ begin
 
     Assert(PmmGetFreeFrames() = freeBefore, "PMM leak after Phase 43 self-test");
 end RunPhase43SelfTests;
+
+procedure RunPhase44SelfTests is
+var
+    pBuf: array[32] of UInt8 := Default(array[32] of UInt8);
+    bBuf: array[4] of UInt8 := Default(array[4] of UInt8);
+    freeBefore: USize;
+    nodeIdx: Int32;
+    got: USize;
+begin
+    freeBefore := PmmGetFreeFrames();
+
+    // 1. Compile Mini Cutter and CrackMe #1 / #2 natively via delscc.elf
+    Assert(CompileOnlyExactHelper("cutter.dels", "cutter.elf"), "compile cutter.dels failed");
+    Assert(CompileOnlyExactHelper("crackme1.dels", "crackme1.elf"), "compile crackme1.dels failed");
+    Assert(CompileOnlyExactHelper("crackme2.dels", "crackme2.elf"), "compile crackme2.dels failed");
+
+    // 2. Verify CrackMe #1 (plaintext secret) and #2 (XOR $5A secret)
+    Assert(RunElfExactHelper("crackme1.elf", "wrong", 1), "crackme1 wrong should exit 1");
+    Assert(RunElfExactHelper("crackme1.elf", "SAFIRA_KEY_44", 0), "crackme1 right should exit 0");
+    Assert(RunElfExactHelper("crackme2.elf", "wrong", 1), "crackme2 wrong should exit 1");
+    Assert(RunElfExactHelper("crackme2.elf", "REX44", 0), "crackme2 right should exit 0");
+
+    // 3. Exercise Mini Cutter CLI modes (info, hex, strings, disasm)
+    Assert(RunElfExactHelper("cutter.elf", "info crackme1.elf", 0), "cutter info failed");
+    Assert(RunElfExactHelper("cutter.elf", "hex crackme1.elf 0", 0), "cutter hex failed");
+    Assert(RunElfExactHelper("cutter.elf", "strings crackme1.elf", 0), "cutter strings failed");
+    Assert(RunElfExactHelper("cutter.elf", "disasm crackme1.elf", 0), "cutter disasm failed");
+
+    // 4. Verify hex patcher writes byte $90 (nop) at offset 120 of patched.elf
+    Assert(RunElfExactHelper("cutter.elf", "patch crackme1.elf 120 90 patched.elf", 0), "cutter patch failed");
+    VfsFillTestName(SpanFromArray(pBuf), "patched.elf");
+    nodeIdx := VfsFindBySpan(SubSpan(SpanFromArray(pBuf), 0, 11));
+    Assert(nodeIdx >= 0, "patched.elf missing in VFS");
+    unsafe
+        got := VfsRead(nodeIdx, 120, PtrFromAddr<UInt8>(AddrOf(@bBuf[0])), 1);
+    end unsafe;
+    Assert((got = 1) and (bBuf[0] = $90), "patched.elf byte at 120 is not 0x90");
+
+    // 5. Verify Mini Cutter GUI demo mode and framebuffer restore
+    Assert(RunElfExactHelper("cutter.elf", "--gui-demo crackme1.elf", 44), "cutter --gui-demo failed");
+    Assert(not FbIsDoubleBuffered(), "Double buffer still active after cutter --gui-demo");
+
+    // 6. Clean up generated ELFs and verify zero PMM leak
+    VfsFillTestName(SpanFromArray(pBuf), "cutter.elf"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 10)), "rm cutter.elf");
+    VfsFillTestName(SpanFromArray(pBuf), "crackme1.elf"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 12)), "rm crackme1.elf");
+    VfsFillTestName(SpanFromArray(pBuf), "crackme2.elf"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 12)), "rm crackme2.elf");
+    VfsFillTestName(SpanFromArray(pBuf), "patched.elf"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 11)), "rm patched.elf");
+
+    Assert(PmmGetFreeFrames() = freeBefore, "PMM leak after Phase 44 self-test");
+end RunPhase44SelfTests;
+
+procedure RunPhase45SelfTests is
+var
+    pBuf: array[32] of UInt8 := Default(array[32] of UInt8);
+    freeBefore: USize;
+begin
+    freeBefore := PmmGetFreeFrames();
+
+    // 1. Compile Mini Debugger and CrackMe #1 target natively via delscc.elf
+    Assert(CompileOnlyExactHelper("safira_dbg.dels", "safira_dbg.elf"), "compile safira_dbg.dels failed");
+    Assert(CompileOnlyExactHelper("crackme1.dels", "crackme1.elf"), "compile crackme1.dels failed");
+
+    // 2. Run automated dynamic analysis: entry -> #DB step -> 0xCC BP -> #BP hit -> exit 0
+    Assert(RunElfExactHelper("safira_dbg.elf", "--demo crackme1.elf SAFIRA_KEY_44", 45), "safira_dbg --demo failed");
+    Assert(SchedReapFinished() = 0, "Unreaped task left after Phase 45");
+
+    // 3. Clean up generated ELFs and verify zero PMM leak
+    VfsFillTestName(SpanFromArray(pBuf), "safira_dbg.elf"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 14)), "rm safira_dbg.elf");
+    VfsFillTestName(SpanFromArray(pBuf), "crackme1.elf"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 12)), "rm crackme1.elf");
+
+    Assert(PmmGetFreeFrames() = freeBefore, "PMM leak after Phase 45 self-test");
+end RunPhase45SelfTests;
+
+procedure RunPhase46SelfTests is
+var
+    pBuf: array[32] of UInt8 := Default(array[32] of UInt8);
+    srvName: array[16] of UInt8 := Default(array[16] of UInt8);
+    srvArgs: array[24] of UInt8 := Default(array[24] of UInt8);
+    freeBefore: USize;
+    srvTid: Int32;
+    startTick: UInt64;
+    guard: Int32;
+begin
+    freeBefore := PmmGetFreeFrames();
+
+    // 1. Compile all 4 Phase 46 native networking/security tools
+    Assert(CompileOnlyExactHelper("snc.dels", "snc.elf"), "compile snc.dels failed");
+    Assert(CompileOnlyExactHelper("sniffer.dels", "sniffer.elf"), "compile sniffer.dels failed");
+    Assert(CompileOnlyExactHelper("portscan.dels", "portscan.elf"), "compile portscan.dels failed");
+    Assert(CompileOnlyExactHelper("pktcraft.dels", "pktcraft.elf"), "compile pktcraft.dels failed");
+
+    // 2. Clear firewall packet capture ring
+    Assert(RunElfExactHelper("sniffer.elf", "clear", 0), "sniffer clear failed");
+
+    // 3. Start silent background TCP echo server (snc -l 8080 --echo)
+    VfsFillTestName(SpanFromArray(srvName), "snc.elf");
+    VfsFillTestName(SpanFromArray(srvArgs), "-l 8080 --echo");
+    SchedSetPreempt(true);
+    srvTid := Elf64SpawnFromVfsWithArgs(
+        SubSpan(SpanFromArray(srvName), 0, 7),
+        SubSpan(SpanFromArray(srvArgs), 0, 14)
+    );
+    Assert(srvTid > 0, "Failed to spawn snc server");
+    startTick := PitGetTicks();
+    while (PitGetTicks() - startTick) < 4 do
+        HaltCpu();
+    end while;
+    SchedSetPreempt(false);
+
+    // 4. Scan ports 8079..8081 (expects only 8080 OPEN -> exit 1)
+    Assert(RunElfExactHelper("portscan.elf", "127.0.0.1 8079 8081", 1), "portscan expected 1 open port");
+
+    // 5. Connect with snc client and exchange HELLO_NETCAT <-> SNC_ACK
+    Assert(RunElfExactHelper("snc.elf", "127.0.0.1 8080 HELLO_NETCAT", 0), "snc client exchange failed");
+
+    // 6. Wait for background snc server to exit cleanly and reap it
+    SchedSetPreempt(true);
+    guard := 0;
+    while (SchedGetTaskState(srvTid) <> TASK_FINISHED) and (guard < 800) do
+        HaltCpu(); guard := guard + 1;
+    end while;
+    SchedSetPreempt(false);
+    Assert((SchedGetTaskState(srvTid) = TASK_FINISHED) and (SchedGetTaskExitCode(srvTid) = 0), "snc server exit failed");
+    Assert(SchedReapTask(srvTid), "Failed to reap snc server");
+
+    // 7. Send custom-TTL ICMP Echo to SLIRP gateway (10.0.2.2)
+    Assert(RunElfExactHelper("pktcraft.elf", "10.0.2.2 64", 0), "pktcraft ICMP failed");
+
+    // 8. Verify capture ring recorded TCP + ICMP + payload preview
+    Assert(RunElfExactHelper("sniffer.elf", "summary", 0), "sniffer summary failed");
+    Assert(SchedReapFinished() = 0, "Unreaped task left after Phase 46");
+
+    // 9. Clean up generated ELFs and verify zero PMM leak
+    VfsFillTestName(SpanFromArray(pBuf), "snc.elf"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 7)), "rm snc.elf");
+    VfsFillTestName(SpanFromArray(pBuf), "sniffer.elf"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 11)), "rm sniffer.elf");
+    VfsFillTestName(SpanFromArray(pBuf), "portscan.elf"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 12)), "rm portscan.elf");
+    VfsFillTestName(SpanFromArray(pBuf), "pktcraft.elf"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 12)), "rm pktcraft.elf");
+
+    Assert(PmmGetFreeFrames() = freeBefore, "PMM leak after Phase 46 self-test");
+end RunPhase46SelfTests;
+
+procedure RunPhase47SelfTests is
+var
+    pBuf: array[32] of UInt8 := Default(array[32] of UInt8);
+    freeBefore: USize;
+begin
+    freeBefore := PmmGetFreeFrames();
+
+    // 1. Compile applied cryptography & structured database tools natively via delscc.elf
+    Assert(CompileOnlyExactHelper("shash.dels", "shash.elf"), "compile shash.dels failed");
+    Assert(CompileOnlyExactHelper("safira_db.dels", "safira_db.elf"), "compile safira_db.dels failed");
+
+    // 2. Exercise SHA-256 (FIPS 180-4 'abc'), file hash, salted hash, XOR, and ChaCha20
+    Assert(RunElfExactHelper("shash.elf", "sha256 abc", 0), "shash sha256 abc failed");
+    Assert(RunElfExactHelper("shash.elf", "file version.txt", 0), "shash file version.txt failed");
+    Assert(RunElfExactHelper("shash.elf", "salt s4f1r4 secret123", 0), "shash salt failed");
+    Assert(RunElfExactHelper("shash.elf", "xor K47 SAFIRA_XOR", 0), "shash xor failed");
+    Assert(RunElfExactHelper("shash.elf", "chacha20 SAFIRA_KEY47 NONCE47 HELLO_CRYPTO", 0), "shash chacha20 failed");
+
+    // 3. Exercise SafiraFS v2 DB in both 'plain' and 'sha256' (salted) authentication modes
+    Assert(RunElfExactHelper("safira_db.elf", "init plain", 0), "db init plain failed");
+    Assert(RunElfExactHelper("safira_db.elf", "useradd alice secret123", 0), "db useradd alice failed");
+    Assert(RunElfExactHelper("safira_db.elf", "mode sha256", 0), "db mode sha256 failed");
+    Assert(RunElfExactHelper("safira_db.elf", "useradd bob secret123 s4f1r4", 0), "db useradd bob failed");
+    Assert(RunElfExactHelper("safira_db.elf", "auth alice secret123", 0), "db auth alice ok failed");
+    Assert(RunElfExactHelper("safira_db.elf", "auth alice wrong", 1), "db auth alice fail expected");
+    Assert(RunElfExactHelper("safira_db.elf", "auth bob secret123", 0), "db auth bob ok failed");
+    Assert(RunElfExactHelper("safira_db.elf", "auth bob wrong", 1), "db auth bob fail expected");
+    Assert(RunElfExactHelper("safira_db.elf", "query alice", 0), "db query alice failed");
+    Assert(RunElfExactHelper("safira_db.elf", "query bob", 0), "db query bob failed");
+    Assert(RunElfExactHelper("safira_db.elf", "msgadd alice bob Welcome Hello_Safira_DB", 0), "db msgadd failed");
+    Assert(RunElfExactHelper("safira_db.elf", "msgs bob", 0), "db msgs bob failed");
+    Assert(SchedReapFinished() = 0, "Unreaped task left after Phase 47");
+
+    // 4. Clean up temporary DB files/dirs and generated ELFs; verify zero PMM leak
+    VfsFillTestName(SpanFromArray(pBuf), "sys/db/mode.cfg"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 15)), "rm mode.cfg");
+    VfsFillTestName(SpanFromArray(pBuf), "sys/db/users.db"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 15)), "rm users.db");
+    VfsFillTestName(SpanFromArray(pBuf), "sys/db/messages.db"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 18)), "rm messages.db");
+    VfsFillTestName(SpanFromArray(pBuf), "sys/db"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 6)), "rm sys/db");
+    VfsFillTestName(SpanFromArray(pBuf), "sys"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 3)), "rm sys");
+    VfsFillTestName(SpanFromArray(pBuf), "shash.elf"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 9)), "rm shash.elf");
+    VfsFillTestName(SpanFromArray(pBuf), "safira_db.elf"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 13)), "rm safira_db.elf");
+
+    Assert(PmmGetFreeFrames() = freeBefore, "PMM leak after Phase 47 self-test");
+end RunPhase47SelfTests;
 
 export extern c procedure kmain(mbMagic: UInt32; mbInfoAddr: USize) is
 var
@@ -3168,6 +3366,7 @@ begin
     E1000Init();
     FwInit();
     NetInit();
+    TcpInit();
     RunPhase14SelfTests();
     SerialWriteLn("[INFO] E1000 NIC, Ethernet/ARP/IPv4/ICMP stack, and SLIRP ping (10.0.2.2) verified.");
 
@@ -3267,9 +3466,21 @@ begin
     RunPhase43SelfTests();
     SerialWriteLn("[INFO] Phase 43 (v5.0) systemd-style Service Manager (safirad, svcctl, WNOHANG, .svc, auto-restart) verified.");
 
+    RunPhase44SelfTests();
+    SerialWriteLn("[INFO] Phase 44 (v5.1) Mini Cutter (ELF64, hex, strings, entropy, x86_64 disasm, patcher) & CrackMe lab verified.");
+
+    RunPhase45SelfTests();
+    SerialWriteLn("[INFO] Phase 45 (v5.2) Mini Debugger (INT 3 #BP, RFLAGS.TF #DB, SYS_DEBUG 40, safira_dbg) verified.");
+
+    RunPhase46SelfTests();
+    SerialWriteLn("[INFO] Phase 46 (v5.3) Passive TCP sockets (41..44), Sniffer, Netcat (snc), PortScan & PktCraft verified.");
+
+    RunPhase47SelfTests();
+    SerialWriteLn("[INFO] Phase 47 (v5.4) Applied Cryptography (SHA-256, salt, XOR, ChaCha20) & Structured DB (safira_db) verified.");
+
     ConsoleSetColor(COLOR_LIGHT_CYAN, COLOR_BLUE);
     ConsoleWriteLn(" ==============================================================================");
-    ConsoleWriteLn("          KERNEL SAFIRA v5.0 (x86_64 Bare-Metal DelSafe -> FPC / C99)        ");
+    ConsoleWriteLn("          KERNEL SAFIRA v5.4 (x86_64 Bare-Metal DelSafe -> FPC / C99)        ");
     ConsoleWriteLn(" ==============================================================================");
     ConsoleWriteLn("");
 
@@ -3312,7 +3523,7 @@ begin
     ConsoleSetColor(COLOR_WHITE, COLOR_BLUE);
     ConsoleWriteLn(" Kernel Safira running in Ring 0 with Interactive Shell (type 'help').");
 
-    SerialWriteLn("[INFO] Phase 43 (v5.0) initialization complete. Interactive shell running in dedicated task.");
+    SerialWriteLn("[INFO] Phase 47 (v5.4) initialization complete. Interactive shell running in dedicated task.");
 
     SchedSetPreempt(true);
     shellTid := TaskSpawn(ShellTaskMain, 0);

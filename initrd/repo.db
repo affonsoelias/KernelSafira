@@ -7,3 +7,12 @@ fw|1.0.0|safira_fw.dels|bin/fw.elf|-|Kernel packet firewall CLI/GUI
 av|1.0.0|safira_av.dels|bin/av.elf|-|Antivirus integrity monitor and vaccine
 demo|1.0.0|vfs_demo.dels|bin/demo.elf|calc|VFS demo package (depends on calc)
 heartbeat|1.0.0|heartbeat.dels|bin/heartbeat.elf|-|Background heartbeat service daemon
+cutter|1.0.0|cutter.dels|bin/cutter.elf|-|ELF64 inspector, disassembler and hex patcher
+ctf_pack|1.0.0|crackme1.dels|bin/crackme1.elf|-|Reverse engineering CrackMe challenge #1
+dbg|1.0.0|safira_dbg.dels|bin/dbg.elf|-|x86_64 dynamic debugger (INT 3 / single-step)
+sniffer|1.0.0|sniffer.dels|bin/sniffer.elf|-|Ring 3 packet sniffer (firewall capture ring)
+portscan|1.0.0|portscan.dels|bin/portscan.elf|-|TCP port scanner (SYS_NET_CRAFT)
+snc|1.0.0|snc.dels|bin/snc.elf|-|Minimalist Netcat TCP client/server
+pktcraft|1.0.0|pktcraft.dels|bin/pktcraft.elf|-|Custom-TTL ICMP/TCP packet crafter
+shash|1.0.0|shash.dels|bin/shash.elf|-|SHA-256, salted hash, XOR and ChaCha20 CLI
+safira_db|1.0.0|safira_db.dels|bin/safira_db.elf|-|SafiraFS v2 users/messages DB (plain|sha256)

@@ -47,6 +47,7 @@ void TrashHandleClick(int32_t wx, int32_t wy, int32_t ww, int32_t wh, int32_t mx
 void TrashHandleKey(char ch);
 int32_t FilesGetCwd(DelSafeSpan_UInt8 outBuf);
 int32_t FilesGetEntryCount(void);
+int32_t FilesGetScroll(void);
 int32_t FilesGetMode(void);
 int32_t FilesGetPendingCmd(DelSafeSpan_UInt8 outBuf);
 int32_t TrashGetEntryCount(void);

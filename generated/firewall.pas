@@ -12,6 +12,7 @@ uses
 const
   FW_MAX_RULES = 16;
   FW_LOG_MAX = 16;
+  FW_CAP_MAX = 32;
   FW_DIR_ANY = 0;
   FW_DIR_IN = 1;
   FW_DIR_OUT = 2;
@@ -37,6 +38,8 @@ type
   PTFwLogEntry = ^TFwLogEntry;
   PFwStats = ^TFwStats;
   PTFwStats = ^TFwStats;
+  PFwPktCapture = ^TFwPktCapture;
+  PTFwPktCapture = ^TFwPktCapture;
   TFwRule = packed record
     used: UInt8;
     dir: UInt8;
@@ -74,10 +77,32 @@ type
     droppedPkts: UInt64;
   end;
 
+  TFwPktCapture = packed record
+    dir: UInt8;
+    proto: UInt8;
+    flags: UInt8;
+    ttl: UInt8;
+    srcIp0: UInt8;
+    srcIp1: UInt8;
+    srcIp2: UInt8;
+    srcIp3: UInt8;
+    dstIp0: UInt8;
+    dstIp1: UInt8;
+    dstIp2: UInt8;
+    dstIp3: UInt8;
+    srcPort: UInt16;
+    dstPort: UInt16;
+    payloadLen: UInt16;
+    capLen: UInt16;
+    tick: UInt32;
+    preview: array[0..23] of UInt8;
+  end;
+
 
 function FwRule(const A_used: UInt8; const A_dir: UInt8; const A_proto: UInt8; const A_action: UInt8; const A_ip0: UInt8; const A_ip1: UInt8; const A_ip2: UInt8; const A_ip3: UInt8; const A_port: UInt16; const A_reserved: UInt16; const A_hits: UInt32): TFwRule;
 function FwLogEntry(const A_dir: UInt8; const A_proto: UInt8; const A_action: UInt8; const A_ruleIdx: UInt8; const A_ip0: UInt8; const A_ip1: UInt8; const A_ip2: UInt8; const A_ip3: UInt8; const A_port: UInt16; const A_reserved: UInt16; const A_tick: UInt32): TFwLogEntry;
 function FwStats(const A_enabled: UInt32; const A_defaultDeny: UInt32; const A_ruleCount: UInt32; const A_logCount: UInt32; const A_allowedPkts: UInt64; const A_droppedPkts: UInt64): TFwStats;
+
 
 function FwVerifyLayouts(): Boolean;
 procedure FwInit();
@@ -96,6 +121,10 @@ function FwGetLogCount(): Int32;
 function FwGetAllowedPackets(): UInt64;
 function FwGetDroppedPackets(): UInt64;
 function FwCheckPacket(const dir: UInt8; const proto: UInt8; const ip0: UInt8; const ip1: UInt8; const ip2: UInt8; const ip3: UInt8; const port: UInt16): Boolean;
+procedure FwRecordCapture(const dir: UInt8; const proto: UInt8; const flags: UInt8; const ttl: UInt8; const s0: UInt8; const s1: UInt8; const s2: UInt8; const s3: UInt8; const d0: UInt8; const d1: UInt8; const d2: UInt8; const d3: UInt8; const srcPort: UInt16; const dstPort: UInt16; const payAddr: PtrUInt; const payLen: Int32);
+function FwGetCaptureCount(): Int32;
+function FwGetCapture(const idx: Int32; const outCap: PTFwPktCapture): Boolean;
+procedure FwClearCaptures();
 
 implementation
 
@@ -104,9 +133,12 @@ var
   FwDefaultDeny: Boolean;
   FwRules: array[0..15] of TFwRule;
   FwLogs: array[0..15] of TFwLogEntry;
+  FwCaps: array[0..31] of TFwPktCapture;
   FwRuleCount: Int32;
   FwLogCount: Int32;
   FwLogWrite: Int32;
+  FwCapCount: Int32;
+  FwCapWrite: Int32;
   FwAllowedPkts: UInt64;
   FwDroppedPkts: UInt64;
 
@@ -156,7 +188,7 @@ end;
 
 function FwVerifyLayouts(): Boolean;
 begin
-  Exit((((Int32(SizeOf(TFwRule)) = 16) and (Int32(SizeOf(TFwLogEntry)) = 16)) and (Int32(SizeOf(TFwStats)) = 32)));
+  Exit(((((Int32(SizeOf(TFwRule)) = 16) and (Int32(SizeOf(TFwLogEntry)) = 16)) and (Int32(SizeOf(TFwStats)) = 32)) and (Int32(SizeOf(TFwPktCapture)) = 48)));
 end;
 
 procedure FwInit();
@@ -168,6 +200,8 @@ begin
   FwRuleCount := 0;
   FwLogCount := 0;
   FwLogWrite := 0;
+  FwCapCount := 0;
+  FwCapWrite := 0;
   FwAllowedPkts := 0;
   FwDroppedPkts := 0;
   for i := 0 to (FW_MAX_RULES - 1) do
@@ -178,6 +212,7 @@ begin
   begin
     FwZeroLog(i);
   end;
+  FwClearCaptures();
 end;
 
 procedure FwSetEnabled(const en: Boolean);
@@ -388,6 +423,130 @@ begin
   end;
   FwAllowedPkts := (FwAllowedPkts + 1);
   Exit(true);
+end;
+
+procedure FwRecordCapture(const dir: UInt8; const proto: UInt8; const flags: UInt8; const ttl: UInt8; const s0: UInt8; const s1: UInt8; const s2: UInt8; const s3: UInt8; const d0: UInt8; const d1: UInt8; const d2: UInt8; const d3: UInt8; const srcPort: UInt16; const dstPort: UInt16; const payAddr: PtrUInt; const payLen: Int32);
+var
+  slot: Int32;
+  copyN: Int32;
+  i: Int32;
+  p: PUInt8;
+begin
+  p := nil;
+  slot := FwCapWrite;
+  FwCaps[slot].dir := dir;
+  FwCaps[slot].proto := proto;
+  FwCaps[slot].flags := flags;
+  FwCaps[slot].ttl := ttl;
+  FwCaps[slot].srcIp0 := s0;
+  FwCaps[slot].srcIp1 := s1;
+  FwCaps[slot].srcIp2 := s2;
+  FwCaps[slot].srcIp3 := s3;
+  FwCaps[slot].dstIp0 := d0;
+  FwCaps[slot].dstIp1 := d1;
+  FwCaps[slot].dstIp2 := d2;
+  FwCaps[slot].dstIp3 := d3;
+  FwCaps[slot].srcPort := srcPort;
+  FwCaps[slot].dstPort := dstPort;
+  if (payLen < 0) then
+  begin
+    FwCaps[slot].payloadLen := 0;
+    copyN := 0;
+  end
+  else
+  begin
+    FwCaps[slot].payloadLen := UInt16(payLen);
+    copyN := payLen;
+  end;
+  if (copyN > 24) then
+  begin
+    copyN := 24;
+  end;
+  FwCaps[slot].capLen := UInt16(copyN);
+  FwCaps[slot].tick := UInt32(PitGetTicks());
+  i := 0;
+  while (i < 24) do
+  begin
+    if ((i < copyN) and (payAddr <> 0)) then
+    begin
+      // unsafe block
+      begin
+        p := PUInt8(PtrUInt((payAddr + PtrUInt(i))));
+        FwCaps[slot].preview[i] := p^;
+      end;
+    end
+    else
+    begin
+      FwCaps[slot].preview[i] := 0;
+    end;
+    i := (i + 1);
+  end;
+  FwCapWrite := ((FwCapWrite + 1) mod FW_CAP_MAX);
+  if (FwCapCount < FW_CAP_MAX) then
+  begin
+    FwCapCount := (FwCapCount + 1);
+  end;
+end;
+
+function FwGetCaptureCount(): Int32;
+begin
+  Exit(FwCapCount);
+end;
+
+function FwGetCapture(const idx: Int32; const outCap: PTFwPktCapture): Boolean;
+var
+  slot: Int32;
+begin
+  if (((idx < 0) or (idx >= FwCapCount)) or (outCap = nil)) then
+  begin
+    Exit(false);
+  end;
+  if (FwCapCount < FW_CAP_MAX) then
+  begin
+    slot := idx;
+  end
+  else
+  begin
+    slot := ((FwCapWrite + idx) mod FW_CAP_MAX);
+  end;
+  // unsafe block
+  begin
+    outCap^ := FwCaps[slot];
+  end;
+  Exit(true);
+end;
+
+procedure FwClearCaptures();
+var
+  i: Int32;
+  j: Int32;
+begin
+  FwCapCount := 0;
+  FwCapWrite := 0;
+  for i := 0 to (FW_CAP_MAX - 1) do
+  begin
+    FwCaps[i].dir := 0;
+    FwCaps[i].proto := 0;
+    FwCaps[i].flags := 0;
+    FwCaps[i].ttl := 0;
+    FwCaps[i].srcIp0 := 0;
+    FwCaps[i].srcIp1 := 0;
+    FwCaps[i].srcIp2 := 0;
+    FwCaps[i].srcIp3 := 0;
+    FwCaps[i].dstIp0 := 0;
+    FwCaps[i].dstIp1 := 0;
+    FwCaps[i].dstIp2 := 0;
+    FwCaps[i].dstIp3 := 0;
+    FwCaps[i].srcPort := 0;
+    FwCaps[i].dstPort := 0;
+    FwCaps[i].payloadLen := 0;
+    FwCaps[i].capLen := 0;
+    FwCaps[i].tick := 0;
+    for j := 0 to 23 do
+    begin
+      FwCaps[i].preview[j] := 0;
+    end;
+  end;
 end;
 
 procedure FwZeroRule(const idx: Int32);

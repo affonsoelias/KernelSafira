@@ -30,6 +30,7 @@ procedure TrashHandleClick(wx: Int32; wy: Int32; ww: Int32; wh: Int32; mx: Int32
 procedure TrashHandleKey(ch: Char);
 function FilesGetCwd(outBuf: Span<UInt8>) return Int32;
 function FilesGetEntryCount return Int32;
+function FilesGetScroll return Int32;
 function FilesGetMode return Int32;
 function FilesGetPendingCmd(outBuf: Span<UInt8>) return Int32;
 function TrashGetEntryCount return Int32;
@@ -54,15 +55,17 @@ const
     FM_RED         = $00EF4444;
 
     FM_ROW_H       = 16;
-    FM_MAX_ENTRIES = 32;
+    FM_MAX_ENTRIES = 96;
+    FM_SB_W        = 14;
 
 var
     FilesCwd: array[48] of UInt8;
     FilesCwdLen: Int32;
-    FilesEntryIdx: array[32] of Int32;
+    FilesEntryIdx: array[96] of Int32;
     FilesEntryCount: Int32;
     FilesSelected: Int32;
     FilesScroll: Int32;
+    FilesLastVisRows: Int32;
     FilesMode: Int32;
     FilesInput: array[32] of UInt8;
     FilesInputLen: Int32;
@@ -71,10 +74,11 @@ var
     FilesPendingCmd: array[80] of UInt8;
     FilesPendingCmdLen: Int32;
 
-    TrashEntryIdx: array[32] of Int32;
+    TrashEntryIdx: array[96] of Int32;
     TrashEntryCount: Int32;
     TrashSelected: Int32;
     TrashScroll: Int32;
+    TrashLastVisRows: Int32;
     TrashStatus: array[48] of UInt8;
     TrashStatusLen: Int32;
 
@@ -148,6 +152,129 @@ begin
         i := i + 1;
     end while;
 end FilesDrawDec;
+
+procedure FilesClampScroll(visRows: Int32) is
+var
+    v: Int32;
+    maxScroll: Int32;
+begin
+    v := visRows;
+    if v < 1 then
+        v := 1;
+    end if;
+    maxScroll := FilesEntryCount - v;
+    if maxScroll < 0 then
+        maxScroll := 0;
+    end if;
+    if FilesScroll < 0 then
+        FilesScroll := 0;
+    else if FilesScroll > maxScroll then
+        FilesScroll := maxScroll;
+    end if;
+end FilesClampScroll;
+
+procedure FilesEnsureSelectedVisible is
+var
+    visRows: Int32;
+begin
+    visRows := FilesLastVisRows;
+    if visRows < 1 then visRows := 13; end if;
+    if FilesSelected < FilesScroll then
+        FilesScroll := FilesSelected;
+    else if FilesSelected >= (FilesScroll + visRows) then
+        FilesScroll := FilesSelected - visRows + 1;
+    end if;
+    FilesClampScroll(visRows);
+end FilesEnsureSelectedVisible;
+
+procedure TrashClampScroll(visRows: Int32) is
+var
+    v: Int32;
+    maxScroll: Int32;
+begin
+    v := visRows;
+    if v < 1 then
+        v := 1;
+    end if;
+    maxScroll := TrashEntryCount - v;
+    if maxScroll < 0 then
+        maxScroll := 0;
+    end if;
+    if TrashScroll < 0 then
+        TrashScroll := 0;
+    else if TrashScroll > maxScroll then
+        TrashScroll := maxScroll;
+    end if;
+end TrashClampScroll;
+
+procedure TrashEnsureSelectedVisible is
+var
+    visRows: Int32;
+begin
+    visRows := TrashLastVisRows;
+    if visRows < 1 then visRows := 10; end if;
+    if TrashSelected < TrashScroll then
+        TrashScroll := TrashSelected;
+    else if TrashSelected >= (TrashScroll + visRows) then
+        TrashScroll := TrashSelected - visRows + 1;
+    end if;
+    TrashClampScroll(visRows);
+end TrashEnsureSelectedVisible;
+
+procedure FilesDrawScrollbar(sbX: Int32; sbTop: Int32; sbBot: Int32; scrollPos: Int32; totalItems: Int32; visRows: Int32) is
+var
+    sbH: Int32;
+    trackTop: Int32;
+    trackBot: Int32;
+    trackH: Int32;
+    maxScroll: Int32;
+    thumbH: Int32;
+    thumbY: Int32;
+    upCol: UInt32;
+    dnCol: UInt32;
+begin
+    sbH := sbBot - sbTop;
+    if sbH < 36 then
+        return;
+    end if;
+
+    // Track background and border
+    FbFillRect(sbX, sbTop, FM_SB_W, sbH, FM_BAR_BG);
+    FbDrawRectBorder(sbX, sbTop, FM_SB_W, sbH, FM_BORDER);
+
+    // Up arrow button (top 16 px)
+    if scrollPos > 0 then upCol := FM_CYAN; else upCol := FM_TEXT_DIM; end if;
+    FbFillRect(sbX + 1, sbTop + 1, FM_SB_W - 2, 15, FM_BTN_BG);
+    FbDrawRectBorder(sbX, sbTop, FM_SB_W, 16, FM_BORDER);
+    FbDrawChar(sbX + 3, sbTop, '^', upCol, FM_BTN_BG);
+
+    // Down arrow button (bottom 16 px)
+    maxScroll := totalItems - visRows;
+    if maxScroll < 0 then maxScroll := 0; end if;
+    if scrollPos < maxScroll then dnCol := FM_CYAN; else dnCol := FM_TEXT_DIM; end if;
+    FbFillRect(sbX + 1, sbBot - 15, FM_SB_W - 2, 14, FM_BTN_BG);
+    FbDrawRectBorder(sbX, sbBot - 16, FM_SB_W, 16, FM_BORDER);
+    FbDrawChar(sbX + 3, sbBot - 16, 'v', dnCol, FM_BTN_BG);
+
+    // Proportional thumb in middle track
+    trackTop := sbTop + 17;
+    trackBot := sbBot - 17;
+    trackH := trackBot - trackTop;
+    if trackH < 6 then
+        return;
+    end if;
+
+    if maxScroll > 0 then
+        thumbH := (trackH * visRows) div totalItems;
+        if thumbH < 12 then thumbH := 12; end if;
+        if thumbH > trackH then thumbH := trackH; end if;
+        thumbY := trackTop + ((scrollPos * (trackH - thumbH)) div maxScroll);
+        FbFillRect(sbX + 2, thumbY, FM_SB_W - 4, thumbH, FM_BTN_ACCENT);
+        FbDrawRectBorder(sbX + 2, thumbY, FM_SB_W - 4, thumbH, FM_CYAN);
+    else
+        FbFillRect(sbX + 2, trackTop + 1, FM_SB_W - 4, trackH - 2, FM_BTN_BG);
+    end if;
+end FilesDrawScrollbar;
 
 procedure FilesDrawBtn(bx: Int32; by: Int32; bw: Int32; label: CStr; borderCol: UInt32; fgCol: UInt32) is
 var
@@ -250,8 +377,11 @@ begin
     if FilesEntryCount = 0 then
         FilesSelected := 0;
         FilesScroll := 0;
-    else if FilesSelected >= FilesEntryCount then
-        FilesSelected := FilesEntryCount - 1;
+    else
+        if FilesSelected >= FilesEntryCount then
+            FilesSelected := FilesEntryCount - 1;
+        end if;
+        FilesEnsureSelectedVisible();
     end if;
 end FilesRefresh;
 
@@ -278,8 +408,11 @@ begin
     if TrashEntryCount = 0 then
         TrashSelected := 0;
         TrashScroll := 0;
-    else if TrashSelected >= TrashEntryCount then
-        TrashSelected := TrashEntryCount - 1;
+    else
+        if TrashSelected >= TrashEntryCount then
+            TrashSelected := TrashEntryCount - 1;
+        end if;
+        TrashEnsureSelectedVisible();
     end if;
 end TrashRefresh;
 
@@ -289,12 +422,14 @@ begin
     FilesEntryCount := 0;
     FilesSelected := 0;
     FilesScroll := 0;
+    FilesLastVisRows := 13;
     FilesMode := FILES_MODE_BROWSE;
     FilesInputLen := 0;
     FilesPendingCmdLen := 0;
     TrashEntryCount := 0;
     TrashSelected := 0;
     TrashScroll := 0;
+    TrashLastVisRows := 10;
     FilesSetStatus("Ready.");
     TrashSetStatus("Ready.");
     FilesRefresh();
@@ -320,6 +455,11 @@ function FilesGetEntryCount return Int32 is
 begin
     return FilesEntryCount;
 end FilesGetEntryCount;
+
+function FilesGetScroll return Int32 is
+begin
+    return FilesScroll;
+end FilesGetScroll;
 
 function FilesGetMode return Int32 is
 begin
@@ -393,6 +533,7 @@ begin
             end for;
             if same then
                 FilesSelected := i;
+                FilesEnsureSelectedVisible();
                 return;
             end if;
         end if;
@@ -715,11 +856,13 @@ begin
         end unsafe;
     end if;
 
-    // Entry rows
+    // Entry rows + right-edge vertical scrollbar
     listTop := wy + 66;
     listBot := wy + wh - 22;
     visRows := (listBot - listTop) div FM_ROW_H;
     if visRows < 1 then visRows := 1; end if;
+    FilesLastVisRows := visRows;
+    FilesClampScroll(visRows);
 
     if FilesEntryCount = 0 then
         FbDrawText(wx + 12, listTop + 8, "(Empty folder)", FM_TEXT_DIM, FM_BG);
@@ -734,7 +877,7 @@ begin
             else
                 rowBg := FM_BG;
             end if;
-            FbFillRect(wx + 2, rowY, ww - 4, FM_ROW_H, rowBg);
+            FbFillRect(wx + 2, rowY, ww - FM_SB_W - 6, FM_ROW_H, rowBg);
 
             if VfsIsDir(nodeIdx) then
                 tagCol := FM_AMBER;
@@ -754,7 +897,7 @@ begin
                 dispStart := 0;
             end if;
             dispLen := nLen - dispStart;
-            if dispLen > 34 then dispLen := 34; end if;
+            if dispLen > 30 then dispLen := 30; end if;
             if dispLen > 0 then
                 unsafe
                     FilesDrawSpanText(wx + 56, rowY, AddrOf(@nameBuf[dispStart]), dispLen, FM_TEXT_FG, rowBg);
@@ -763,12 +906,14 @@ begin
 
             if not VfsIsDir(nodeIdx) then
                 sz := VfsGetNodeSize(nodeIdx) as UInt64;
-                FilesDrawDec(wx + ww - 68, rowY, sz, FM_TEXT_DIM, rowBg);
-                FbDrawText(wx + ww - 18, rowY, "B", FM_TEXT_DIM, rowBg);
+                FilesDrawDec(wx + ww - 84, rowY, sz, FM_TEXT_DIM, rowBg);
+                FbDrawText(wx + ww - 34, rowY, "B", FM_TEXT_DIM, rowBg);
             end if;
             row := row + 1;
         end while;
     end if;
+
+    FilesDrawScrollbar(wx + ww - FM_SB_W - 2, listTop, listBot, FilesScroll, FilesEntryCount, visRows);
 
     // Status footer
     FbFillRect(wx + 2, wy + wh - 20, ww - 4, 18, FM_BAR_BG);
@@ -786,6 +931,11 @@ var
     ty: Int32;
     listTop: Int32;
     listBot: Int32;
+    visRows: Int32;
+    sbX: Int32;
+    trackTop: Int32;
+    trackH: Int32;
+    maxScroll: Int32;
     clickedIdx: Int32;
     nodeIdx: Int32;
 begin
@@ -822,7 +972,31 @@ begin
 
     listTop := wy + 66;
     listBot := wy + wh - 22;
-    if (my >= listTop) and (my < listBot) and (mx >= (wx + 2)) and (mx < (wx + ww - 2)) then
+    visRows := (listBot - listTop) div FM_ROW_H;
+    if visRows < 1 then visRows := 1; end if;
+    FilesLastVisRows := visRows;
+    sbX := wx + ww - FM_SB_W - 2;
+
+    if (my >= listTop) and (my < listBot) and (mx >= sbX) and (mx < (wx + ww - 2)) then
+        if my < (listTop + 16) then
+            FilesScroll := FilesScroll - 3;
+            FilesClampScroll(visRows);
+        else if my >= (listBot - 16) then
+            FilesScroll := FilesScroll + 3;
+            FilesClampScroll(visRows);
+        else
+            maxScroll := FilesEntryCount - visRows;
+            trackTop := listTop + 17;
+            trackH := (listBot - 17) - trackTop;
+            if (maxScroll > 0) and (trackH > 0) then
+                FilesScroll := ((my - trackTop) * maxScroll) div trackH;
+                FilesClampScroll(visRows);
+            end if;
+        end if;
+        return FILES_ACT_NONE;
+    end if;
+
+    if (my >= listTop) and (my < listBot) and (mx >= (wx + 2)) and (mx < sbX) then
         clickedIdx := FilesScroll + ((my - listTop) div FM_ROW_H);
         if (clickedIdx >= 0) and (clickedIdx < FilesEntryCount) then
             if clickedIdx = FilesSelected then
@@ -841,6 +1015,7 @@ end FilesHandleClick;
 function FilesHandleKey(ch: Char) return Int32 is
 var
     code: UInt8;
+    step: Int32;
 begin
     code := ch as UInt8;
     if FilesMode <> FILES_MODE_BROWSE then
@@ -863,13 +1038,40 @@ begin
         return FILES_ACT_NONE;
     end if;
 
+    step := FilesLastVisRows;
+    if step < 1 then step := 13; end if;
+
     if code = KEY_UP then
         if FilesSelected > 0 then
             FilesSelected := FilesSelected - 1;
+            FilesEnsureSelectedVisible();
         end if;
     else if code = KEY_DOWN then
         if (FilesSelected + 1) < FilesEntryCount then
             FilesSelected := FilesSelected + 1;
+            FilesEnsureSelectedVisible();
+        end if;
+    else if code = KEY_PGUP then
+        if FilesEntryCount > 0 then
+            FilesSelected := FilesSelected - step;
+            if FilesSelected < 0 then FilesSelected := 0; end if;
+            FilesEnsureSelectedVisible();
+        end if;
+    else if code = KEY_PGDN then
+        if FilesEntryCount > 0 then
+            FilesSelected := FilesSelected + step;
+            if FilesSelected >= FilesEntryCount then FilesSelected := FilesEntryCount - 1; end if;
+            FilesEnsureSelectedVisible();
+        end if;
+    else if code = KEY_HOME then
+        if FilesEntryCount > 0 then
+            FilesSelected := 0;
+            FilesEnsureSelectedVisible();
+        end if;
+    else if code = KEY_END then
+        if FilesEntryCount > 0 then
+            FilesSelected := FilesEntryCount - 1;
+            FilesEnsureSelectedVisible();
         end if;
     else if (ch = '\n') or (ch = '\r') then
         return FilesEnterOrOpenSelected();
@@ -910,6 +1112,8 @@ begin
     listBot := wy + wh - 22;
     visRows := (listBot - listTop) div FM_ROW_H;
     if visRows < 1 then visRows := 1; end if;
+    TrashLastVisRows := visRows;
+    TrashClampScroll(visRows);
 
     if TrashEntryCount = 0 then
         FbDrawText(wx + 12, listTop + 8, "(Trash is empty)", FM_TEXT_DIM, FM_BG);
@@ -924,7 +1128,7 @@ begin
             else
                 rowBg := FM_BG;
             end if;
-            FbFillRect(wx + 2, rowY, ww - 4, FM_ROW_H, rowBg);
+            FbFillRect(wx + 2, rowY, ww - FM_SB_W - 6, FM_ROW_H, rowBg);
 
             if VfsIsDir(nodeIdx) then
                 FbDrawText(wx + 8, rowY, "[DIR]", FM_AMBER, rowBg);
@@ -938,7 +1142,7 @@ begin
                 dispBuf[0] := 47; // leading '/'
                 dispLen := 1;
                 i := 6;
-                while (i < nLen) and (dispLen < 34) do
+                while (i < nLen) and (dispLen < 32) do
                     b := nameBuf[i];
                     if b = 126 then b := 47; end if;
                     dispBuf[dispLen] := b;
@@ -952,6 +1156,8 @@ begin
             row := row + 1;
         end while;
     end if;
+
+    FilesDrawScrollbar(wx + ww - FM_SB_W - 2, listTop, listBot, TrashScroll, TrashEntryCount, visRows);
 
     FbFillRect(wx + 2, wy + wh - 20, ww - 4, 18, FM_BAR_BG);
     unsafe
@@ -967,6 +1173,11 @@ var
     ty: Int32;
     listTop: Int32;
     listBot: Int32;
+    visRows: Int32;
+    sbX: Int32;
+    trackTop: Int32;
+    trackH: Int32;
+    maxScroll: Int32;
     clickedIdx: Int32;
 begin
     ty := wy + 24;
@@ -986,7 +1197,31 @@ begin
 
     listTop := wy + 48;
     listBot := wy + wh - 22;
-    if (my >= listTop) and (my < listBot) and (mx >= (wx + 2)) and (mx < (wx + ww - 2)) then
+    visRows := (listBot - listTop) div FM_ROW_H;
+    if visRows < 1 then visRows := 1; end if;
+    TrashLastVisRows := visRows;
+    sbX := wx + ww - FM_SB_W - 2;
+
+    if (my >= listTop) and (my < listBot) and (mx >= sbX) and (mx < (wx + ww - 2)) then
+        if my < (listTop + 16) then
+            TrashScroll := TrashScroll - 3;
+            TrashClampScroll(visRows);
+        else if my >= (listBot - 16) then
+            TrashScroll := TrashScroll + 3;
+            TrashClampScroll(visRows);
+        else
+            maxScroll := TrashEntryCount - visRows;
+            trackTop := listTop + 17;
+            trackH := (listBot - 17) - trackTop;
+            if (maxScroll > 0) and (trackH > 0) then
+                TrashScroll := ((my - trackTop) * maxScroll) div trackH;
+                TrashClampScroll(visRows);
+            end if;
+        end if;
+        return;
+    end if;
+
+    if (my >= listTop) and (my < listBot) and (mx >= (wx + 2)) and (mx < sbX) then
         clickedIdx := TrashScroll + ((my - listTop) div FM_ROW_H);
         if (clickedIdx >= 0) and (clickedIdx < TrashEntryCount) then
             TrashSelected := clickedIdx;
@@ -997,15 +1232,43 @@ end TrashHandleClick;
 procedure TrashHandleKey(ch: Char) is
 var
     code: UInt8;
+    step: Int32;
 begin
     code := ch as UInt8;
+    step := TrashLastVisRows;
+    if step < 1 then step := 10; end if;
+
     if code = KEY_UP then
         if TrashSelected > 0 then
             TrashSelected := TrashSelected - 1;
+            TrashEnsureSelectedVisible();
         end if;
     else if code = KEY_DOWN then
         if (TrashSelected + 1) < TrashEntryCount then
             TrashSelected := TrashSelected + 1;
+            TrashEnsureSelectedVisible();
+        end if;
+    else if code = KEY_PGUP then
+        if TrashEntryCount > 0 then
+            TrashSelected := TrashSelected - step;
+            if TrashSelected < 0 then TrashSelected := 0; end if;
+            TrashEnsureSelectedVisible();
+        end if;
+    else if code = KEY_PGDN then
+        if TrashEntryCount > 0 then
+            TrashSelected := TrashSelected + step;
+            if TrashSelected >= TrashEntryCount then TrashSelected := TrashEntryCount - 1; end if;
+            TrashEnsureSelectedVisible();
+        end if;
+    else if code = KEY_HOME then
+        if TrashEntryCount > 0 then
+            TrashSelected := 0;
+            TrashEnsureSelectedVisible();
+        end if;
+    else if code = KEY_END then
+        if TrashEntryCount > 0 then
+            TrashSelected := TrashEntryCount - 1;
+            TrashEnsureSelectedVisible();
         end if;
     else if (ch = '\n') or (ch = '\r') then
         TrashRestoreSelected();

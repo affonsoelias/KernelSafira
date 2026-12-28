@@ -46,6 +46,10 @@ typedef struct { uint8_t* ptr; size_t len; } DelSafeSpan_UInt8;
 #define DELSAFE_SPAN_USize_DEFINED
 typedef struct { uintptr_t* ptr; size_t len; } DelSafeSpan_USize;
 #endif
+#ifndef DELSAFE_SPAN_UInt64_DEFINED
+#define DELSAFE_SPAN_UInt64_DEFINED
+typedef struct { uint64_t* ptr; size_t len; } DelSafeSpan_UInt64;
+#endif
 static inline uint8_t* DelSafeSpanAt_UInt8(DelSafeSpan_UInt8 s, size_t idx, const char* file, int32_t line) {
     if (idx >= s.len) {
         DelSafePanic("Span index out of bounds", file, line);
@@ -69,6 +73,18 @@ static inline DelSafeSpan_USize DelSafeSubSpan_USize(DelSafeSpan_USize s, int64_
         DelSafePanic("SubSpan out of bounds", file, line);
     }
     return (DelSafeSpan_USize){ (len > 0) ? (s.ptr + (size_t)start) : NULL, (size_t)len };
+}
+static inline uint64_t* DelSafeSpanAt_UInt64(DelSafeSpan_UInt64 s, size_t idx, const char* file, int32_t line) {
+    if (idx >= s.len) {
+        DelSafePanic("Span index out of bounds", file, line);
+    }
+    return &s.ptr[idx];
+}
+static inline DelSafeSpan_UInt64 DelSafeSubSpan_UInt64(DelSafeSpan_UInt64 s, int64_t start, int64_t len, const char* file, int32_t line) {
+    if (start < 0 || len < 0 || (size_t)start > s.len || (size_t)len > (s.len - (size_t)start)) {
+        DelSafePanic("SubSpan out of bounds", file, line);
+    }
+    return (DelSafeSpan_UInt64){ (len > 0) ? (s.ptr + (size_t)start) : NULL, (size_t)len };
 }
 
 static uint64_t SyscallTotalCount;
@@ -112,6 +128,11 @@ static uint64_t SyscallHandleKeyPoll(void);
 static uint64_t SyscallHandleAudioPlay(uintptr_t srcAddr, uintptr_t lenOrZero);
 static uint64_t SyscallHandleProcList(uint64_t slot, uintptr_t outAddr);
 static uint64_t SyscallHandleKill(uint64_t taskId);
+static uint64_t SyscallHandleDebug(uint64_t op, uint64_t a1, uint64_t a2, uint64_t a3);
+static uint64_t SyscallHandleTcpListen(uint64_t port);
+static uint64_t SyscallHandleTcpSock(uint64_t op, uint64_t a1, uint64_t a2, uint64_t a3);
+static uint64_t SyscallHandleNetSniff(uint64_t op, uint64_t idx, uintptr_t outAddr);
+static uint64_t SyscallHandleNetCraft(uint64_t proto, uint64_t ipPacked, uint64_t a2, uint64_t a3);
 static uint64_t SyscallHandleMkDir(uintptr_t pathAddr, uintptr_t pathLen);
 static uint64_t SyscallHandleOpen(uintptr_t pathAddr, uintptr_t pathLen, uint64_t flags);
 static uint64_t SyscallHandleStat(uintptr_t pathAddr, uintptr_t pathLen, uintptr_t statAddr);
@@ -603,98 +624,143 @@ uintptr_t SyscallDispatch(uintptr_t frameAddr) {
                                                                                                                                     }
                                                                                                                                     return frameAddr;
                                                                                                                                 } else {
-                                                                                                                                    if ((sysNum == SYS_FB_BLIT)) {
-                                                                                                                                        retVal = SyscallHandleFbBlit(arg0, arg1, ((uintptr_t)(arg2)), arg3);
+                                                                                                                                    if ((sysNum == SYS_DEBUG)) {
+                                                                                                                                        retVal = SyscallHandleDebug(arg0, arg1, arg2, arg3);
                                                                                                                                         // unsafe block
                                                                                                                                         {
                                                                                                                                             (*(frame)).rax = retVal;
                                                                                                                                         }
                                                                                                                                         return frameAddr;
                                                                                                                                     } else {
-                                                                                                                                        if ((sysNum == SYS_OPEN)) {
-                                                                                                                                            retVal = SyscallHandleOpen(((uintptr_t)(arg0)), ((uintptr_t)(arg1)), arg2);
+                                                                                                                                        if ((sysNum == SYS_TCP_LISTEN)) {
+                                                                                                                                            retVal = SyscallHandleTcpListen(arg0);
                                                                                                                                             // unsafe block
                                                                                                                                             {
                                                                                                                                                 (*(frame)).rax = retVal;
                                                                                                                                             }
                                                                                                                                             return frameAddr;
                                                                                                                                         } else {
-                                                                                                                                            if ((sysNum == SYS_STAT)) {
-                                                                                                                                                retVal = SyscallHandleStat(((uintptr_t)(arg0)), ((uintptr_t)(arg1)), ((uintptr_t)(arg2)));
+                                                                                                                                            if ((sysNum == SYS_TCP_SOCK)) {
+                                                                                                                                                retVal = SyscallHandleTcpSock(arg0, arg1, arg2, arg3);
                                                                                                                                                 // unsafe block
                                                                                                                                                 {
                                                                                                                                                     (*(frame)).rax = retVal;
                                                                                                                                                 }
                                                                                                                                                 return frameAddr;
                                                                                                                                             } else {
-                                                                                                                                                if ((sysNum == SYS_WAITPID)) {
-                                                                                                                                                    wnohang = ((arg0 & 0x80000000) != 0);
-                                                                                                                                                    fd = ((int32_t)((arg0 & 0x7FFFFFFF)));
-                                                                                                                                                    if ((((fd <= 0) || (fd >= MAX_TASKS)) || (SchedGetTaskState(fd) == TASK_UNUSED))) {
-                                                                                                                                                        // unsafe block
-                                                                                                                                                        {
-                                                                                                                                                            (*(frame)).rax = 0xFFFFFFFFFFFFFFFF;
-                                                                                                                                                        }
-                                                                                                                                                        return frameAddr;
-                                                                                                                                                    }
-                                                                                                                                                    if ((SchedGetTaskState(fd) == TASK_FINISHED)) {
-                                                                                                                                                        if (((arg1 != 0) && VmmIsUserRange(((uintptr_t)(arg1)), 4))) {
-                                                                                                                                                            // unsafe block
-                                                                                                                                                            {
-                                                                                                                                                                (*(((int32_t*)(uintptr_t)(((uintptr_t)(arg1)))))) = SchedGetTaskExitCode(fd);
-                                                                                                                                                            }
-                                                                                                                                                        }
-                                                                                                                                                        SchedReapTask(fd);
-                                                                                                                                                        SyscallPosixCount = (SyscallPosixCount + 1);
-                                                                                                                                                        // unsafe block
-                                                                                                                                                        {
-                                                                                                                                                            (*(frame)).rax = ((uint64_t)(fd));
-                                                                                                                                                        }
-                                                                                                                                                        return frameAddr;
-                                                                                                                                                    }
-                                                                                                                                                    if (wnohang) {
-                                                                                                                                                        SyscallPosixCount = (SyscallPosixCount + 1);
-                                                                                                                                                        // unsafe block
-                                                                                                                                                        {
-                                                                                                                                                            (*(frame)).rax = 0;
-                                                                                                                                                        }
-                                                                                                                                                        return frameAddr;
-                                                                                                                                                    }
+                                                                                                                                                if ((sysNum == SYS_NET_SNIFF)) {
+                                                                                                                                                    retVal = SyscallHandleNetSniff(arg0, arg1, ((uintptr_t)(arg2)));
                                                                                                                                                     // unsafe block
                                                                                                                                                     {
-                                                                                                                                                        (*(frame)).rip = ((*(frame)).rip - 2);
+                                                                                                                                                        (*(frame)).rax = retVal;
                                                                                                                                                     }
-                                                                                                                                                    SchedSleepCurrent(1);
-                                                                                                                                                    return SchedOnYield(frameAddr);
+                                                                                                                                                    return frameAddr;
                                                                                                                                                 } else {
-                                                                                                                                                    if ((sysNum == SYS_SPAWN)) {
-                                                                                                                                                        retVal = SyscallHandleSpawn(((uintptr_t)(arg0)), ((uintptr_t)(arg1)), ((uintptr_t)(arg2)), ((uintptr_t)(arg3)));
+                                                                                                                                                    if ((sysNum == SYS_NET_CRAFT)) {
+                                                                                                                                                        retVal = SyscallHandleNetCraft(arg0, arg1, arg2, arg3);
                                                                                                                                                         // unsafe block
                                                                                                                                                         {
                                                                                                                                                             (*(frame)).rax = retVal;
                                                                                                                                                         }
                                                                                                                                                         return frameAddr;
                                                                                                                                                     } else {
-                                                                                                                                                        if ((sysNum == SYS_SBRK)) {
-                                                                                                                                                            retVal = ((uint64_t)(SchedSbrkCurrent(((uintptr_t)(arg0)))));
-                                                                                                                                                            if ((retVal == 0)) {
-                                                                                                                                                                retVal = 0xFFFFFFFFFFFFFFFF;
-                                                                                                                                                            } else {
-                                                                                                                                                                SyscallPosixCount = (SyscallPosixCount + 1);
-                                                                                                                                                            }
+                                                                                                                                                        if ((sysNum == SYS_FB_BLIT)) {
+                                                                                                                                                            retVal = SyscallHandleFbBlit(arg0, arg1, ((uintptr_t)(arg2)), arg3);
                                                                                                                                                             // unsafe block
                                                                                                                                                             {
                                                                                                                                                                 (*(frame)).rax = retVal;
                                                                                                                                                             }
                                                                                                                                                             return frameAddr;
                                                                                                                                                         } else {
-                                                                                                                                                            if ((sysNum == SYS_SYSINFO)) {
-                                                                                                                                                                retVal = SyscallHandleSysInfo(((uintptr_t)(arg0)));
+                                                                                                                                                            if ((sysNum == SYS_OPEN)) {
+                                                                                                                                                                retVal = SyscallHandleOpen(((uintptr_t)(arg0)), ((uintptr_t)(arg1)), arg2);
                                                                                                                                                                 // unsafe block
                                                                                                                                                                 {
                                                                                                                                                                     (*(frame)).rax = retVal;
                                                                                                                                                                 }
                                                                                                                                                                 return frameAddr;
+                                                                                                                                                            } else {
+                                                                                                                                                                if ((sysNum == SYS_STAT)) {
+                                                                                                                                                                    retVal = SyscallHandleStat(((uintptr_t)(arg0)), ((uintptr_t)(arg1)), ((uintptr_t)(arg2)));
+                                                                                                                                                                    // unsafe block
+                                                                                                                                                                    {
+                                                                                                                                                                        (*(frame)).rax = retVal;
+                                                                                                                                                                    }
+                                                                                                                                                                    return frameAddr;
+                                                                                                                                                                } else {
+                                                                                                                                                                    if ((sysNum == SYS_WAITPID)) {
+                                                                                                                                                                        wnohang = ((arg0 & 0x80000000) != 0);
+                                                                                                                                                                        fd = ((int32_t)((arg0 & 0x7FFFFFFF)));
+                                                                                                                                                                        if ((((fd <= 0) || (fd >= MAX_TASKS)) || (SchedGetTaskState(fd) == TASK_UNUSED))) {
+                                                                                                                                                                            // unsafe block
+                                                                                                                                                                            {
+                                                                                                                                                                                (*(frame)).rax = 0xFFFFFFFFFFFFFFFF;
+                                                                                                                                                                            }
+                                                                                                                                                                            return frameAddr;
+                                                                                                                                                                        }
+                                                                                                                                                                        if ((SchedGetTaskState(fd) == TASK_FINISHED)) {
+                                                                                                                                                                            if (((arg1 != 0) && VmmIsUserRange(((uintptr_t)(arg1)), 4))) {
+                                                                                                                                                                                // unsafe block
+                                                                                                                                                                                {
+                                                                                                                                                                                    (*(((int32_t*)(uintptr_t)(((uintptr_t)(arg1)))))) = SchedGetTaskExitCode(fd);
+                                                                                                                                                                                }
+                                                                                                                                                                            }
+                                                                                                                                                                            SchedReapTask(fd);
+                                                                                                                                                                            SyscallPosixCount = (SyscallPosixCount + 1);
+                                                                                                                                                                            // unsafe block
+                                                                                                                                                                            {
+                                                                                                                                                                                (*(frame)).rax = ((uint64_t)(fd));
+                                                                                                                                                                            }
+                                                                                                                                                                            return frameAddr;
+                                                                                                                                                                        }
+                                                                                                                                                                        if (wnohang) {
+                                                                                                                                                                            SyscallPosixCount = (SyscallPosixCount + 1);
+                                                                                                                                                                            // unsafe block
+                                                                                                                                                                            {
+                                                                                                                                                                                (*(frame)).rax = 0;
+                                                                                                                                                                            }
+                                                                                                                                                                            return frameAddr;
+                                                                                                                                                                        }
+                                                                                                                                                                        // unsafe block
+                                                                                                                                                                        {
+                                                                                                                                                                            (*(frame)).rip = ((*(frame)).rip - 2);
+                                                                                                                                                                        }
+                                                                                                                                                                        SchedSleepCurrent(1);
+                                                                                                                                                                        return SchedOnYield(frameAddr);
+                                                                                                                                                                    } else {
+                                                                                                                                                                        if ((sysNum == SYS_SPAWN)) {
+                                                                                                                                                                            retVal = SyscallHandleSpawn(((uintptr_t)(arg0)), ((uintptr_t)(arg1)), ((uintptr_t)(arg2)), ((uintptr_t)(arg3)));
+                                                                                                                                                                            // unsafe block
+                                                                                                                                                                            {
+                                                                                                                                                                                (*(frame)).rax = retVal;
+                                                                                                                                                                            }
+                                                                                                                                                                            return frameAddr;
+                                                                                                                                                                        } else {
+                                                                                                                                                                            if ((sysNum == SYS_SBRK)) {
+                                                                                                                                                                                retVal = ((uint64_t)(SchedSbrkCurrent(((uintptr_t)(arg0)))));
+                                                                                                                                                                                if ((retVal == 0)) {
+                                                                                                                                                                                    retVal = 0xFFFFFFFFFFFFFFFF;
+                                                                                                                                                                                } else {
+                                                                                                                                                                                    SyscallPosixCount = (SyscallPosixCount + 1);
+                                                                                                                                                                                }
+                                                                                                                                                                                // unsafe block
+                                                                                                                                                                                {
+                                                                                                                                                                                    (*(frame)).rax = retVal;
+                                                                                                                                                                                }
+                                                                                                                                                                                return frameAddr;
+                                                                                                                                                                            } else {
+                                                                                                                                                                                if ((sysNum == SYS_SYSINFO)) {
+                                                                                                                                                                                    retVal = SyscallHandleSysInfo(((uintptr_t)(arg0)));
+                                                                                                                                                                                    // unsafe block
+                                                                                                                                                                                    {
+                                                                                                                                                                                        (*(frame)).rax = retVal;
+                                                                                                                                                                                    }
+                                                                                                                                                                                    return frameAddr;
+                                                                                                                                                                                }
+                                                                                                                                                                            }
+                                                                                                                                                                        }
+                                                                                                                                                                    }
+                                                                                                                                                                }
                                                                                                                                                             }
                                                                                                                                                         }
                                                                                                                                                     }
@@ -940,7 +1006,7 @@ static uint64_t SyscallHandleFileRead(uintptr_t nameAddr, uintptr_t nameLen, uin
             i = (i + 1);
         }
     }
-    nodeIdx = VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((nameBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(((int32_t)(nameLen))), "syscall", 260));
+    nodeIdx = VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((nameBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(((int32_t)(nameLen))), "syscall", 274));
     if ((nodeIdx < 0)) {
         return 0xFFFFFFFFFFFFFFFF;
     }
@@ -987,7 +1053,7 @@ static uint64_t SyscallHandleFileWrite(uintptr_t nameAddr, uintptr_t nameLen, ui
             SyscallFileBuf[i] = (*(p));
             i = (i + 1);
         }
-        nodeIdx = VfsCreateAndWrite(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((nameBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(((int32_t)(nameLen))), "syscall", 308), ((uint8_t*)(uintptr_t)(((uintptr_t)((&(SyscallFileBuf[0])))))), len);
+        nodeIdx = VfsCreateAndWrite(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((nameBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(((int32_t)(nameLen))), "syscall", 322), ((uint8_t*)(uintptr_t)(((uintptr_t)((&(SyscallFileBuf[0])))))), len);
     }
     if ((nodeIdx < 0)) {
         return 0xFFFFFFFFFFFFFFFF;
@@ -1213,7 +1279,7 @@ static uint64_t SyscallHandleUnlink(uintptr_t pathAddr, uintptr_t pathLen) {
             return 0xFFFFFFFFFFFFFFFF;
         }
     }
-    if ((!VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pathBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(((int32_t)(pathLen))), "syscall", 530)))) {
+    if ((!VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pathBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(((int32_t)(pathLen))), "syscall", 544)))) {
         return 0xFFFFFFFFFFFFFFFF;
     }
     SyscallPosixCount = (SyscallPosixCount + 1);
@@ -1234,7 +1300,7 @@ static uint64_t SyscallHandleRename(uintptr_t oldAddr, uintptr_t oldLen, uintptr
             return 0xFFFFFFFFFFFFFFFF;
         }
     }
-    if ((!VfsRename(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((oldBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(((int32_t)(oldLen))), "syscall", 552), DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((newBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(((int32_t)(newLen))), "syscall", 553)))) {
+    if ((!VfsRename(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((oldBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(((int32_t)(oldLen))), "syscall", 566), DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((newBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(((int32_t)(newLen))), "syscall", 567)))) {
         return 0xFFFFFFFFFFFFFFFF;
     }
     SyscallPosixCount = (SyscallPosixCount + 1);
@@ -1347,7 +1413,7 @@ static uint64_t SyscallHandleNetDns(uintptr_t hostAddr, uintptr_t hostLen, uintp
     wasPreempt = SchedIsPreemptEnabled();
     SchedSetPreempt(false);
     EnableInterrupts();
-    ok = DnsResolve(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((hostBuf)[0]), (size_t)128 }), (int64_t)(0), (int64_t)(((int32_t)(hostLen))), "syscall", 649), ((DelSafeSpan_UInt8){ &((outIp)[0]), (size_t)4 }));
+    ok = DnsResolve(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((hostBuf)[0]), (size_t)128 }), (int64_t)(0), (int64_t)(((int32_t)(hostLen))), "syscall", 663), ((DelSafeSpan_UInt8){ &((outIp)[0]), (size_t)4 }));
     DisableInterrupts();
     SchedSetPreempt(wasPreempt);
     if ((!ok)) {
@@ -1409,7 +1475,7 @@ static int32_t SyscallCopyUserCStr(uintptr_t srcAddr, DelSafeSpan_UInt8 dst, int
         if ((b == 0)) {
             return i;
         }
-        (*DelSafeSpanAt_UInt8(dst, (size_t)(i), "syscall", 711)) = b;
+        (*DelSafeSpanAt_UInt8(dst, (size_t)(i), "syscall", 725)) = b;
         i = (i + 1);
     }
     return i;
@@ -1447,7 +1513,7 @@ static uint64_t SyscallHandleNetTcp(uintptr_t hostAddr, uintptr_t pathAddr, uint
     EnableInterrupts();
     // unsafe block
     {
-        ok = TcpHttpGet(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((hostBuf)[0]), (size_t)128 }), (int64_t)(0), (int64_t)(hostLen), "syscall", 751), DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pathBuf)[0]), (size_t)128 }), (int64_t)(0), (int64_t)(pathLen), "syscall", 752), port, DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((SyscallFileBuf)[0]), (size_t)32768 }), (int64_t)(0), (int64_t)(((int32_t)(maxLen))), "syscall", 754), (&(gotLen)));
+        ok = TcpHttpGet(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((hostBuf)[0]), (size_t)128 }), (int64_t)(0), (int64_t)(hostLen), "syscall", 765), DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pathBuf)[0]), (size_t)128 }), (int64_t)(0), (int64_t)(pathLen), "syscall", 766), port, DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((SyscallFileBuf)[0]), (size_t)32768 }), (int64_t)(0), (int64_t)(((int32_t)(maxLen))), "syscall", 768), (&(gotLen)));
     }
     DisableInterrupts();
     SchedSetPreempt(wasPreempt);
@@ -1623,7 +1689,7 @@ static uint64_t SyscallHandleAudioPlay(uintptr_t srcAddr, uintptr_t lenOrZero) {
         if ((pathLen <= 0)) {
             return 0xFFFFFFFFFFFFFFFF;
         }
-        nodeIdx = VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pathBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(pathLen), "syscall", 925));
+        nodeIdx = VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pathBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(pathLen), "syscall", 939));
         if (((nodeIdx < 0) || VfsIsDir(nodeIdx))) {
             return 0xFFFFFFFFFFFFFFFF;
         }
@@ -1710,6 +1776,307 @@ static uint64_t SyscallHandleKill(uint64_t taskId) {
     return result;
 }
 
+static uint64_t SyscallHandleDebug(uint64_t op, uint64_t a1, uint64_t a2, uint64_t a3) {
+    uint64_t result = {0};
+    uint8_t elfBuf[64] = {0};
+    uint8_t argsBuf[128] = {0};
+    uint64_t regs[16] = {0};
+    int32_t argsLen;
+    bool wasPreempt;
+    int32_t tid;
+    uint32_t st;
+    int32_t slot;
+    int32_t bVal;
+    int32_t i;
+    if ((op == DBG_OP_SPAWN_STOPPED)) {
+        if (((a2 == 0) || (a2 > 47))) {
+            return 0xFFFFFFFFFFFFFFFF;
+        }
+        // unsafe block
+        {
+            if ((!SyscallCopyUserBytes(((uintptr_t)(a1)), ((uintptr_t)((&(elfBuf[0])))), ((uintptr_t)(a2))))) {
+                return 0xFFFFFFFFFFFFFFFF;
+            }
+        }
+        argsLen = 0;
+        if ((a3 != 0)) {
+            argsLen = SyscallCopyUserCStr(((uintptr_t)(a3)), ((DelSafeSpan_UInt8){ &((argsBuf)[0]), (size_t)128 }), 127);
+            if ((argsLen < 0)) {
+                return 0xFFFFFFFFFFFFFFFF;
+            }
+        }
+        wasPreempt = SchedIsPreemptEnabled();
+        SchedSetPreempt(false);
+        tid = Elf64SpawnFromVfsWithArgs(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((elfBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(((int32_t)(a2))), "syscall", 1055), DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((argsBuf)[0]), (size_t)128 }), (int64_t)(0), (int64_t)(argsLen), "syscall", 1056));
+        if ((tid <= 0)) {
+            SchedSetPreempt(wasPreempt);
+            return 0xFFFFFFFFFFFFFFFF;
+        }
+        if ((!SchedDebugAttachStopped(tid))) {
+            SchedKillTask(tid);
+            SchedReapTask(tid);
+            SchedSetPreempt(wasPreempt);
+            return 0xFFFFFFFFFFFFFFFF;
+        }
+        SchedSetPreempt(wasPreempt);
+        return ((uint64_t)(tid));
+    } else {
+        if ((op == DBG_OP_GET_REGS)) {
+            if ((!VmmIsUserRange(((uintptr_t)(a2)), 128))) {
+                return 0xFFFFFFFFFFFFFFFF;
+            }
+            if ((!SchedDebugGetRegs(((int32_t)(a1)), ((DelSafeSpan_UInt64){ &((regs)[0]), (size_t)16 })))) {
+                return 0xFFFFFFFFFFFFFFFF;
+            }
+            // unsafe block
+            {
+                i = 0;
+                while ((i < 16)) {
+                    (*(((uint64_t*)(uintptr_t)((((uintptr_t)(a2)) + (((uintptr_t)(i)) * 8)))))) = regs[i];
+                    i = (i + 1);
+                }
+            }
+            return 0;
+        } else {
+            if ((op == DBG_OP_SET_BP)) {
+                slot = SchedDebugSetBp(((int32_t)(a1)), ((uintptr_t)(a2)));
+                if ((slot < 0)) {
+                    return 0xFFFFFFFFFFFFFFFF;
+                }
+                return ((uint64_t)(slot));
+            } else {
+                if ((op == DBG_OP_CLEAR_BP)) {
+                    if (SchedDebugClearBp(((int32_t)(a1)), ((uintptr_t)(a2)))) {
+                        return 0;
+                    }
+                    return 0xFFFFFFFFFFFFFFFF;
+                } else {
+                    if ((op == DBG_OP_STEP)) {
+                        if (SchedDebugResume(((int32_t)(a1)), true)) {
+                            return 0;
+                        }
+                        return 0xFFFFFFFFFFFFFFFF;
+                    } else {
+                        if ((op == DBG_OP_CONT)) {
+                            if (SchedDebugResume(((int32_t)(a1)), false)) {
+                                return 0;
+                            }
+                            return 0xFFFFFFFFFFFFFFFF;
+                        } else {
+                            if ((op == DBG_OP_WAIT)) {
+                                tid = ((int32_t)(a1));
+                                st = SchedGetTaskState(tid);
+                                if ((st == TASK_UNUSED)) {
+                                    return 0xFFFFFFFFFFFFFFFF;
+                                } else {
+                                    if ((st == TASK_STOPPED)) {
+                                        return ((uint64_t)(SchedDebugGetStopVec(tid)));
+                                    } else {
+                                        if ((st == TASK_FINISHED)) {
+                                            if (((a2 != 0) && VmmIsUserRange(((uintptr_t)(a2)), 4))) {
+                                                // unsafe block
+                                                {
+                                                    (*(((int32_t*)(uintptr_t)(((uintptr_t)(a2)))))) = SchedGetTaskExitCode(tid);
+                                                }
+                                            }
+                                            SchedReapTask(tid);
+                                            return 2;
+                                        }
+                                    }
+                                }
+                                return 0;
+                            } else {
+                                if ((op == DBG_OP_PEEK_BYTE)) {
+                                    bVal = SchedDebugPeekByte(((int32_t)(a1)), ((uintptr_t)(a2)));
+                                    if ((bVal < 0)) {
+                                        return 0xFFFFFFFFFFFFFFFF;
+                                    }
+                                    return ((uint64_t)(bVal));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return 0xFFFFFFFFFFFFFFFF;
+    return result;
+}
+
+static uint64_t SyscallHandleTcpListen(uint64_t port) {
+    uint64_t result = {0};
+    int32_t sid;
+    sid = TcpSockListen(((uint16_t)(port)));
+    if ((sid < 0)) {
+        return 0xFFFFFFFFFFFFFFFF;
+    }
+    return ((uint64_t)(sid));
+    return result;
+}
+
+static uint64_t SyscallHandleTcpSock(uint64_t op, uint64_t a1, uint64_t a2, uint64_t a3) {
+    uint64_t result = {0};
+    uint8_t ip0;
+    uint8_t ip1;
+    uint8_t ip2;
+    uint8_t ip3;
+    uint8_t tmpBuf[1408] = {0};
+    int32_t res;
+    int32_t nLen;
+    bool wasPreempt;
+    int32_t i;
+    if ((op == 0)) {
+        res = TcpSockAccept(((int32_t)(a1)));
+        if ((res < 0)) {
+            return 0xFFFFFFFFFFFFFFFF;
+        }
+        return ((uint64_t)(res));
+    } else {
+        if ((op == 1)) {
+            ip0 = ((uint8_t)(((a1 >> 24) & 0xFF)));
+            ip1 = ((uint8_t)(((a1 >> 16) & 0xFF)));
+            ip2 = ((uint8_t)(((a1 >> 8) & 0xFF)));
+            ip3 = ((uint8_t)((a1 & 0xFF)));
+            wasPreempt = SchedIsPreemptEnabled();
+            SchedSetPreempt(false);
+            EnableInterrupts();
+            res = TcpSockConnect(ip0, ip1, ip2, ip3, ((uint16_t)(a2)), a3);
+            DisableInterrupts();
+            SchedSetPreempt(wasPreempt);
+            if ((res < 0)) {
+                return 0xFFFFFFFFFFFFFFFF;
+            }
+            return ((uint64_t)(res));
+        } else {
+            if ((op == 2)) {
+                nLen = ((int32_t)(a3));
+                if ((((nLen < 0) || (nLen > 1400)) || ((nLen > 0) && (!VmmIsUserRange(((uintptr_t)(a2)), ((uintptr_t)(nLen))))))) {
+                    return 0xFFFFFFFFFFFFFFFF;
+                }
+                // unsafe block
+                {
+                    if (((nLen > 0) && (!SyscallCopyUserBytes(((uintptr_t)(a2)), ((uintptr_t)((&(tmpBuf[0])))), ((uintptr_t)(nLen)))))) {
+                        return 0xFFFFFFFFFFFFFFFF;
+                    }
+                    res = TcpSockSend(((int32_t)(a1)), ((uintptr_t)((&(tmpBuf[0])))), nLen);
+                }
+                if ((res < 0)) {
+                    return 0xFFFFFFFFFFFFFFFF;
+                }
+                return ((uint64_t)(res));
+            } else {
+                if ((op == 3)) {
+                    nLen = ((int32_t)(a3));
+                    if ((((nLen <= 0) || (nLen > 1400)) || (!VmmIsUserRange(((uintptr_t)(a2)), ((uintptr_t)(nLen)))))) {
+                        return 0xFFFFFFFFFFFFFFFF;
+                    }
+                    // unsafe block
+                    {
+                        res = TcpSockRecv(((int32_t)(a1)), ((uintptr_t)((&(tmpBuf[0])))), nLen);
+                        if ((res > 0)) {
+                            i = 0;
+                            while ((i < res)) {
+                                (*(((uint8_t*)(uintptr_t)((((uintptr_t)(a2)) + ((uintptr_t)(i))))))) = tmpBuf[i];
+                                i = (i + 1);
+                            }
+                        }
+                    }
+                    if ((res == (-2))) {
+                        return 0xFFFFFFFFFFFFFFFE;
+                    }
+                    if ((res < 0)) {
+                        return 0xFFFFFFFFFFFFFFFF;
+                    }
+                    return ((uint64_t)(res));
+                } else {
+                    if ((op == 4)) {
+                        if (TcpSockClose(((int32_t)(a1)))) {
+                            return 0;
+                        }
+                        return 0xFFFFFFFFFFFFFFFF;
+                    }
+                }
+            }
+        }
+    }
+    return 0xFFFFFFFFFFFFFFFF;
+    return result;
+}
+
+static uint64_t SyscallHandleNetSniff(uint64_t op, uint64_t idx, uintptr_t outAddr) {
+    uint64_t result = {0};
+    TFwPktCapture cap;
+    if ((op == 0)) {
+        return ((uint64_t)(FwGetCaptureCount()));
+    } else {
+        if ((op == 1)) {
+            if ((!VmmIsUserRange(outAddr, 48))) {
+                return 0xFFFFFFFFFFFFFFFF;
+            }
+            // unsafe block
+            {
+                if (FwGetCapture(((int32_t)(idx)), (&(cap)))) {
+                    (*(((TFwPktCapture*)(uintptr_t)(outAddr)))) = cap;
+                    return 1;
+                }
+            }
+            return 0;
+        } else {
+            if ((op == 2)) {
+                FwClearCaptures();
+                return 0;
+            }
+        }
+    }
+    return 0xFFFFFFFFFFFFFFFF;
+    return result;
+}
+
+static uint64_t SyscallHandleNetCraft(uint64_t proto, uint64_t ipPacked, uint64_t a2, uint64_t a3) {
+    uint64_t result = {0};
+    uint8_t ip0;
+    uint8_t ip1;
+    uint8_t ip2;
+    uint8_t ip3;
+    uint64_t rtt;
+    bool wasPreempt;
+    bool ok;
+    int32_t pr;
+    ip0 = ((uint8_t)(((ipPacked >> 24) & 0xFF)));
+    ip1 = ((uint8_t)(((ipPacked >> 16) & 0xFF)));
+    ip2 = ((uint8_t)(((ipPacked >> 8) & 0xFF)));
+    ip3 = ((uint8_t)((ipPacked & 0xFF)));
+    if ((proto == 1)) {
+        rtt = 0;
+        wasPreempt = SchedIsPreemptEnabled();
+        SchedSetPreempt(false);
+        EnableInterrupts();
+        // unsafe block
+        {
+            ok = NetPingTtl(ip0, ip1, ip2, ip3, ((uint16_t)(a3)), ((uint8_t)(a2)), (&(rtt)));
+        }
+        DisableInterrupts();
+        SchedSetPreempt(wasPreempt);
+        if (ok) {
+            return 1;
+        }
+        return 0;
+    } else {
+        if ((proto == 6)) {
+            wasPreempt = SchedIsPreemptEnabled();
+            SchedSetPreempt(false);
+            EnableInterrupts();
+            pr = TcpProbePort(ip0, ip1, ip2, ip3, ((uint16_t)(a2)));
+            DisableInterrupts();
+            SchedSetPreempt(wasPreempt);
+            return ((uint64_t)(pr));
+        }
+    }
+    return 0xFFFFFFFFFFFFFFFF;
+    return result;
+}
+
 static uint64_t SyscallHandleMkDir(uintptr_t pathAddr, uintptr_t pathLen) {
     uint64_t result = {0};
     uint8_t pathBuf[64] = {0};
@@ -1722,7 +2089,7 @@ static uint64_t SyscallHandleMkDir(uintptr_t pathAddr, uintptr_t pathLen) {
             return 0xFFFFFFFFFFFFFFFF;
         }
     }
-    if ((VfsCreateDir(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pathBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(((int32_t)(pathLen))), "syscall", 1021)) < 0)) {
+    if ((VfsCreateDir(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pathBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(((int32_t)(pathLen))), "syscall", 1280)) < 0)) {
         return 0xFFFFFFFFFFFFFFFF;
     }
     SyscallPosixCount = (SyscallPosixCount + 1);
@@ -1746,7 +2113,7 @@ static uint64_t SyscallHandleOpen(uintptr_t pathAddr, uintptr_t pathLen, uint64_
             return 0xFFFFFFFFFFFFFFFF;
         }
     }
-    pathSpan = DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pathBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(((int32_t)(pathLen))), "syscall", 1044);
+    pathSpan = DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pathBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(((int32_t)(pathLen))), "syscall", 1303);
     nodeIdx = VfsFindBySpan(pathSpan);
     if (((nodeIdx < 0) && ((flags & 4) != 0))) {
         emptyByte = 0;
@@ -1783,7 +2150,7 @@ static uint64_t SyscallHandleStat(uintptr_t pathAddr, uintptr_t pathLen, uintptr
             return 0xFFFFFFFFFFFFFFFF;
         }
     }
-    nodeIdx = VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pathBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(((int32_t)(pathLen))), "syscall", 1079));
+    nodeIdx = VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pathBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(((int32_t)(pathLen))), "syscall", 1338));
     if ((nodeIdx < 0)) {
         return 0xFFFFFFFFFFFFFFFF;
     }
@@ -1825,7 +2192,7 @@ static uint64_t SyscallHandleSpawn(uintptr_t elfAddr, uintptr_t elfLen, uintptr_
             }
         }
     }
-    tid = Elf64SpawnFromVfsWithArgs(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((elfBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(((int32_t)(elfLen))), "syscall", 1120), DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((argsBuf)[0]), (size_t)128 }), (int64_t)(0), (int64_t)(((int32_t)(argsLen))), "syscall", 1121));
+    tid = Elf64SpawnFromVfsWithArgs(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((elfBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(((int32_t)(elfLen))), "syscall", 1379), DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((argsBuf)[0]), (size_t)128 }), (int64_t)(0), (int64_t)(((int32_t)(argsLen))), "syscall", 1380));
     if ((tid <= 0)) {
         return 0xFFFFFFFFFFFFFFFF;
     }

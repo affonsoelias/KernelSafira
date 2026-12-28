@@ -34,6 +34,8 @@ const
   TASK_SLEEPING = 4;
   TASK_BLOCKED = 5;
   TASK_EXITING = 6;
+  TASK_STOPPED = 7;
+  TASK_MAX_BPS = 4;
 
 type
   PTaskContextFrame = ^TTaskContextFrame;
@@ -96,6 +98,11 @@ type
     fdTarget: array[0..15] of Int32;
     fdOffset: array[0..15] of UInt32;
     fdFlags: array[0..15] of UInt8;
+    debugAttached: Boolean;
+    debugStopVec: UInt32;
+    bpUsed: array[0..3] of Boolean;
+    bpAddr: array[0..3] of PtrUInt;
+    bpOrig: array[0..3] of UInt8;
   end;
 
   PDelSafeSpanElem_USize = ^PtrUInt;
@@ -107,6 +114,12 @@ type
   PDelSafeSpanElem_UInt8 = ^UInt8;
   TDelSafeSpan_UInt8 = record
     ptr: PDelSafeSpanElem_UInt8;
+    len: PtrUInt;
+  end;
+
+  PDelSafeSpanElem_UInt64 = ^UInt64;
+  TDelSafeSpan_UInt64 = record
+    ptr: PDelSafeSpanElem_UInt64;
     len: PtrUInt;
   end;
 
@@ -159,6 +172,15 @@ function SchedIsFpuReady(): Boolean;
 function SchedGetSleepCount(): UInt64;
 function SchedGetBlockCount(): UInt64;
 function SchedGetContextFrameSize(): PtrUInt;
+function SchedTaskVirtToPhys(const taskId: Int32; const vaddr: PtrUInt): PtrUInt;
+function SchedDebugAttachStopped(const taskId: Int32): Boolean;
+function SchedOnDebugTrap(const currentRsp: PtrUInt; const vec: UInt32): PtrUInt;
+function SchedDebugGetRegs(const taskId: Int32; const outRegs: TDelSafeSpan_UInt64): Boolean;
+function SchedDebugSetBp(const taskId: Int32; const vaddr: PtrUInt): Int32;
+function SchedDebugClearBp(const taskId: Int32; const vaddr: PtrUInt): Boolean;
+function SchedDebugResume(const taskId: Int32; const singleStep: Boolean): Boolean;
+function SchedDebugGetStopVec(const taskId: Int32): UInt32;
+function SchedDebugPeekByte(const taskId: Int32; const vaddr: PtrUInt): Int32;
 
 implementation
 
@@ -188,6 +210,7 @@ procedure FpuInit(); cdecl; external name 'fpu_init';
 procedure FpuSave(bufAddr: PtrUInt); cdecl; external name 'fpu_save';
 procedure FpuRestore(bufAddr: PtrUInt); cdecl; external name 'fpu_restore';
 procedure SchedInitTaskFpu(const slot: Int32); forward;
+procedure SchedClearTaskDebug(const slot: Int32); forward;
 function SchedLockPtr(): PTSpinLock; forward;
 procedure TaskTrampoline(); noreturn; forward;
 procedure SchedClearTaskUserPages(const idx: Int32); forward;
@@ -269,6 +292,30 @@ begin
   Result.len := PtrUInt(subLen);
 end;
 
+function DelSafeMakeSpan_UInt64(const p: PDelSafeSpanElem_UInt64; const n: PtrUInt): TDelSafeSpan_UInt64;
+begin
+  Result.ptr := p;
+  Result.len := n;
+end;
+
+function DelSafeSpanAt_UInt64(const s: TDelSafeSpan_UInt64; const idx: PtrUInt; const f: PChar; const ln: Int32): PDelSafeSpanElem_UInt64;
+begin
+  if idx >= s.len then
+    DelSafePanic(PChar('Span index out of bounds'#0), f, ln);
+  Result := PDelSafeSpanElem_UInt64(PtrUInt(s.ptr) + idx * SizeOf(UInt64));
+end;
+
+function DelSafeSubSpan_UInt64(const s: TDelSafeSpan_UInt64; const startIdx: Int64; const subLen: Int64; const f: PChar; const ln: Int32): TDelSafeSpan_UInt64;
+begin
+  if (startIdx < 0) or (subLen < 0) or (PtrUInt(startIdx) > s.len) or (PtrUInt(subLen) > (s.len - PtrUInt(startIdx))) then
+    DelSafePanic(PChar('SubSpan out of bounds'#0), f, ln);
+  if subLen > 0 then
+    Result.ptr := PDelSafeSpanElem_UInt64(PtrUInt(s.ptr) + PtrUInt(startIdx) * SizeOf(UInt64))
+  else
+    Result.ptr := nil;
+  Result.len := PtrUInt(subLen);
+end;
+
 {$IFDEF CPUX86_64}{$PUSH}{$ASMMODE INTEL}{$ENDIF}
 procedure DelSafeMemoryFence;
 {$IFDEF CPUX86_64}begin asm mfence end; end;{$ELSE}begin ReadWriteBarrier; end;{$ENDIF}
@@ -328,6 +375,7 @@ begin
   FpuSave(FpuTemplateBase);
   FpuReady := true;
   SchedInitTaskFpu(0);
+  SchedClearTaskDebug(0);
   DelSafeMemoryFence();
   SchedInitialized := true;
 end;
@@ -434,6 +482,7 @@ begin
     Tasks[slot].heapMappedEnd := USER_HEAP_BASE;
     SchedInitTaskFds(slot);
     SchedInitTaskFpu(slot);
+    SchedClearTaskDebug(slot);
   end;
   SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
   if (slot < 0) then
@@ -549,7 +598,7 @@ var
   emptyBuf: array[0..0] of UInt8;
 begin
   FillChar(emptyBuf, SizeOf(emptyBuf), 0);
-  Exit(TaskSpawnUserMappedWithArgs(procCr3, entryRip, userRsp, virtPages, physPages, pageCount, DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((emptyBuf)[0]), PtrUInt(Length(emptyBuf))), Int64(0), Int64(0), PChar('sched'#0), 608)));
+  Exit(TaskSpawnUserMappedWithArgs(procCr3, entryRip, userRsp, virtPages, physPages, pageCount, DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((emptyBuf)[0]), PtrUInt(Length(emptyBuf))), Int64(0), Int64(0), PChar('sched'#0), 645)));
 end;
 
 function TaskSpawnUserMappedWithArgs(const procCr3: PtrUInt; const entryRip: PtrUInt; const userRsp: PtrUInt; const virtPages: TDelSafeSpan_USize; const physPages: TDelSafeSpan_USize; const pageCount: UInt32; const argsSpan: TDelSafeSpan_UInt8): Int32;
@@ -636,8 +685,8 @@ begin
     pIdx := 0;
     while (pIdx < pageCount) do
     begin
-      Tasks[slot].userVirtPages[pIdx] := DelSafeSpanAt_USize(virtPages, PtrUInt(pIdx), PChar('sched'#0), 565)^;
-      Tasks[slot].userPhysPages[pIdx] := DelSafeSpanAt_USize(physPages, PtrUInt(pIdx), PChar('sched'#0), 566)^;
+      Tasks[slot].userVirtPages[pIdx] := DelSafeSpanAt_USize(virtPages, PtrUInt(pIdx), PChar('sched'#0), 601)^;
+      Tasks[slot].userPhysPages[pIdx] := DelSafeSpanAt_USize(physPages, PtrUInt(pIdx), PChar('sched'#0), 602)^;
       pIdx := (pIdx + 1);
     end;
     Tasks[slot].exitCode := 0;
@@ -650,6 +699,7 @@ begin
     Tasks[slot].heapMappedEnd := USER_HEAP_BASE;
     SchedInitTaskFds(slot);
     SchedInitTaskFpu(slot);
+    SchedClearTaskDebug(slot);
     copyLen := UInt32(argsSpan.len);
     if (copyLen > TASK_ARGS_MAX) then
     begin
@@ -659,7 +709,7 @@ begin
     aIdx := 0;
     while (aIdx < copyLen) do
     begin
-      Tasks[slot].argsBuf[aIdx] := DelSafeSpanAt_UInt8(argsSpan, PtrUInt(aIdx), PChar('sched'#0), 586)^;
+      Tasks[slot].argsBuf[aIdx] := DelSafeSpanAt_UInt8(argsSpan, PtrUInt(aIdx), PChar('sched'#0), 623)^;
       aIdx := (aIdx + 1);
     end;
   end;
@@ -1513,6 +1563,325 @@ begin
   Exit(PtrUInt(Int32(SizeOf(TTaskContextFrame))));
 end;
 
+function SchedTaskVirtToPhys(const taskId: Int32; const vaddr: PtrUInt): PtrUInt;
+var
+  flags: PtrUInt;
+  pageBase: PtrUInt;
+  pageOff: PtrUInt;
+  i: UInt32;
+  res: PtrUInt;
+begin
+  if (((not SchedInitialized) or (taskId <= 0)) or (taskId >= MAX_TASKS)) then
+  begin
+    Exit(0);
+  end;
+  pageBase := (vaddr and (not PtrUInt($FFF)));
+  pageOff := (vaddr and PtrUInt($FFF));
+  res := 0;
+  flags := SpinLockAcquireIrqSave(SchedLockPtr());
+  if (Tasks[taskId].isUser and (Tasks[taskId].state <> TASK_UNUSED)) then
+  begin
+    i := 0;
+    while (i < Tasks[taskId].userPageCount) do
+    begin
+      if (Tasks[taskId].userVirtPages[i] = pageBase) then
+      begin
+        res := (Tasks[taskId].userPhysPages[i] + pageOff);
+        break;
+      end;
+      i := (i + 1);
+    end;
+  end;
+  SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
+  Exit(res);
+end;
+
+function SchedDebugAttachStopped(const taskId: Int32): Boolean;
+var
+  flags: PtrUInt;
+  ok: Boolean;
+begin
+  if (((not SchedInitialized) or (taskId <= 0)) or (taskId >= MAX_TASKS)) then
+  begin
+    Exit(false);
+  end;
+  ok := false;
+  flags := SpinLockAcquireIrqSave(SchedLockPtr());
+  if (Tasks[taskId].isUser and (Tasks[taskId].state = TASK_READY)) then
+  begin
+    SchedClearTaskDebug(taskId);
+    Tasks[taskId].debugAttached := true;
+    Tasks[taskId].debugStopVec := 4;
+    Tasks[taskId].state := TASK_STOPPED;
+    ok := true;
+  end;
+  SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
+  Exit(ok);
+end;
+
+function SchedOnDebugTrap(const currentRsp: PtrUInt; const vec: UInt32): PtrUInt;
+var
+  cur: Int32;
+  frame: PTTaskContextFrame;
+  attached: Boolean;
+  bpHitAddr: PtrUInt;
+  k: Int32;
+  phys: PtrUInt;
+  flags: PtrUInt;
+begin
+  frame := nil;
+  cur := SchedGetCurrentId();
+  if (((not SchedInitialized) or (cur <= 0)) or (cur >= MAX_TASKS)) then
+  begin
+    Exit(currentRsp);
+  end;
+  // unsafe block
+  begin
+    frame := PTTaskContextFrame(PtrUInt(currentRsp));
+    frame^.rflags := (frame^.rflags and (not UInt64($100)));
+  end;
+  flags := SpinLockAcquireIrqSave(SchedLockPtr());
+  attached := (Tasks[cur].isUser and Tasks[cur].debugAttached);
+  SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
+  if (not attached) then
+  begin
+    SchedMarkCurrentFinished((- Int32(vec)));
+    Exit(SchedOnYield(currentRsp));
+  end;
+  if (vec = 3) then
+  begin
+    // unsafe block
+    begin
+      bpHitAddr := PtrUInt((frame^.rip - 1));
+    end;
+    k := 0;
+    while (k < TASK_MAX_BPS) do
+    begin
+      if (Tasks[cur].bpUsed[k] and (Tasks[cur].bpAddr[k] = bpHitAddr)) then
+      begin
+        phys := SchedTaskVirtToPhys(cur, bpHitAddr);
+        if (phys <> 0) then
+        begin
+          // unsafe block
+          begin
+            PUInt8(PtrUInt(phys))^ := Tasks[cur].bpOrig[k];
+            frame^.rip := UInt64(bpHitAddr);
+          end;
+        end;
+        flags := SpinLockAcquireIrqSave(SchedLockPtr());
+        Tasks[cur].bpUsed[k] := false;
+        SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
+        break;
+      end;
+      k := (k + 1);
+    end;
+  end;
+  flags := SpinLockAcquireIrqSave(SchedLockPtr());
+  Tasks[cur].debugStopVec := vec;
+  Tasks[cur].state := TASK_STOPPED;
+  SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
+  Exit(SchedOnYield(currentRsp));
+end;
+
+function SchedDebugGetRegs(const taskId: Int32; const outRegs: TDelSafeSpan_UInt64): Boolean;
+var
+  flags: PtrUInt;
+  rspVal: PtrUInt;
+  sVec: UInt32;
+  frame: PTTaskContextFrame;
+begin
+  frame := nil;
+  if ((((not SchedInitialized) or (taskId <= 0)) or (taskId >= MAX_TASKS)) or (Int32(outRegs.len) < 16)) then
+  begin
+    Exit(false);
+  end;
+  flags := SpinLockAcquireIrqSave(SchedLockPtr());
+  if (((not Tasks[taskId].isUser) or (Tasks[taskId].state <> TASK_STOPPED)) or (Tasks[taskId].savedRsp = 0)) then
+  begin
+    SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
+    Exit(false);
+  end;
+  rspVal := Tasks[taskId].savedRsp;
+  sVec := Tasks[taskId].debugStopVec;
+  SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
+  // unsafe block
+  begin
+    frame := PTTaskContextFrame(PtrUInt(rspVal));
+    DelSafeSpanAt_UInt64(outRegs, PtrUInt(0), PChar('sched'#0), 1767)^ := frame^.rip;
+    DelSafeSpanAt_UInt64(outRegs, PtrUInt(1), PChar('sched'#0), 1768)^ := frame^.rsp;
+    DelSafeSpanAt_UInt64(outRegs, PtrUInt(2), PChar('sched'#0), 1769)^ := frame^.rbp;
+    DelSafeSpanAt_UInt64(outRegs, PtrUInt(3), PChar('sched'#0), 1770)^ := frame^.rflags;
+    DelSafeSpanAt_UInt64(outRegs, PtrUInt(4), PChar('sched'#0), 1771)^ := frame^.rax;
+    DelSafeSpanAt_UInt64(outRegs, PtrUInt(5), PChar('sched'#0), 1772)^ := frame^.rbx;
+    DelSafeSpanAt_UInt64(outRegs, PtrUInt(6), PChar('sched'#0), 1773)^ := frame^.rcx;
+    DelSafeSpanAt_UInt64(outRegs, PtrUInt(7), PChar('sched'#0), 1774)^ := frame^.rdx;
+    DelSafeSpanAt_UInt64(outRegs, PtrUInt(8), PChar('sched'#0), 1775)^ := frame^.rsi;
+    DelSafeSpanAt_UInt64(outRegs, PtrUInt(9), PChar('sched'#0), 1776)^ := frame^.rdi;
+    DelSafeSpanAt_UInt64(outRegs, PtrUInt(10), PChar('sched'#0), 1777)^ := frame^.r8;
+    DelSafeSpanAt_UInt64(outRegs, PtrUInt(11), PChar('sched'#0), 1778)^ := frame^.r9;
+    DelSafeSpanAt_UInt64(outRegs, PtrUInt(12), PChar('sched'#0), 1779)^ := frame^.r10;
+    DelSafeSpanAt_UInt64(outRegs, PtrUInt(13), PChar('sched'#0), 1780)^ := frame^.r11;
+    DelSafeSpanAt_UInt64(outRegs, PtrUInt(14), PChar('sched'#0), 1781)^ := frame^.r12;
+    DelSafeSpanAt_UInt64(outRegs, PtrUInt(15), PChar('sched'#0), 1782)^ := UInt64(sVec);
+  end;
+  Exit(true);
+end;
+
+function SchedDebugSetBp(const taskId: Int32; const vaddr: PtrUInt): Int32;
+var
+  flags: PtrUInt;
+  phys: PtrUInt;
+  k: Int32;
+  freeSlot: Int32;
+  orig: UInt8;
+begin
+  if (((not SchedInitialized) or (taskId <= 0)) or (taskId >= MAX_TASKS)) then
+  begin
+    Exit((- 1));
+  end;
+  phys := SchedTaskVirtToPhys(taskId, vaddr);
+  if (phys = 0) then
+  begin
+    Exit((- 1));
+  end;
+  flags := SpinLockAcquireIrqSave(SchedLockPtr());
+  if ((not Tasks[taskId].isUser) or (Tasks[taskId].state <> TASK_STOPPED)) then
+  begin
+    SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
+    Exit((- 1));
+  end;
+  freeSlot := (- 1);
+  k := 0;
+  while (k < TASK_MAX_BPS) do
+  begin
+    if (Tasks[taskId].bpUsed[k] and (Tasks[taskId].bpAddr[k] = vaddr)) then
+    begin
+      SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
+      Exit(k);
+    end;
+    if ((freeSlot < 0) and (not Tasks[taskId].bpUsed[k])) then
+    begin
+      freeSlot := k;
+    end;
+    k := (k + 1);
+  end;
+  if (freeSlot < 0) then
+  begin
+    SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
+    Exit((- 1));
+  end;
+  // unsafe block
+  begin
+    orig := PUInt8(PtrUInt(phys))^;
+    PUInt8(PtrUInt(phys))^ := $CC;
+  end;
+  Tasks[taskId].bpUsed[freeSlot] := true;
+  Tasks[taskId].bpAddr[freeSlot] := vaddr;
+  Tasks[taskId].bpOrig[freeSlot] := orig;
+  SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
+  Exit(freeSlot);
+end;
+
+function SchedDebugClearBp(const taskId: Int32; const vaddr: PtrUInt): Boolean;
+var
+  flags: PtrUInt;
+  phys: PtrUInt;
+  k: Int32;
+begin
+  if (((not SchedInitialized) or (taskId <= 0)) or (taskId >= MAX_TASKS)) then
+  begin
+    Exit(false);
+  end;
+  phys := SchedTaskVirtToPhys(taskId, vaddr);
+  flags := SpinLockAcquireIrqSave(SchedLockPtr());
+  k := 0;
+  while (k < TASK_MAX_BPS) do
+  begin
+    if (Tasks[taskId].bpUsed[k] and (Tasks[taskId].bpAddr[k] = vaddr)) then
+    begin
+      if (phys <> 0) then
+      begin
+        // unsafe block
+        begin
+          PUInt8(PtrUInt(phys))^ := Tasks[taskId].bpOrig[k];
+        end;
+      end;
+      Tasks[taskId].bpUsed[k] := false;
+      SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
+      Exit(true);
+    end;
+    k := (k + 1);
+  end;
+  SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
+  Exit(false);
+end;
+
+function SchedDebugResume(const taskId: Int32; const singleStep: Boolean): Boolean;
+var
+  flags: PtrUInt;
+  frame: PTTaskContextFrame;
+begin
+  frame := nil;
+  if (((not SchedInitialized) or (taskId <= 0)) or (taskId >= MAX_TASKS)) then
+  begin
+    Exit(false);
+  end;
+  flags := SpinLockAcquireIrqSave(SchedLockPtr());
+  if (((not Tasks[taskId].isUser) or (Tasks[taskId].state <> TASK_STOPPED)) or (Tasks[taskId].savedRsp = 0)) then
+  begin
+    SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
+    Exit(false);
+  end;
+  // unsafe block
+  begin
+    frame := PTTaskContextFrame(PtrUInt(Tasks[taskId].savedRsp));
+    if singleStep then
+    begin
+      frame^.rflags := (frame^.rflags or UInt64($100));
+    end
+    else
+    begin
+      frame^.rflags := (frame^.rflags and (not UInt64($100)));
+    end;
+  end;
+  Tasks[taskId].debugStopVec := 0;
+  Tasks[taskId].state := TASK_READY;
+  SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
+  Exit(true);
+end;
+
+function SchedDebugGetStopVec(const taskId: Int32): UInt32;
+var
+  flags: PtrUInt;
+  v: UInt32;
+begin
+  if (((not SchedInitialized) or (taskId <= 0)) or (taskId >= MAX_TASKS)) then
+  begin
+    Exit(0);
+  end;
+  flags := SpinLockAcquireIrqSave(SchedLockPtr());
+  v := Tasks[taskId].debugStopVec;
+  SpinLockReleaseIrqRestore(SchedLockPtr(), flags);
+  Exit(v);
+end;
+
+function SchedDebugPeekByte(const taskId: Int32; const vaddr: PtrUInt): Int32;
+var
+  phys: PtrUInt;
+  val: UInt8;
+begin
+  phys := SchedTaskVirtToPhys(taskId, vaddr);
+  if (phys = 0) then
+  begin
+    Exit((- 1));
+  end;
+  // unsafe block
+  begin
+    val := PUInt8(PtrUInt(phys))^;
+  end;
+  Exit(Int32(val));
+end;
+
 procedure SchedInitTaskFpu(const slot: Int32);
 var
   i: PtrUInt;
@@ -1537,6 +1906,26 @@ begin
       dp^ := sp^;
       i := (i + 1);
     end;
+  end;
+end;
+
+procedure SchedClearTaskDebug(const slot: Int32);
+var
+  k: Int32;
+begin
+  if ((slot < 0) or (slot >= MAX_TASKS)) then
+  begin
+    Exit;
+  end;
+  Tasks[slot].debugAttached := false;
+  Tasks[slot].debugStopVec := 0;
+  k := 0;
+  while (k < TASK_MAX_BPS) do
+  begin
+    Tasks[slot].bpUsed[k] := false;
+    Tasks[slot].bpAddr[k] := 0;
+    Tasks[slot].bpOrig[k] := 0;
+    k := (k + 1);
   end;
 end;
 

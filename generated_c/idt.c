@@ -46,6 +46,10 @@ typedef struct { uintptr_t* ptr; size_t len; } DelSafeSpan_USize;
 #define DELSAFE_SPAN_UInt8_DEFINED
 typedef struct { uint8_t* ptr; size_t len; } DelSafeSpan_UInt8;
 #endif
+#ifndef DELSAFE_SPAN_UInt64_DEFINED
+#define DELSAFE_SPAN_UInt64_DEFINED
+typedef struct { uint64_t* ptr; size_t len; } DelSafeSpan_UInt64;
+#endif
 static inline uintptr_t* DelSafeSpanAt_USize(DelSafeSpan_USize s, size_t idx, const char* file, int32_t line) {
     if (idx >= s.len) {
         DelSafePanic("Span index out of bounds", file, line);
@@ -69,6 +73,18 @@ static inline DelSafeSpan_UInt8 DelSafeSubSpan_UInt8(DelSafeSpan_UInt8 s, int64_
         DelSafePanic("SubSpan out of bounds", file, line);
     }
     return (DelSafeSpan_UInt8){ (len > 0) ? (s.ptr + (size_t)start) : NULL, (size_t)len };
+}
+static inline uint64_t* DelSafeSpanAt_UInt64(DelSafeSpan_UInt64 s, size_t idx, const char* file, int32_t line) {
+    if (idx >= s.len) {
+        DelSafePanic("Span index out of bounds", file, line);
+    }
+    return &s.ptr[idx];
+}
+static inline DelSafeSpan_UInt64 DelSafeSubSpan_UInt64(DelSafeSpan_UInt64 s, int64_t start, int64_t len, const char* file, int32_t line) {
+    if (start < 0 || len < 0 || (size_t)start > s.len || (size_t)len > (s.len - (size_t)start)) {
+        DelSafePanic("SubSpan out of bounds", file, line);
+    }
+    return (DelSafeSpan_UInt64){ (len > 0) ? (s.ptr + (size_t)start) : NULL, (size_t)len };
 }
 
 static TIdtEntry IdtEntries[256] __attribute__((aligned(16)));
@@ -98,6 +114,7 @@ void IdtInit(void) {
         stubAddr = IsrGetStub(((uint32_t)(i)));
         IdtSetGate(((uint8_t)(i)), stubAddr, 0x0008, 0x8E);
     }
+    IdtSetGate(3, IsrGetStub(3), 0x0008, 0xEE);
     IdtSetGate(64, IsrGetApicTimerStub(), 0x0008, 0x8E);
     IdtSetGate(65, IsrGetIpiStub(), 0x0008, 0x8E);
     IdtSetGate(255, IsrGetSpuriousStub(), 0x0008, 0x8E);
@@ -156,70 +173,74 @@ DELSAFE_EXPORT uintptr_t IsrDispatch(TInterruptFrame* frame) {
         ConsoleWriteLn("");
         HaltForever();
     } else {
-        if ((vec < 32)) {
-            SerialWriteStr("[EXCEPTION] Vector #");
-            SerialWriteDec(vec);
-            SerialWriteStr(" | err=");
-            SerialWriteHex(err);
-            SerialWriteStr(" | RIP=");
-            SerialWriteHex(ripAddr);
-            SerialWriteLn("");
-            ConsoleSetColor(COLOR_WHITE, COLOR_RED);
-            ConsoleWriteStr(" [EXCEPTION] Vector #");
-            ConsoleWriteDec(vec);
-            ConsoleWriteStr(" | RIP=");
-            ConsoleWriteHex(ripAddr);
-            ConsoleWriteLn("");
-            HaltForever();
+        if ((((vec == 1) || (vec == 3)) && SchedIsTaskUser(SchedGetCurrentId()))) {
+            return SchedOnDebugTrap(nextRsp, ((uint32_t)(vec)));
         } else {
-            if ((vec == 32)) {
-                PitOnTick();
-                SpeakerOnTick();
-                if (ApicIsIoApicActive()) {
-                    ApicSendEoi();
-                } else {
-                    PicSendEoi(0);
-                }
-                nextRsp = SchedOnTimerTick(nextRsp);
+            if ((vec < 32)) {
+                SerialWriteStr("[EXCEPTION] Vector #");
+                SerialWriteDec(vec);
+                SerialWriteStr(" | err=");
+                SerialWriteHex(err);
+                SerialWriteStr(" | RIP=");
+                SerialWriteHex(ripAddr);
+                SerialWriteLn("");
+                ConsoleSetColor(COLOR_WHITE, COLOR_RED);
+                ConsoleWriteStr(" [EXCEPTION] Vector #");
+                ConsoleWriteDec(vec);
+                ConsoleWriteStr(" | RIP=");
+                ConsoleWriteHex(ripAddr);
+                ConsoleWriteLn("");
+                HaltForever();
             } else {
-                if ((vec == 33)) {
-                    KeyboardOnIrq();
+                if ((vec == 32)) {
+                    PitOnTick();
+                    SpeakerOnTick();
                     if (ApicIsIoApicActive()) {
                         ApicSendEoi();
                     } else {
-                        PicSendEoi(1);
+                        PicSendEoi(0);
                     }
+                    nextRsp = SchedOnTimerTick(nextRsp);
                 } else {
-                    if ((vec == 44)) {
-                        MouseOnIrq();
+                    if ((vec == 33)) {
+                        KeyboardOnIrq();
                         if (ApicIsIoApicActive()) {
                             ApicSendEoi();
                         } else {
-                            PicSendEoi(12);
+                            PicSendEoi(1);
                         }
                     } else {
-                        if ((vec < 48)) {
-                            PicSendEoi(((uint8_t)((vec - 32))));
-                        } else {
-                            if ((vec == 48)) {
-                                nextRsp = SchedOnYield(nextRsp);
+                        if ((vec == 44)) {
+                            MouseOnIrq();
+                            if (ApicIsIoApicActive()) {
+                                ApicSendEoi();
                             } else {
-                                if ((vec == 64)) {
-                                    cpuIdx = ApicGetCurrentCpuIdx();
-                                    ApicOnTimerTick(cpuIdx);
-                                    ApicSendEoi();
-                                    nextRsp = SchedOnApicTimerTick(cpuIdx, nextRsp);
+                                PicSendEoi(12);
+                            }
+                        } else {
+                            if ((vec < 48)) {
+                                PicSendEoi(((uint8_t)((vec - 32))));
+                            } else {
+                                if ((vec == 48)) {
+                                    nextRsp = SchedOnYield(nextRsp);
                                 } else {
-                                    if ((vec == 65)) {
+                                    if ((vec == 64)) {
                                         cpuIdx = ApicGetCurrentCpuIdx();
-                                        ApicOnIpi(cpuIdx);
+                                        ApicOnTimerTick(cpuIdx);
                                         ApicSendEoi();
-                                        nextRsp = SchedOnIpi(cpuIdx, nextRsp);
+                                        nextRsp = SchedOnApicTimerTick(cpuIdx, nextRsp);
                                     } else {
-                                        if ((vec == 128)) {
-                                            nextRsp = SyscallDispatch(nextRsp);
+                                        if ((vec == 65)) {
+                                            cpuIdx = ApicGetCurrentCpuIdx();
+                                            ApicOnIpi(cpuIdx);
+                                            ApicSendEoi();
+                                            nextRsp = SchedOnIpi(cpuIdx, nextRsp);
                                         } else {
-                                            if ((vec == 255)) {
+                                            if ((vec == 128)) {
+                                                nextRsp = SyscallDispatch(nextRsp);
+                                            } else {
+                                                if ((vec == 255)) {
+                                                }
                                             }
                                         }
                                     }

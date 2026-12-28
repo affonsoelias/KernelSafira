@@ -68,6 +68,9 @@ type
   PDelSafeSpanElem_USize = sched.PDelSafeSpanElem_USize;
   TDelSafeSpan_USize = sched.TDelSafeSpan_USize;
 
+  PDelSafeSpanElem_UInt64 = sched.PDelSafeSpanElem_UInt64;
+  TDelSafeSpan_UInt64 = sched.TDelSafeSpan_UInt64;
+
 
 
 function Elf64Phdr(const A_pType: UInt32; const A_pFlags: UInt32; const A_pOffset: UInt64; const A_pVaddr: UInt64; const A_pPaddr: UInt64; const A_pFilesz: UInt64; const A_pMemsz: UInt64; const A_pAlign: UInt64): TElf64Phdr;
@@ -138,6 +141,30 @@ begin
     DelSafePanic(PChar('SubSpan out of bounds'#0), f, ln);
   if subLen > 0 then
     Result.ptr := PDelSafeSpanElem_USize(PtrUInt(s.ptr) + PtrUInt(startIdx) * SizeOf(PtrUInt))
+  else
+    Result.ptr := nil;
+  Result.len := PtrUInt(subLen);
+end;
+
+function DelSafeMakeSpan_UInt64(const p: PDelSafeSpanElem_UInt64; const n: PtrUInt): TDelSafeSpan_UInt64;
+begin
+  Result.ptr := p;
+  Result.len := n;
+end;
+
+function DelSafeSpanAt_UInt64(const s: TDelSafeSpan_UInt64; const idx: PtrUInt; const f: PChar; const ln: Int32): PDelSafeSpanElem_UInt64;
+begin
+  if idx >= s.len then
+    DelSafePanic(PChar('Span index out of bounds'#0), f, ln);
+  Result := PDelSafeSpanElem_UInt64(PtrUInt(s.ptr) + idx * SizeOf(UInt64));
+end;
+
+function DelSafeSubSpan_UInt64(const s: TDelSafeSpan_UInt64; const startIdx: Int64; const subLen: Int64; const f: PChar; const ln: Int32): TDelSafeSpan_UInt64;
+begin
+  if (startIdx < 0) or (subLen < 0) or (PtrUInt(startIdx) > s.len) or (PtrUInt(subLen) > (s.len - PtrUInt(startIdx))) then
+    DelSafePanic(PChar('SubSpan out of bounds'#0), f, ln);
+  if subLen > 0 then
+    Result.ptr := PDelSafeSpanElem_UInt64(PtrUInt(s.ptr) + PtrUInt(startIdx) * SizeOf(UInt64))
   else
     Result.ptr := nil;
   Result.len := PtrUInt(subLen);

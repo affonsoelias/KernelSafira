@@ -134,7 +134,7 @@ Write-Host "Press Ctrl+C or close the QEMU window to exit." -ForegroundColor Dar
 Write-Host ""
 
 if (Test-Path $InitrdTar) {
-    & $QemuBin -smp 2 -kernel $KernelElf -initrd $InitrdTar -drive "file=$DiskImg,format=raw,if=ide,index=0,media=disk" -drive "file=$VirtioImg,format=raw,if=none,id=vd0" -device "virtio-blk-pci,drive=vd0,disable-modern=on" -nic "user,model=e1000e" -audiodev "dsound,id=snd0" -device "AC97,audiodev=snd0" -serial stdio -name "Kernel Safira v5.0 (x86_64 DelSafe -> FPC / C99)"
+    & $QemuBin -smp 2 -kernel $KernelElf -initrd $InitrdTar -drive "file=$DiskImg,format=raw,if=ide,index=0,media=disk" -drive "file=$VirtioImg,format=raw,if=none,id=vd0" -device "virtio-blk-pci,drive=vd0,disable-modern=on" -nic "user,model=e1000e" -audiodev "dsound,id=snd0" -device "AC97,audiodev=snd0" -serial stdio -name "Kernel Safira v5.4 (x86_64 DelSafe -> FPC / C99)"
 } else {
-    & $QemuBin -smp 2 -kernel $KernelElf -drive "file=$DiskImg,format=raw,if=ide,index=0,media=disk" -drive "file=$VirtioImg,format=raw,if=none,id=vd0" -device "virtio-blk-pci,drive=vd0,disable-modern=on" -nic "user,model=e1000e" -audiodev "dsound,id=snd0" -device "AC97,audiodev=snd0" -serial stdio -name "Kernel Safira v5.0 (x86_64 DelSafe -> FPC / C99)"
+    & $QemuBin -smp 2 -kernel $KernelElf -drive "file=$DiskImg,format=raw,if=ide,index=0,media=disk" -drive "file=$VirtioImg,format=raw,if=none,id=vd0" -device "virtio-blk-pci,drive=vd0,disable-modern=on" -nic "user,model=e1000e" -audiodev "dsound,id=snd0" -device "AC97,audiodev=snd0" -serial stdio -name "Kernel Safira v5.4 (x86_64 DelSafe -> FPC / C99)"
 }

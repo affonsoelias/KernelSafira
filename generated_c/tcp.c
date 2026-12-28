@@ -31,9 +31,26 @@ static uint8_t TcpTxBuf[1460];
 static uint8_t TcpRxBuf[1480];
 static uint8_t TcpReqBuf[512];
 static uint16_t TcpNextPort;
+static TTcpSocket TcpSocks[8];
+static TSpinLock TcpLock;
+static bool TcpInitialized;
 
+static TSpinLock* TcpLockPtr(void);
+static void TcpClearSock(int32_t idx);
 static void TcpAppendCStr(DelSafeSpan_UInt8 buf, int32_t* pos, const char* s);
 static void TcpAppendSpan(DelSafeSpan_UInt8 buf, int32_t* pos, DelSafeSpan_UInt8 sp);
+static int32_t TcpSockAllocLocked(void);
+static void TcpRxPushLocked(int32_t idx, uintptr_t dataAddr, int32_t len);
+static void TcpSockPumpWire(void);
+
+void TcpInit(void) {
+    int32_t i;
+    SpinLockInit(TcpLockPtr());
+    for (i = 0; i <= (TCP_MAX_SOCKS - 1); i++) {
+        TcpClearSock(i);
+    }
+    TcpInitialized = true;
+}
 
 bool TcpVerifyLayout(void) {
     bool result = {0};
@@ -187,7 +204,7 @@ bool TcpHttpGet(DelSafeSpan_UInt8 host, DelSafeSpan_UInt8 path, uint16_t port, D
                                 }
                                 i = 0;
                                 while ((i < copyN)) {
-                                    (*DelSafeSpanAt_UInt8(dstBuf, (size_t)((totalBytes + i)), "tcp", 267)) = TcpRxBuf[(hdrBytes + i)];
+                                    (*DelSafeSpanAt_UInt8(dstBuf, (size_t)((totalBytes + i)), "tcp", 341)) = TcpRxBuf[(hdrBytes + i)];
                                     i = (i + 1);
                                 }
                                 totalBytes = (totalBytes + copyN);
@@ -221,6 +238,394 @@ bool TcpHttpGet(DelSafeSpan_UInt8 host, DelSafeSpan_UInt8 path, uint16_t port, D
     return result;
 }
 
+int32_t TcpSockListen(uint16_t port) {
+    int32_t result = {0};
+    uintptr_t flags;
+    int32_t slot;
+    int32_t i;
+    if (((!TcpInitialized) || (port == 0))) {
+        return (-1);
+    }
+    flags = SpinLockAcquireIrqSave(TcpLockPtr());
+    for (i = 0; i <= (TCP_MAX_SOCKS - 1); i++) {
+        if (((TcpSocks[i].state == SOCK_LISTEN) && (TcpSocks[i].localPort == port))) {
+            SpinLockReleaseIrqRestore(TcpLockPtr(), flags);
+            return (-1);
+        }
+    }
+    slot = TcpSockAllocLocked();
+    if ((slot >= 0)) {
+        TcpSocks[slot].state = SOCK_LISTEN;
+        TcpSocks[slot].localPort = port;
+        TcpSocks[slot].pendingChild = (-1);
+    }
+    SpinLockReleaseIrqRestore(TcpLockPtr(), flags);
+    if ((slot < 0)) {
+        return (-1);
+    }
+    return (slot + 1);
+    return result;
+}
+
+int32_t TcpSockAccept(int32_t listenId) {
+    int32_t result = {0};
+    int32_t idx;
+    uintptr_t flags;
+    int32_t child;
+    idx = (listenId - 1);
+    if ((((!TcpInitialized) || (idx < 0)) || (idx >= TCP_MAX_SOCKS))) {
+        return (-1);
+    }
+    TcpSockPumpWire();
+    flags = SpinLockAcquireIrqSave(TcpLockPtr());
+    if ((TcpSocks[idx].state != SOCK_LISTEN)) {
+        SpinLockReleaseIrqRestore(TcpLockPtr(), flags);
+        return (-1);
+    }
+    child = TcpSocks[idx].pendingChild;
+    if ((child >= 0)) {
+        TcpSocks[idx].pendingChild = (-1);
+    }
+    SpinLockReleaseIrqRestore(TcpLockPtr(), flags);
+    if ((child < 0)) {
+        return 0;
+    }
+    return (child + 1);
+    return result;
+}
+
+int32_t TcpSockConnect(uint8_t ip0, uint8_t ip1, uint8_t ip2, uint8_t ip3, uint16_t port, uint64_t timeoutTicks) {
+    int32_t result = {0};
+    uint8_t localIp[4] = {0};
+    bool isLocal;
+    uintptr_t flags;
+    int32_t i;
+    int32_t lIdx;
+    int32_t cIdx;
+    int32_t sIdx;
+    uint16_t srcPort;
+    uint32_t sndSeq;
+    uint32_t rcvNext;
+    uint64_t startTick;
+    int32_t rxLen;
+    uint8_t srcIp[4] = {0};
+    TTcpHeader* rxHdr = NULL;
+    bool connected;
+    uint64_t tOut;
+    if (((!TcpInitialized) || (port == 0))) {
+        return (-1);
+    }
+    if ((!FwCheckPacket(FW_DIR_OUT, IP_PROTO_TCP, ip0, ip1, ip2, ip3, port))) {
+        return (-1);
+    }
+    NetGetIp(((DelSafeSpan_UInt8){ &((localIp)[0]), (size_t)4 }));
+    isLocal = ((ip0 == 127) || ((((ip0 == localIp[0]) && (ip1 == localIp[1])) && (ip2 == localIp[2])) && (ip3 == localIp[3])));
+    TcpNextPort = (TcpNextPort + 1);
+    srcPort = (52000 + (TcpNextPort & 0x0FFF));
+    if (isLocal) {
+        flags = SpinLockAcquireIrqSave(TcpLockPtr());
+        lIdx = (-1);
+        for (i = 0; i <= (TCP_MAX_SOCKS - 1); i++) {
+            if ((((TcpSocks[i].state == SOCK_LISTEN) && (TcpSocks[i].localPort == port)) && (TcpSocks[i].pendingChild < 0))) {
+                lIdx = i;
+                break;
+            }
+        }
+        if ((lIdx < 0)) {
+            SpinLockReleaseIrqRestore(TcpLockPtr(), flags);
+            return (-1);
+        }
+        cIdx = TcpSockAllocLocked();
+        if ((cIdx < 0)) {
+            SpinLockReleaseIrqRestore(TcpLockPtr(), flags);
+            return (-1);
+        }
+        TcpSocks[cIdx].state = SOCK_ESTABLISHED;
+        sIdx = TcpSockAllocLocked();
+        if ((sIdx < 0)) {
+            TcpClearSock(cIdx);
+            SpinLockReleaseIrqRestore(TcpLockPtr(), flags);
+            return (-1);
+        }
+        TcpSocks[cIdx].isLoopback = 1;
+        TcpSocks[cIdx].peerSock = sIdx;
+        TcpSocks[cIdx].localPort = srcPort;
+        TcpSocks[cIdx].remotePort = port;
+        TcpSocks[cIdx].remoteIp[0] = ip0;
+        TcpSocks[cIdx].remoteIp[1] = ip1;
+        TcpSocks[cIdx].remoteIp[2] = ip2;
+        TcpSocks[cIdx].remoteIp[3] = ip3;
+        TcpSocks[sIdx].state = SOCK_ESTABLISHED;
+        TcpSocks[sIdx].isLoopback = 1;
+        TcpSocks[sIdx].peerSock = cIdx;
+        TcpSocks[sIdx].localPort = port;
+        TcpSocks[sIdx].remotePort = srcPort;
+        TcpSocks[sIdx].remoteIp[0] = ip0;
+        TcpSocks[sIdx].remoteIp[1] = ip1;
+        TcpSocks[sIdx].remoteIp[2] = ip2;
+        TcpSocks[sIdx].remoteIp[3] = ip3;
+        TcpSocks[lIdx].pendingChild = sIdx;
+        SpinLockReleaseIrqRestore(TcpLockPtr(), flags);
+        FwRecordCapture(FW_DIR_OUT, IP_PROTO_TCP, TCP_SYN, 64, ip0, ip1, ip2, ip3, ip0, ip1, ip2, ip3, srcPort, port, 0, 0);
+        return (cIdx + 1);
+    }
+    if ((!NetIsReady())) {
+        return (-1);
+    }
+    sndSeq = (0x3000 + (((uint32_t)(PitGetTicks())) << 4));
+    rcvNext = 0;
+    if ((!TcpSendSegment(ip0, ip1, ip2, ip3, srcPort, port, sndSeq, 0, TCP_SYN, 0, 0))) {
+        return (-1);
+    }
+    tOut = timeoutTicks;
+    if ((tOut == 0)) {
+        tOut = 150;
+    }
+    connected = false;
+    startTick = PitGetTicks();
+    while (((PitGetTicks() - startTick) < tOut)) {
+        rxLen = 0;
+        // unsafe block
+        {
+            if (NetPollIpv4(IP_PROTO_TCP, ((DelSafeSpan_UInt8){ &((srcIp)[0]), (size_t)4 }), ((uintptr_t)((&(TcpRxBuf[0])))), 1480, (&(rxLen)))) {
+                if ((rxLen >= 20)) {
+                    rxHdr = ((TTcpHeader*)(uintptr_t)(((uintptr_t)((&(TcpRxBuf[0]))))));
+                    if (((NetNtohs((*(rxHdr)).dstPort) == srcPort) && (NetNtohs((*(rxHdr)).srcPort) == port))) {
+                        if ((((*(rxHdr)).flags & TCP_RST) != 0)) {
+                            return (-1);
+                        }
+                        if (((((*(rxHdr)).flags & TCP_SYN) != 0) && (((*(rxHdr)).flags & TCP_ACK) != 0))) {
+                            sndSeq = (sndSeq + 1);
+                            rcvNext = (NetNtohl((*(rxHdr)).seqNum) + 1);
+                            connected = true;
+                            break;
+                        }
+                    }
+                }
+            } else {
+                HaltCpu();
+            }
+        }
+    }
+    if ((!connected)) {
+        return (-1);
+    }
+    TcpSendSegment(ip0, ip1, ip2, ip3, srcPort, port, sndSeq, rcvNext, TCP_ACK, 0, 0);
+    flags = SpinLockAcquireIrqSave(TcpLockPtr());
+    cIdx = TcpSockAllocLocked();
+    if ((cIdx >= 0)) {
+        TcpSocks[cIdx].state = SOCK_ESTABLISHED;
+        TcpSocks[cIdx].isLoopback = 0;
+        TcpSocks[cIdx].localPort = srcPort;
+        TcpSocks[cIdx].remotePort = port;
+        TcpSocks[cIdx].remoteIp[0] = ip0;
+        TcpSocks[cIdx].remoteIp[1] = ip1;
+        TcpSocks[cIdx].remoteIp[2] = ip2;
+        TcpSocks[cIdx].remoteIp[3] = ip3;
+        TcpSocks[cIdx].sndSeq = sndSeq;
+        TcpSocks[cIdx].rcvNext = rcvNext;
+    }
+    SpinLockReleaseIrqRestore(TcpLockPtr(), flags);
+    if ((cIdx < 0)) {
+        return (-1);
+    }
+    return (cIdx + 1);
+    return result;
+}
+
+int32_t TcpSockSend(int32_t sockId, uintptr_t srcAddr, int32_t len) {
+    int32_t result = {0};
+    int32_t idx;
+    uintptr_t flags;
+    int32_t peer;
+    uint8_t isLo;
+    uint16_t lp;
+    uint16_t rp;
+    uint8_t r0;
+    uint8_t r1;
+    uint8_t r2;
+    uint8_t r3;
+    uint32_t sq;
+    uint32_t ak;
+    idx = (sockId - 1);
+    if ((((((!TcpInitialized) || (idx < 0)) || (idx >= TCP_MAX_SOCKS)) || (len < 0)) || (len > 1400))) {
+        return (-1);
+    }
+    flags = SpinLockAcquireIrqSave(TcpLockPtr());
+    if ((TcpSocks[idx].state != SOCK_ESTABLISHED)) {
+        SpinLockReleaseIrqRestore(TcpLockPtr(), flags);
+        return (-1);
+    }
+    isLo = TcpSocks[idx].isLoopback;
+    peer = TcpSocks[idx].peerSock;
+    lp = TcpSocks[idx].localPort;
+    rp = TcpSocks[idx].remotePort;
+    r0 = TcpSocks[idx].remoteIp[0];
+    r1 = TcpSocks[idx].remoteIp[1];
+    r2 = TcpSocks[idx].remoteIp[2];
+    r3 = TcpSocks[idx].remoteIp[3];
+    sq = TcpSocks[idx].sndSeq;
+    ak = TcpSocks[idx].rcvNext;
+    if ((isLo != 0)) {
+        if ((((peer >= 0) && (peer < TCP_MAX_SOCKS)) && (TcpSocks[peer].state == SOCK_ESTABLISHED))) {
+            TcpRxPushLocked(peer, srcAddr, len);
+        } else {
+            SpinLockReleaseIrqRestore(TcpLockPtr(), flags);
+            return (-1);
+        }
+        SpinLockReleaseIrqRestore(TcpLockPtr(), flags);
+        FwRecordCapture(FW_DIR_OUT, IP_PROTO_TCP, (TCP_PSH | TCP_ACK), 64, r0, r1, r2, r3, r0, r1, r2, r3, lp, rp, srcAddr, len);
+        return len;
+    }
+    TcpSocks[idx].sndSeq = (sq + ((uint32_t)(len)));
+    SpinLockReleaseIrqRestore(TcpLockPtr(), flags);
+    if ((!TcpSendSegment(r0, r1, r2, r3, lp, rp, sq, ak, (TCP_PSH | TCP_ACK), srcAddr, len))) {
+        return (-1);
+    }
+    return len;
+    return result;
+}
+
+int32_t TcpSockRecv(int32_t sockId, uintptr_t dstAddr, int32_t maxLen) {
+    int32_t result = {0};
+    int32_t idx;
+    uintptr_t flags;
+    int32_t got;
+    uint8_t st;
+    idx = (sockId - 1);
+    if (((((!TcpInitialized) || (idx < 0)) || (idx >= TCP_MAX_SOCKS)) || (maxLen <= 0))) {
+        return (-1);
+    }
+    if ((TcpSocks[idx].isLoopback == 0)) {
+        TcpSockPumpWire();
+    }
+    flags = SpinLockAcquireIrqSave(TcpLockPtr());
+    st = TcpSocks[idx].state;
+    if (((st != SOCK_ESTABLISHED) && (st != SOCK_CLOSED))) {
+        SpinLockReleaseIrqRestore(TcpLockPtr(), flags);
+        return (-1);
+    }
+    got = 0;
+    while (((got < maxLen) && (TcpSocks[idx].rxCount > 0))) {
+        // unsafe block
+        {
+            (*(((uint8_t*)(uintptr_t)((dstAddr + ((uintptr_t)(got))))))) = TcpSocks[idx].rxBuf[TcpSocks[idx].rxHead];
+        }
+        TcpSocks[idx].rxHead = ((TcpSocks[idx].rxHead + 1) % TCP_RX_CAP);
+        TcpSocks[idx].rxCount = (TcpSocks[idx].rxCount - 1);
+        got = (got + 1);
+    }
+    SpinLockReleaseIrqRestore(TcpLockPtr(), flags);
+    if (((got == 0) && (st == SOCK_CLOSED))) {
+        return (-2);
+    }
+    return got;
+    return result;
+}
+
+bool TcpSockClose(int32_t sockId) {
+    bool result = {0};
+    int32_t idx;
+    uintptr_t flags;
+    uint8_t isLo;
+    int32_t peer;
+    uint8_t st;
+    uint16_t lp;
+    uint16_t rp;
+    uint8_t r0;
+    uint8_t r1;
+    uint8_t r2;
+    uint8_t r3;
+    uint32_t sq;
+    uint32_t ak;
+    int32_t i;
+    idx = (sockId - 1);
+    if ((((!TcpInitialized) || (idx < 0)) || (idx >= TCP_MAX_SOCKS))) {
+        return false;
+    }
+    flags = SpinLockAcquireIrqSave(TcpLockPtr());
+    st = TcpSocks[idx].state;
+    if ((st == SOCK_FREE)) {
+        SpinLockReleaseIrqRestore(TcpLockPtr(), flags);
+        return false;
+    }
+    isLo = TcpSocks[idx].isLoopback;
+    peer = TcpSocks[idx].peerSock;
+    lp = TcpSocks[idx].localPort;
+    rp = TcpSocks[idx].remotePort;
+    r0 = TcpSocks[idx].remoteIp[0];
+    r1 = TcpSocks[idx].remoteIp[1];
+    r2 = TcpSocks[idx].remoteIp[2];
+    r3 = TcpSocks[idx].remoteIp[3];
+    sq = TcpSocks[idx].sndSeq;
+    ak = TcpSocks[idx].rcvNext;
+    if ((((isLo != 0) && (peer >= 0)) && (peer < TCP_MAX_SOCKS))) {
+        TcpSocks[peer].peerSock = (-1);
+        if ((TcpSocks[peer].state == SOCK_ESTABLISHED)) {
+            TcpSocks[peer].state = SOCK_CLOSED;
+        }
+        if ((TcpSocks[peer].rxCount == 0)) {
+            i = 0;
+            while ((i < TCP_MAX_SOCKS)) {
+                if (((TcpSocks[i].state == SOCK_LISTEN) && (TcpSocks[i].pendingChild == peer))) {
+                    TcpSocks[i].pendingChild = (-1);
+                    TcpClearSock(peer);
+                    break;
+                }
+                i = (i + 1);
+            }
+        }
+    }
+    TcpClearSock(idx);
+    SpinLockReleaseIrqRestore(TcpLockPtr(), flags);
+    if (((isLo == 0) && (st == SOCK_ESTABLISHED))) {
+        TcpSendSegment(r0, r1, r2, r3, lp, rp, sq, ak, (TCP_FIN | TCP_ACK), 0, 0);
+    }
+    return true;
+    return result;
+}
+
+int32_t TcpProbePort(uint8_t ip0, uint8_t ip1, uint8_t ip2, uint8_t ip3, uint16_t port) {
+    int32_t result = {0};
+    int32_t sid;
+    sid = TcpSockConnect(ip0, ip1, ip2, ip3, port, 25);
+    if ((sid > 0)) {
+        TcpSockClose(sid);
+        return 1;
+    }
+    return 0;
+    return result;
+}
+
+static TSpinLock* TcpLockPtr(void) {
+    TSpinLock* result = {0};
+    TSpinLock* p = NULL;
+    // unsafe block
+    {
+        p = ((TSpinLock*)(uintptr_t)(((uintptr_t)((&(TcpLock))))));
+    }
+    return p;
+    return result;
+}
+
+static void TcpClearSock(int32_t idx) {
+    TcpSocks[idx].state = SOCK_FREE;
+    TcpSocks[idx].isLoopback = 0;
+    TcpSocks[idx].peerSock = (-1);
+    TcpSocks[idx].pendingChild = (-1);
+    TcpSocks[idx].localPort = 0;
+    TcpSocks[idx].remotePort = 0;
+    TcpSocks[idx].remoteIp[0] = 0;
+    TcpSocks[idx].remoteIp[1] = 0;
+    TcpSocks[idx].remoteIp[2] = 0;
+    TcpSocks[idx].remoteIp[3] = 0;
+    TcpSocks[idx].sndSeq = 0;
+    TcpSocks[idx].rcvNext = 0;
+    TcpSocks[idx].rxHead = 0;
+    TcpSocks[idx].rxTail = 0;
+    TcpSocks[idx].rxCount = 0;
+}
+
 static void TcpAppendCStr(DelSafeSpan_UInt8 buf, int32_t* pos, const char* s) {
     int32_t p;
     int32_t i;
@@ -230,7 +635,7 @@ static void TcpAppendCStr(DelSafeSpan_UInt8 buf, int32_t* pos, const char* s) {
     }
     i = 0;
     while (((s[i] != '\0') && (p < ((int32_t)(buf.len))))) {
-        (*DelSafeSpanAt_UInt8(buf, (size_t)(p), "tcp", 110)) = ((uint8_t)(s[i]));
+        (*DelSafeSpanAt_UInt8(buf, (size_t)(p), "tcp", 184)) = ((uint8_t)(s[i]));
         p = (p + 1);
         i = (i + 1);
     }
@@ -249,13 +654,154 @@ static void TcpAppendSpan(DelSafeSpan_UInt8 buf, int32_t* pos, DelSafeSpan_UInt8
     }
     i = 0;
     while (((i < ((int32_t)(sp.len))) && (p < ((int32_t)(buf.len))))) {
-        (*DelSafeSpanAt_UInt8(buf, (size_t)(p), "tcp", 129)) = (*DelSafeSpanAt_UInt8(sp, (size_t)(i), "tcp", 129));
+        (*DelSafeSpanAt_UInt8(buf, (size_t)(p), "tcp", 203)) = (*DelSafeSpanAt_UInt8(sp, (size_t)(i), "tcp", 203));
         p = (p + 1);
         i = (i + 1);
     }
     // unsafe block
     {
         (*(pos)) = p;
+    }
+}
+
+static int32_t TcpSockAllocLocked(void) {
+    int32_t result = {0};
+    int32_t i;
+    for (i = 0; i <= (TCP_MAX_SOCKS - 1); i++) {
+        if ((TcpSocks[i].state == SOCK_FREE)) {
+            TcpClearSock(i);
+            return i;
+        }
+    }
+    return (-1);
+    return result;
+}
+
+static void TcpRxPushLocked(int32_t idx, uintptr_t dataAddr, int32_t len) {
+    int32_t i;
+    uint8_t b;
+    i = 0;
+    while (((i < len) && (TcpSocks[idx].rxCount < TCP_RX_CAP))) {
+        // unsafe block
+        {
+            b = (*(((uint8_t*)(uintptr_t)((dataAddr + ((uintptr_t)(i)))))));
+        }
+        TcpSocks[idx].rxBuf[TcpSocks[idx].rxTail] = b;
+        TcpSocks[idx].rxTail = ((TcpSocks[idx].rxTail + 1) % TCP_RX_CAP);
+        TcpSocks[idx].rxCount = (TcpSocks[idx].rxCount + 1);
+        i = (i + 1);
+    }
+}
+
+static void TcpSockPumpWire(void) {
+    uint8_t srcIp[4] = {0};
+    int32_t rxLen;
+    TTcpHeader* rxHdr = NULL;
+    uint8_t rxFlags;
+    uint16_t srcPort;
+    uint16_t dstPort;
+    int32_t hdrBytes;
+    int32_t dataLen;
+    uint32_t segSeq;
+    uintptr_t flags;
+    int32_t i;
+    int32_t cIdx;
+    int32_t matched;
+    bool sendAck;
+    uint32_t txSeq;
+    uint32_t txAck;
+    if (((!TcpInitialized) || (!NetIsReady()))) {
+        return;
+    }
+    rxLen = 0;
+    // unsafe block
+    {
+        if ((!NetPollIpv4(IP_PROTO_TCP, ((DelSafeSpan_UInt8){ &((srcIp)[0]), (size_t)4 }), ((uintptr_t)((&(TcpRxBuf[0])))), 1480, (&(rxLen))))) {
+            return;
+        }
+        if ((rxLen < 20)) {
+            return;
+        }
+        rxHdr = ((TTcpHeader*)(uintptr_t)(((uintptr_t)((&(TcpRxBuf[0]))))));
+        srcPort = NetNtohs((*(rxHdr)).srcPort);
+        dstPort = NetNtohs((*(rxHdr)).dstPort);
+        rxFlags = (*(rxHdr)).flags;
+        hdrBytes = (((int32_t)((((*(rxHdr)).dataOff >> 4) & 0x0F))) * 4);
+        segSeq = NetNtohl((*(rxHdr)).seqNum);
+    }
+    if (((hdrBytes < 20) || (hdrBytes > rxLen))) {
+        return;
+    }
+    dataLen = (rxLen - hdrBytes);
+    if ((((rxFlags & TCP_SYN) != 0) && ((rxFlags & TCP_ACK) == 0))) {
+        sendAck = false;
+        txSeq = 0;
+        txAck = 0;
+        flags = SpinLockAcquireIrqSave(TcpLockPtr());
+        for (i = 0; i <= (TCP_MAX_SOCKS - 1); i++) {
+            if ((((TcpSocks[i].state == SOCK_LISTEN) && (TcpSocks[i].localPort == dstPort)) && (TcpSocks[i].pendingChild < 0))) {
+                cIdx = TcpSockAllocLocked();
+                if ((cIdx >= 0)) {
+                    TcpSocks[cIdx].state = SOCK_ESTABLISHED;
+                    TcpSocks[cIdx].isLoopback = 0;
+                    TcpSocks[cIdx].localPort = dstPort;
+                    TcpSocks[cIdx].remotePort = srcPort;
+                    TcpSocks[cIdx].remoteIp[0] = srcIp[0];
+                    TcpSocks[cIdx].remoteIp[1] = srcIp[1];
+                    TcpSocks[cIdx].remoteIp[2] = srcIp[2];
+                    TcpSocks[cIdx].remoteIp[3] = srcIp[3];
+                    TcpSocks[cIdx].sndSeq = (0x2000 + (((uint32_t)(PitGetTicks())) << 4));
+                    TcpSocks[cIdx].rcvNext = (segSeq + 1);
+                    TcpSocks[i].pendingChild = cIdx;
+                    txSeq = TcpSocks[cIdx].sndSeq;
+                    txAck = TcpSocks[cIdx].rcvNext;
+                    TcpSocks[cIdx].sndSeq = (txSeq + 1);
+                    sendAck = true;
+                }
+                break;
+            }
+        }
+        SpinLockReleaseIrqRestore(TcpLockPtr(), flags);
+        if (sendAck) {
+            TcpSendSegment(srcIp[0], srcIp[1], srcIp[2], srcIp[3], dstPort, srcPort, txSeq, txAck, (TCP_SYN | TCP_ACK), 0, 0);
+        }
+        return;
+    }
+    matched = (-1);
+    sendAck = false;
+    txSeq = 0;
+    txAck = 0;
+    flags = SpinLockAcquireIrqSave(TcpLockPtr());
+    for (i = 0; i <= (TCP_MAX_SOCKS - 1); i++) {
+        if (((((((((TcpSocks[i].state == SOCK_ESTABLISHED) && (TcpSocks[i].isLoopback == 0)) && (TcpSocks[i].localPort == dstPort)) && (TcpSocks[i].remotePort == srcPort)) && (TcpSocks[i].remoteIp[0] == srcIp[0])) && (TcpSocks[i].remoteIp[1] == srcIp[1])) && (TcpSocks[i].remoteIp[2] == srcIp[2])) && (TcpSocks[i].remoteIp[3] == srcIp[3]))) {
+            matched = i;
+            if (((dataLen > 0) && (segSeq == TcpSocks[i].rcvNext))) {
+                // unsafe block
+                {
+                    TcpRxPushLocked(i, ((uintptr_t)((&(TcpRxBuf[hdrBytes])))), dataLen);
+                }
+                TcpSocks[i].rcvNext = (TcpSocks[i].rcvNext + ((uint32_t)(dataLen)));
+                txSeq = TcpSocks[i].sndSeq;
+                txAck = TcpSocks[i].rcvNext;
+                sendAck = true;
+            }
+            if (((rxFlags & TCP_FIN) != 0)) {
+                TcpSocks[i].rcvNext = (TcpSocks[i].rcvNext + 1);
+                TcpSocks[i].state = SOCK_CLOSED;
+                txSeq = TcpSocks[i].sndSeq;
+                txAck = TcpSocks[i].rcvNext;
+                sendAck = true;
+            } else {
+                if (((rxFlags & TCP_RST) != 0)) {
+                    TcpSocks[i].state = SOCK_CLOSED;
+                }
+            }
+            break;
+        }
+    }
+    SpinLockReleaseIrqRestore(TcpLockPtr(), flags);
+    if (((matched >= 0) && sendAck)) {
+        TcpSendSegment(srcIp[0], srcIp[1], srcIp[2], srcIp[3], dstPort, srcPort, txSeq, txAck, TCP_ACK, 0, 0);
     }
 }
 

@@ -1,0 +1,40 @@
+module crackme2;
+
+// Reverse Engineering Lab #2 (XOR-obfuscated key check with key 0x5A).
+// Encoded secret bytes correspond to "REX44" without storing plaintext.
+
+var
+    argsBuf: array[64] of UInt8;
+    encBuf: array[8] of UInt8;
+    argLen: Int64;
+    i: Int64;
+    ok: Int64;
+
+program Main;
+begin
+    encBuf[0] := $08; // 'R' xor $5A
+    encBuf[1] := $1F; // 'E' xor $5A
+    encBuf[2] := $02; // 'X' xor $5A
+    encBuf[3] := $6E; // '4' xor $5A
+    encBuf[4] := $6E; // '4' xor $5A
+
+    argLen := GetArgs(AddrOf(argsBuf), 64);
+    ok := 1;
+    if argLen <> 5 then
+        ok := 0;
+    else
+        for i := 0 to 4 do
+            if (argsBuf[i] xor $5A) <> encBuf[i] then
+                ok := 0;
+                break;
+            end if;
+        end for;
+    end if;
+
+    if ok = 1 then
+        PrintLn("[CRACKME2] UNLOCKED!");
+        Exit(0);
+    end if;
+    PrintLn("[CRACKME2] LOCKED.");
+    Exit(1);
+end crackme2.

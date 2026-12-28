@@ -96,6 +96,14 @@ const
     CMD_FW       = 41;
     CMD_SPKG     = 42;
     CMD_SVCCTL   = 43;
+    CMD_CUTTER   = 44;
+    CMD_DBG      = 45;
+    CMD_SNC      = 46;
+    CMD_SNIFFER  = 47;
+    CMD_PORTSCAN = 48;
+    CMD_PKTCRAFT = 49;
+    CMD_SHASH    = 50;
+    CMD_DB       = 51;
     CMD_UNKNOWN  = -1;
     SHELL_HEX_DIGITS: CStr = "0123456789ABCDEF";
 
@@ -389,6 +397,22 @@ begin
         return CMD_SPKG;
     else if ShellSpanEqualsCStr(cmdTok, "svcctl") then
         return CMD_SVCCTL;
+    else if ShellSpanEqualsCStr(cmdTok, "cutter") then
+        return CMD_CUTTER;
+    else if ShellSpanEqualsCStr(cmdTok, "dbg") then
+        return CMD_DBG;
+    else if ShellSpanEqualsCStr(cmdTok, "snc") then
+        return CMD_SNC;
+    else if ShellSpanEqualsCStr(cmdTok, "sniffer") then
+        return CMD_SNIFFER;
+    else if ShellSpanEqualsCStr(cmdTok, "portscan") then
+        return CMD_PORTSCAN;
+    else if ShellSpanEqualsCStr(cmdTok, "pktcraft") then
+        return CMD_PKTCRAFT;
+    else if ShellSpanEqualsCStr(cmdTok, "shash") then
+        return CMD_SHASH;
+    else if ShellSpanEqualsCStr(cmdTok, "db") then
+        return CMD_DB;
     else if ShellSpanEqualsCStr(cmdTok, "nslookup") then
         return CMD_NSLOOKUP;
     else if ShellSpanEqualsCStr(cmdTok, "httpget") then
@@ -449,6 +473,14 @@ begin
     ShellWriteBothLn("  fw [cmd]          - Kernel firewall (status/on/off/clear/deny-icmp/deny-http)");
     ShellWriteBothLn("  spkg <flags> [p]  - pacman-style pkg mgr (-Sy/-Ss/-S/-Q/-Qi/-V/-R)");
     ShellWriteBothLn("  svcctl <cmd> [n]  - Service manager (list/status/start/stop/restart/logs/boot/tick/stop-all)");
+    ShellWriteBothLn("  cutter <cmd> <f>  - Mini Cutter (info/hex/strings/disasm/patch/--gui)");
+    ShellWriteBothLn("  dbg <elf> [args]  - Mini Debugger (INT 3 #BP, single-step, regs, peek)");
+    ShellWriteBothLn("  snc <-l p|ip p m> - Minimalist Netcat TCP client/server");
+    ShellWriteBothLn("  sniffer [mode]    - Packet sniffer (dump | summary | clear)");
+    ShellWriteBothLn("  portscan <ip> a b - TCP port scanner (range a..b)");
+    ShellWriteBothLn("  pktcraft <ip> ttl - Custom-TTL ICMP Echo packet crafter");
+    ShellWriteBothLn("  shash <cmd> ...   - Applied crypto (sha256/file/salt/xor/chacha20)");
+    ShellWriteBothLn("  db <cmd> ...      - SafiraFS v2 database (users & messages, plain|sha256)");
     ShellWriteBothLn("  write <f> <txt> - Create or overwrite a file on persistent DiskFS");
     ShellWriteBothLn("  rm <file>  - Remove a file from persistent DiskFS");
     ShellWriteBothLn("  lspci      - List enumerated PCI devices (Bus 0)");
@@ -460,7 +492,7 @@ begin
     ShellWriteBothLn("  cpuinfo    - Display ACPI, Local APIC/IOAPIC, and SMP status");
     ShellWriteBothLn("  stress     - Run 2 SMP worker tasks across online CPU cores");
     ShellWriteBothLn("  fbinfo     - Display BGA linear framebuffer and font status");
-    ShellWriteBothLn("  gui        - Launch Safira v5.0 Desktop (Services, spkg, Ring 3 Apps, Web)");
+    ShellWriteBothLn("  gui        - Launch Safira v5.4 Desktop (Crypto, DB, NetTools, Debugger, Cutter)");
     ShellWriteBothLn("  date       - Show current CMOS RTC date and time (UTC offset)");
     ShellWriteBothLn("  cal [m] [y]- Print a Gregorian calendar month (default: current month)");
     ShellWriteBothLn("  tz [off]   - View or set UTC timezone offset (-12..+14)");
@@ -1582,6 +1614,167 @@ begin
     SchedReapTask(tid);
 end ShellCmdSvcctl;
 
+procedure ShellCmdCutter(argSpan: Span<UInt8>) is
+var
+    trimmed: Span<UInt8>;
+    elfBuf: array[16] of UInt8 := Default(array[16] of UInt8);
+    ccBuf: array[16] of UInt8 := Default(array[16] of UInt8);
+    ccArgs: array[32] of UInt8 := Default(array[32] of UInt8);
+    eLen: Int32;
+    cLen: Int32;
+    aLen: Int32;
+    tid: Int32;
+    guard: Int32;
+begin
+    trimmed := ShellTrimSpan(argSpan);
+    if (trimmed.len as Int32) <= 0 then
+        ShellWriteBothLn("Usage: cutter <info|hex|strings|disasm|patch|--gui> <file> [args]");
+        return;
+    end if;
+
+    eLen := ShellLoadTestSpan(SpanFromArray(elfBuf), "cutter.elf");
+    if VfsFindBySpan(SubSpan(SpanFromArray(elfBuf), 0, eLen)) < 0 then
+        cLen := ShellLoadTestSpan(SpanFromArray(ccBuf), "delscc.elf");
+        aLen := ShellLoadTestSpan(SpanFromArray(ccArgs), "cutter.dels cutter.elf");
+        tid := Elf64SpawnFromVfsWithArgs(
+            SubSpan(SpanFromArray(ccBuf), 0, cLen),
+            SubSpan(SpanFromArray(ccArgs), 0, aLen)
+        );
+        if tid <= 0 then
+            ShellWriteBothLn("[CUTTER] Failed to spawn delscc.elf.");
+            return;
+        end if;
+        guard := 0;
+        while (SchedGetTaskState(tid) <> TASK_FINISHED) and (guard < 2400) do
+            HaltCpu(); guard := guard + 1;
+        end while;
+        if SchedGetTaskExitCode(tid) <> 0 then
+            SchedReapTask(tid);
+            ShellWriteBothLn("[CUTTER] Failed to compile cutter.dels.");
+            return;
+        end if;
+        SchedReapTask(tid);
+    end if;
+
+    tid := Elf64SpawnFromVfsWithArgs(SubSpan(SpanFromArray(elfBuf), 0, eLen), trimmed);
+    if tid <= 0 then
+        ShellWriteBothLn("[CUTTER] Failed to launch cutter.elf.");
+        return;
+    end if;
+    guard := 0;
+    while (SchedGetTaskState(tid) <> TASK_FINISHED) and (guard < 4000) do
+        HaltCpu(); guard := guard + 1;
+    end while;
+    SchedReapTask(tid);
+end ShellCmdCutter;
+
+procedure ShellCmdDbg(argSpan: Span<UInt8>) is
+var
+    trimmed: Span<UInt8>;
+    elfBuf: array[16] of UInt8 := Default(array[16] of UInt8);
+    ccBuf: array[16] of UInt8 := Default(array[16] of UInt8);
+    ccArgs: array[40] of UInt8 := Default(array[40] of UInt8);
+    eLen: Int32;
+    cLen: Int32;
+    aLen: Int32;
+    tid: Int32;
+    guard: Int32;
+begin
+    trimmed := ShellTrimSpan(argSpan);
+    if (trimmed.len as Int32) <= 0 then
+        ShellWriteBothLn("Usage: dbg [--demo] <file.elf> [args]");
+        return;
+    end if;
+
+    eLen := ShellLoadTestSpan(SpanFromArray(elfBuf), "safira_dbg.elf");
+    if VfsFindBySpan(SubSpan(SpanFromArray(elfBuf), 0, eLen)) < 0 then
+        cLen := ShellLoadTestSpan(SpanFromArray(ccBuf), "delscc.elf");
+        aLen := ShellLoadTestSpan(SpanFromArray(ccArgs), "safira_dbg.dels safira_dbg.elf");
+        tid := Elf64SpawnFromVfsWithArgs(
+            SubSpan(SpanFromArray(ccBuf), 0, cLen),
+            SubSpan(SpanFromArray(ccArgs), 0, aLen)
+        );
+        if tid <= 0 then
+            ShellWriteBothLn("[DBG] Failed to spawn delscc.elf.");
+            return;
+        end if;
+        guard := 0;
+        while (SchedGetTaskState(tid) <> TASK_FINISHED) and (guard < 2400) do
+            HaltCpu(); guard := guard + 1;
+        end while;
+        if SchedGetTaskExitCode(tid) <> 0 then
+            SchedReapTask(tid);
+            ShellWriteBothLn("[DBG] Failed to compile safira_dbg.dels.");
+            return;
+        end if;
+        SchedReapTask(tid);
+    end if;
+
+    tid := Elf64SpawnFromVfsWithArgs(SubSpan(SpanFromArray(elfBuf), 0, eLen), trimmed);
+    if tid <= 0 then
+        ShellWriteBothLn("[DBG] Failed to launch safira_dbg.elf.");
+        return;
+    end if;
+    while SchedGetTaskState(tid) <> TASK_FINISHED do
+        TaskYield();
+        HaltCpu();
+    end while;
+    SchedReapTask(tid);
+end ShellCmdDbg;
+
+procedure ShellRunNativeElf(srcFile: CStr; elfFile: CStr; argSpan: Span<UInt8>) is
+var
+    elfBuf: array[24] of UInt8 := Default(array[24] of UInt8);
+    ccBuf: array[16] of UInt8 := Default(array[16] of UInt8);
+    ccArgs: array[48] of UInt8 := Default(array[48] of UInt8);
+    eLen: Int32;
+    cLen: Int32;
+    aLen: Int32;
+    i: Int32;
+    tid: Int32;
+    guard: Int32;
+begin
+    eLen := ShellLoadTestSpan(SpanFromArray(elfBuf), elfFile);
+    if VfsFindBySpan(SubSpan(SpanFromArray(elfBuf), 0, eLen)) < 0 then
+        cLen := ShellLoadTestSpan(SpanFromArray(ccBuf), "delscc.elf");
+        aLen := 0; i := 0;
+        while (srcFile[i] <> '\0') and (aLen < 46) do
+            ccArgs[aLen] := srcFile[i] as UInt8; aLen := aLen + 1; i := i + 1;
+        end while;
+        ccArgs[aLen] := 32; aLen := aLen + 1;
+        i := 0;
+        while (elfFile[i] <> '\0') and (aLen < 47) do
+            ccArgs[aLen] := elfFile[i] as UInt8; aLen := aLen + 1; i := i + 1;
+        end while;
+        tid := Elf64SpawnFromVfsWithArgs(SubSpan(SpanFromArray(ccBuf), 0, cLen), SubSpan(SpanFromArray(ccArgs), 0, aLen));
+        if tid <= 0 then
+            ShellWriteBothLn("Failed to spawn delscc.elf.");
+            return;
+        end if;
+        guard := 0;
+        while (SchedGetTaskState(tid) <> TASK_FINISHED) and (guard < 2400) do
+            HaltCpu(); guard := guard + 1;
+        end while;
+        if SchedGetTaskExitCode(tid) <> 0 then
+            SchedReapTask(tid);
+            ShellWriteBothLn("Native tool compilation failed.");
+            return;
+        end if;
+        SchedReapTask(tid);
+    end if;
+
+    tid := Elf64SpawnFromVfsWithArgs(SubSpan(SpanFromArray(elfBuf), 0, eLen), argSpan);
+    if tid <= 0 then
+        ShellWriteBothLn("Failed to launch native tool.");
+        return;
+    end if;
+    while SchedGetTaskState(tid) <> TASK_FINISHED do
+        TaskYield();
+        HaltCpu();
+    end while;
+    SchedReapTask(tid);
+end ShellRunNativeElf;
+
 procedure ShellCmdWrite(argSpan: Span<UInt8>) is
 var
     nameTok: Span<UInt8>;
@@ -2269,7 +2462,7 @@ begin
         end if;
         ConsoleClear();
         ConsoleSetColor(COLOR_LIGHT_CYAN, COLOR_BLUE);
-        ConsoleWriteLn(" KERNEL SAFIRA v5.0 - Interactive Shell (Ring 0 + Ring 3 ELF64)");
+        ConsoleWriteLn(" KERNEL SAFIRA v5.4 - Interactive Shell (Ring 0 + Ring 3 ELF64)");
         ConsoleSetColor(COLOR_WHITE, COLOR_BLUE);
         return true;
     else if cmdId = CMD_TEST then
@@ -2375,6 +2568,38 @@ begin
         argSpan := ShellArgsAfterFirstToken(trimmed);
         ShellCmdSvcctl(argSpan);
         return true;
+    else if cmdId = CMD_CUTTER then
+        argSpan := ShellArgsAfterFirstToken(trimmed);
+        ShellCmdCutter(argSpan);
+        return true;
+    else if cmdId = CMD_DBG then
+        argSpan := ShellArgsAfterFirstToken(trimmed);
+        ShellCmdDbg(argSpan);
+        return true;
+    else if cmdId = CMD_SNC then
+        argSpan := ShellArgsAfterFirstToken(trimmed);
+        ShellRunNativeElf("snc.dels", "snc.elf", argSpan);
+        return true;
+    else if cmdId = CMD_SNIFFER then
+        argSpan := ShellArgsAfterFirstToken(trimmed);
+        ShellRunNativeElf("sniffer.dels", "sniffer.elf", argSpan);
+        return true;
+    else if cmdId = CMD_PORTSCAN then
+        argSpan := ShellArgsAfterFirstToken(trimmed);
+        ShellRunNativeElf("portscan.dels", "portscan.elf", argSpan);
+        return true;
+    else if cmdId = CMD_PKTCRAFT then
+        argSpan := ShellArgsAfterFirstToken(trimmed);
+        ShellRunNativeElf("pktcraft.dels", "pktcraft.elf", argSpan);
+        return true;
+    else if cmdId = CMD_SHASH then
+        argSpan := ShellArgsAfterFirstToken(trimmed);
+        ShellRunNativeElf("shash.dels", "shash.elf", argSpan);
+        return true;
+    else if cmdId = CMD_DB then
+        argSpan := ShellArgsAfterFirstToken(trimmed);
+        ShellRunNativeElf("safira_db.dels", "safira_db.elf", argSpan);
+        return true;
     else if cmdId = CMD_NSLOOKUP then
         argSpan := ShellArgsAfterFirstToken(trimmed);
         ShellCmdNslookup(argSpan);
@@ -2394,7 +2619,7 @@ begin
         ShellRegisterGuiHooks();
         WmRunInteractive();
         ConsoleSetColor(COLOR_LIGHT_CYAN, COLOR_BLUE);
-        ConsoleWriteLn(" KERNEL SAFIRA v5.0 - Interactive Shell (Ring 0 + Ring 3 ELF64)");
+        ConsoleWriteLn(" KERNEL SAFIRA v5.4 - Interactive Shell (Ring 0 + Ring 3 ELF64)");
         ConsoleSetColor(COLOR_WHITE, COLOR_BLUE);
         return true;
     else if cmdId = CMD_MOUSE then
@@ -2517,7 +2742,9 @@ var
     nOut: Int32;
     srcP: ^UInt8;
     dstP: ^UInt8;
+    wasDb: Bool;
 begin
+    wasDb := FbIsDoubleBuffered();
     nCmd := cmdLen;
     if nCmd <= 0 then
         return 0;
@@ -2544,6 +2771,12 @@ begin
 
     SyscallClearCaptureTarget();
     ShellGuiCapActive := false;
+
+    // Ring 3 graphical apps call FbEndGfx() on exit, which disables double
+    // buffering; restore it so the desktop compositor repaints cleanly.
+    if wasDb and (not FbIsDoubleBuffered()) then
+        FbSetDoubleBuffer(true);
+    end if;
 
     nOut := ShellGuiCapLen;
     if nOut > outCap then
@@ -2698,6 +2931,30 @@ begin
 
     testLen := ShellLoadTestSpan(SpanFromArray(testBuf), "svcctl list");
     Assert(ShellMatchCommandId(SubSpan(SpanFromArray(testBuf), 0, testLen)) = CMD_SVCCTL, "Span match svcctl failed");
+
+    testLen := ShellLoadTestSpan(SpanFromArray(testBuf), "cutter info hello.elf");
+    Assert(ShellMatchCommandId(SubSpan(SpanFromArray(testBuf), 0, testLen)) = CMD_CUTTER, "Span match cutter failed");
+
+    testLen := ShellLoadTestSpan(SpanFromArray(testBuf), "dbg hello.elf");
+    Assert(ShellMatchCommandId(SubSpan(SpanFromArray(testBuf), 0, testLen)) = CMD_DBG, "Span match dbg failed");
+
+    testLen := ShellLoadTestSpan(SpanFromArray(testBuf), "snc 127.0.0.1 80 hi");
+    Assert(ShellMatchCommandId(SubSpan(SpanFromArray(testBuf), 0, testLen)) = CMD_SNC, "Span match snc failed");
+
+    testLen := ShellLoadTestSpan(SpanFromArray(testBuf), "sniffer dump");
+    Assert(ShellMatchCommandId(SubSpan(SpanFromArray(testBuf), 0, testLen)) = CMD_SNIFFER, "Span match sniffer failed");
+
+    testLen := ShellLoadTestSpan(SpanFromArray(testBuf), "portscan 127.0.0.1 80 82");
+    Assert(ShellMatchCommandId(SubSpan(SpanFromArray(testBuf), 0, testLen)) = CMD_PORTSCAN, "Span match portscan failed");
+
+    testLen := ShellLoadTestSpan(SpanFromArray(testBuf), "pktcraft 10.0.2.2 64");
+    Assert(ShellMatchCommandId(SubSpan(SpanFromArray(testBuf), 0, testLen)) = CMD_PKTCRAFT, "Span match pktcraft failed");
+
+    testLen := ShellLoadTestSpan(SpanFromArray(testBuf), "shash sha256 abc");
+    Assert(ShellMatchCommandId(SubSpan(SpanFromArray(testBuf), 0, testLen)) = CMD_SHASH, "Span match shash failed");
+
+    testLen := ShellLoadTestSpan(SpanFromArray(testBuf), "db users");
+    Assert(ShellMatchCommandId(SubSpan(SpanFromArray(testBuf), 0, testLen)) = CMD_DB, "Span match db failed");
 
     testLen := ShellLoadTestSpan(SpanFromArray(testBuf), "nslookup example.com");
     Assert(ShellMatchCommandId(SubSpan(SpanFromArray(testBuf), 0, testLen)) = CMD_NSLOOKUP, "Span match nslookup failed");

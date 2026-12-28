@@ -83,6 +83,10 @@ typedef bool (*DelSafeCFn_P3_94CB94FC)(int32_t, uint8_t*, int32_t);
 #define DELSAFE_SPAN_USize_DEFINED
 typedef struct { uintptr_t* ptr; size_t len; } DelSafeSpan_USize;
 #endif
+#ifndef DELSAFE_SPAN_UInt64_DEFINED
+#define DELSAFE_SPAN_UInt64_DEFINED
+typedef struct { uint64_t* ptr; size_t len; } DelSafeSpan_UInt64;
+#endif
 static inline uintptr_t* DelSafeSpanAt_USize(DelSafeSpan_USize s, size_t idx, const char* file, int32_t line) {
     if (idx >= s.len) {
         DelSafePanic("Span index out of bounds", file, line);
@@ -106,6 +110,18 @@ static inline DelSafeSpan_UInt8 DelSafeSubSpan_UInt8(DelSafeSpan_UInt8 s, int64_
         DelSafePanic("SubSpan out of bounds", file, line);
     }
     return (DelSafeSpan_UInt8){ (len > 0) ? (s.ptr + (size_t)start) : NULL, (size_t)len };
+}
+static inline uint64_t* DelSafeSpanAt_UInt64(DelSafeSpan_UInt64 s, size_t idx, const char* file, int32_t line) {
+    if (idx >= s.len) {
+        DelSafePanic("Span index out of bounds", file, line);
+    }
+    return &s.ptr[idx];
+}
+static inline DelSafeSpan_UInt64 DelSafeSubSpan_UInt64(DelSafeSpan_UInt64 s, int64_t start, int64_t len, const char* file, int32_t line) {
+    if (start < 0 || len < 0 || (size_t)start > s.len || (size_t)len > (s.len - (size_t)start)) {
+        DelSafePanic("SubSpan out of bounds", file, line);
+    }
+    return (DelSafeSpan_UInt64){ (len > 0) ? (s.ptr + (size_t)start) : NULL, (size_t)len };
 }
 
 static TWmWindow WmWindows[15];
@@ -478,7 +494,7 @@ int32_t WmOpenApp(uint8_t appKind) {
                 slot = WmCreateWindow(140, 88, 360, 184, "About Safira", WM_ACCENT_PURPLE);
                 if ((slot >= 0)) {
                     WmWindows[slot].appKind = WM_APP_ABOUT;
-                    WmSetWindowLine(slot, 0, "Kernel Safira v5.0 (x86_64)");
+                    WmSetWindowLine(slot, 0, "Kernel Safira v5.4 (x86_64)");
                     WmSetWindowLine(slot, 1, "DelSafe v0.7.0 -> FPC / C99");
                     WmSetWindowLine(slot, 2, "AC97 PCM Audio + ImgView");
                     WmSetWindowLine(slot, 3, "Web Browser + Boot-GUI + Audio");

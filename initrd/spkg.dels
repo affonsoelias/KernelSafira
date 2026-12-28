@@ -3,7 +3,7 @@ module spkg;
 // pacman-style native Ring 3 package manager compiled by delscc.elf v3.
 
 const
-    DB_CAP    = 1024;
+    DB_CAP    = 2048;
     CHUNK_CAP = 1024;
 
 var

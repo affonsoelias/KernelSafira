@@ -1,0 +1,112 @@
+module sniffer;
+
+// Native Ring 3 packet sniffer reading the firewall capture ring buffer (SYS_NET_SNIFF = 43).
+// Usage: sniffer [dump|summary|clear]
+
+const
+    SNIFF_COUNT = 0;
+    SNIFF_GET   = 1;
+    SNIFF_CLEAR = 2;
+
+var
+    argsBuf: array[64] of UInt8;
+    capBuf: array[48] of UInt8;
+    argLen: Int64;
+    n: Int64;
+    i: Int64;
+    k: Int64;
+    proto: Int64;
+    dir: Int64;
+    ttl: Int64;
+    capLen: Int64;
+    srcP: Int64;
+    dstP: Int64;
+    hasTcp: Int64;
+    hasIcmp: Int64;
+    hasPrev: Int64;
+    b: Int64;
+
+function MemEq(a: Int64; aLen: Int64; sAddr: Int64; sLen: Int64) return Int64 is
+var j: Int64;
+begin
+    if aLen <> sLen then return 0; end if;
+    for j := 0 to sLen - 1 do
+        if Peek8(a + j) <> Peek8(sAddr + j) then return 0; end if;
+    end for;
+    return 1;
+end MemEq;
+
+procedure PrintIp(base: Int64) is
+begin
+    PrintDec(Peek8(base)); Print(".");
+    PrintDec(Peek8(base + 1)); Print(".");
+    PrintDec(Peek8(base + 2)); Print(".");
+    PrintDec(Peek8(base + 3));
+end PrintIp;
+
+program Main;
+begin
+    argLen := GetArgs(AddrOf(argsBuf), 64);
+    if argLen < 0 then argLen := 0; end if;
+
+    if MemEq(AddrOf(argsBuf), argLen, StrPtr("clear"), 5) = 1 then
+        NetSniff(SNIFF_CLEAR, 0, 0);
+        PrintLn("[SNIFFER] Cleared.");
+        Exit(0);
+    end if;
+
+    n := NetSniff(SNIFF_COUNT, 0, 0);
+    hasTcp := 0; hasIcmp := 0; hasPrev := 0;
+
+    for i := 0 to n - 1 do
+        if NetSniff(SNIFF_GET, i, AddrOf(capBuf)) <> 1 then continue; end if;
+        dir := capBuf[0];
+        proto := capBuf[1];
+        ttl := capBuf[3];
+        srcP := Peek16(AddrOf(capBuf) + 12);
+        dstP := Peek16(AddrOf(capBuf) + 14);
+        capLen := Peek16(AddrOf(capBuf) + 18);
+
+        if proto = 6 then hasTcp := 1; end if;
+        if proto = 1 then hasIcmp := 1; end if;
+        if capLen > 0 then hasPrev := 1; end if;
+
+        if MemEq(AddrOf(argsBuf), argLen, StrPtr("summary"), 7) = 0 then
+            if dir = 1 then Print("IN  "); else Print("OUT "); end if;
+            if proto = 6 then Print("TCP  ");
+            else if proto = 17 then Print("UDP  ");
+            else if proto = 1 then Print("ICMP ");
+            else Print("IP   ");
+            end if;
+            PrintIp(AddrOf(capBuf) + 4);
+            Print(":"); PrintDec(srcP);
+            Print(" -> ");
+            PrintIp(AddrOf(capBuf) + 8);
+            Print(":"); PrintDec(dstP);
+            Print(" ttl="); PrintDec(ttl);
+            if capLen > 0 then
+                Print(" [");
+                for k := 0 to capLen - 1 do
+                    b := capBuf[24 + k];
+                    if (b >= 32) and (b <= 126) then PrintBuf(AddrOf(capBuf) + 24 + k, 1);
+                    else Print(".");
+                    end if;
+                end for;
+                Print("]");
+            end if;
+            PrintLn("");
+        end if;
+    end for;
+
+    if MemEq(AddrOf(argsBuf), argLen, StrPtr("summary"), 7) = 1 then
+        Print("[SNIFFER] tcp="); PrintDec(hasTcp);
+        Print(" icmp="); PrintDec(hasIcmp);
+        Print(" preview="); PrintDec(hasPrev);
+        PrintLn("");
+        if (hasTcp = 1) and (hasIcmp = 1) and (hasPrev = 1) then Exit(0); end if;
+        Exit(1);
+    end if;
+
+    Print("[SNIFFER] captured="); PrintDec(n); PrintLn("");
+    Exit(0);
+end sniffer.

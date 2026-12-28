@@ -30,6 +30,9 @@ type
   PDelSafeSpanElem_UInt8 = wm.PDelSafeSpanElem_UInt8;
   TDelSafeSpan_UInt8 = wm.TDelSafeSpan_UInt8;
 
+  PDelSafeSpanElem_UInt64 = sched.PDelSafeSpanElem_UInt64;
+  TDelSafeSpan_UInt64 = sched.TDelSafeSpan_UInt64;
+
 
 
 procedure DelSafePanic(const msg: PChar; const fileName: PChar; const line: Int32); cdecl; noreturn;
@@ -104,6 +107,10 @@ function CompileOnlyExactHelper(const srcFile: PChar; const outFile: PChar): Boo
 function RunElfExactHelper(const elfFile: PChar; const argsStr: PChar; const expectedExit: Int32): Boolean; forward;
 function CopyVfsFileHelper(const srcName: PChar; const dstName: PChar): Boolean; forward;
 procedure RunPhase43SelfTests(); forward;
+procedure RunPhase44SelfTests(); forward;
+procedure RunPhase45SelfTests(); forward;
+procedure RunPhase46SelfTests(); forward;
+procedure RunPhase47SelfTests(); forward;
 
 {$PUSH}{$OPTIMIZATION OFF}
 function DelSafeVolatileRead_UInt64(const P: PUInt64): UInt64; begin Result := P^; end;
@@ -153,6 +160,30 @@ begin
     DelSafePanic(PChar('SubSpan out of bounds'#0), f, ln);
   if subLen > 0 then
     Result.ptr := PDelSafeSpanElem_UInt8(PtrUInt(s.ptr) + PtrUInt(startIdx) * SizeOf(UInt8))
+  else
+    Result.ptr := nil;
+  Result.len := PtrUInt(subLen);
+end;
+
+function DelSafeMakeSpan_UInt64(const p: PDelSafeSpanElem_UInt64; const n: PtrUInt): TDelSafeSpan_UInt64;
+begin
+  Result.ptr := p;
+  Result.len := n;
+end;
+
+function DelSafeSpanAt_UInt64(const s: TDelSafeSpan_UInt64; const idx: PtrUInt; const f: PChar; const ln: Int32): PDelSafeSpanElem_UInt64;
+begin
+  if idx >= s.len then
+    DelSafePanic(PChar('Span index out of bounds'#0), f, ln);
+  Result := PDelSafeSpanElem_UInt64(PtrUInt(s.ptr) + idx * SizeOf(UInt64));
+end;
+
+function DelSafeSubSpan_UInt64(const s: TDelSafeSpan_UInt64; const startIdx: Int64; const subLen: Int64; const f: PChar; const ln: Int32): TDelSafeSpan_UInt64;
+begin
+  if (startIdx < 0) or (subLen < 0) or (PtrUInt(startIdx) > s.len) or (PtrUInt(subLen) > (s.len - PtrUInt(startIdx))) then
+    DelSafePanic(PChar('SubSpan out of bounds'#0), f, ln);
+  if subLen > 0 then
+    Result.ptr := PDelSafeSpanElem_UInt64(PtrUInt(s.ptr) + PtrUInt(startIdx) * SizeOf(UInt64))
   else
     Result.ptr := nil;
   Result.len := PtrUInt(subLen);
@@ -342,41 +373,41 @@ begin
   RunSchedulerSelfTests();
   SerialWriteLn(PChar('[INFO] Freestanding spinlock (atomics + fences) and TCB/Scheduler initialized.'#0));
   SerialWriteLn(PChar('[INFO] Cooperative (Yield int 0x30) and preemptive (PIT IRQ 0) multitasking verified.'#0));
-  if not (GdtVerifyTssLayout()) then DelSafePanic(PChar('Invalid Tss64 layout'#0), PChar('kernel'#0), 3119);
-  if not ((not VmmIsUserRange(PtrUInt(VGA_MEMORY), 16))) then DelSafePanic(PChar('Kernel address should not pass VmmIsUserRange'#0), PChar('kernel'#0), 3120);
+  if not (GdtVerifyTssLayout()) then DelSafePanic(PChar('Invalid Tss64 layout'#0), PChar('kernel'#0), 3317);
+  if not ((not VmmIsUserRange(PtrUInt(VGA_MEMORY), 16))) then DelSafePanic(PChar('Kernel address should not pass VmmIsUserRange'#0), PChar('kernel'#0), 3318);
   SchedSetPreempt(true);
   shellTid := SyscallSpawnUserDemo();
-  if not ((shellTid > 0)) then DelSafePanic(PChar('SyscallSpawnUserDemo (1) failed'#0), PChar('kernel'#0), 3124);
+  if not ((shellTid > 0)) then DelSafePanic(PChar('SyscallSpawnUserDemo (1) failed'#0), PChar('kernel'#0), 3322);
   vgaAddr := 0;
   while ((SchedGetTaskState(shellTid) <> TASK_FINISHED) and (Int32(vgaAddr) < 400)) do
   begin
     HaltCpu();
     vgaAddr := (vgaAddr + 1);
   end;
-  if not ((SchedGetTaskState(shellTid) = TASK_FINISHED)) then DelSafePanic(PChar('Ring 3 task (1) did not exit via sys_exit'#0), PChar('kernel'#0), 3130);
-  if not ((SchedGetTaskExitCode(shellTid) = 42)) then DelSafePanic(PChar('Ring 3 task (1) expected exit code 42'#0), PChar('kernel'#0), 3131);
-  if not ((SyscallGetWriteCount() >= UInt64(1))) then DelSafePanic(PChar('sys_write did not run'#0), PChar('kernel'#0), 3132);
-  if not ((SyscallGetYieldCount() >= UInt64(1))) then DelSafePanic(PChar('sys_yield did not run'#0), PChar('kernel'#0), 3133);
-  if not ((SyscallGetExitCount() >= UInt64(1))) then DelSafePanic(PChar('sys_exit did not run'#0), PChar('kernel'#0), 3134);
-  if not ((SyscallGetTotalCount() >= UInt64(4))) then DelSafePanic(PChar('Insufficient total syscall count'#0), PChar('kernel'#0), 3135);
-  if not ((SchedReapFinished() = 1)) then DelSafePanic(PChar('SchedReapFinished did not reap Ring 3 task (1)'#0), PChar('kernel'#0), 3136);
-  if not (((VmmVirtToPhys(USER_CODE_VADDR) = 0) and (VmmVirtToPhys(USER_STACK_VADDR) = 0))) then DelSafePanic(PChar('Ring 3 pages not unmapped'#0), PChar('kernel'#0), 3137);
+  if not ((SchedGetTaskState(shellTid) = TASK_FINISHED)) then DelSafePanic(PChar('Ring 3 task (1) did not exit via sys_exit'#0), PChar('kernel'#0), 3328);
+  if not ((SchedGetTaskExitCode(shellTid) = 42)) then DelSafePanic(PChar('Ring 3 task (1) expected exit code 42'#0), PChar('kernel'#0), 3329);
+  if not ((SyscallGetWriteCount() >= UInt64(1))) then DelSafePanic(PChar('sys_write did not run'#0), PChar('kernel'#0), 3330);
+  if not ((SyscallGetYieldCount() >= UInt64(1))) then DelSafePanic(PChar('sys_yield did not run'#0), PChar('kernel'#0), 3331);
+  if not ((SyscallGetExitCount() >= UInt64(1))) then DelSafePanic(PChar('sys_exit did not run'#0), PChar('kernel'#0), 3332);
+  if not ((SyscallGetTotalCount() >= UInt64(4))) then DelSafePanic(PChar('Insufficient total syscall count'#0), PChar('kernel'#0), 3333);
+  if not ((SchedReapFinished() = 1)) then DelSafePanic(PChar('SchedReapFinished did not reap Ring 3 task (1)'#0), PChar('kernel'#0), 3334);
+  if not (((VmmVirtToPhys(USER_CODE_VADDR) = 0) and (VmmVirtToPhys(USER_STACK_VADDR) = 0))) then DelSafePanic(PChar('Ring 3 pages not unmapped'#0), PChar('kernel'#0), 3335);
   kmainAddr := PmmGetFreeFrames();
   shellTid := SyscallSpawnUserDemo();
-  if not ((shellTid > 0)) then DelSafePanic(PChar('SyscallSpawnUserDemo (2) failed'#0), PChar('kernel'#0), 3141);
+  if not ((shellTid > 0)) then DelSafePanic(PChar('SyscallSpawnUserDemo (2) failed'#0), PChar('kernel'#0), 3339);
   vgaAddr := 0;
   while ((SchedGetTaskState(shellTid) <> TASK_FINISHED) and (Int32(vgaAddr) < 400)) do
   begin
     HaltCpu();
     vgaAddr := (vgaAddr + 1);
   end;
-  if not ((SchedGetTaskState(shellTid) = TASK_FINISHED)) then DelSafePanic(PChar('Ring 3 task (2) did not exit via sys_exit'#0), PChar('kernel'#0), 3147);
-  if not ((SchedGetTaskExitCode(shellTid) = 42)) then DelSafePanic(PChar('Ring 3 task (2) expected exit code 42'#0), PChar('kernel'#0), 3148);
-  if not ((SchedReapFinished() = 1)) then DelSafePanic(PChar('SchedReapFinished did not reap Ring 3 task (2)'#0), PChar('kernel'#0), 3149);
-  if not ((PmmGetFreeFrames() = kmainAddr)) then DelSafePanic(PChar('Physical frame leak in Ring 3 task'#0), PChar('kernel'#0), 3150);
+  if not ((SchedGetTaskState(shellTid) = TASK_FINISHED)) then DelSafePanic(PChar('Ring 3 task (2) did not exit via sys_exit'#0), PChar('kernel'#0), 3345);
+  if not ((SchedGetTaskExitCode(shellTid) = 42)) then DelSafePanic(PChar('Ring 3 task (2) expected exit code 42'#0), PChar('kernel'#0), 3346);
+  if not ((SchedReapFinished() = 1)) then DelSafePanic(PChar('SchedReapFinished did not reap Ring 3 task (2)'#0), PChar('kernel'#0), 3347);
+  if not ((PmmGetFreeFrames() = kmainAddr)) then DelSafePanic(PChar('Physical frame leak in Ring 3 task'#0), PChar('kernel'#0), 3348);
   SchedSetPreempt(false);
   SerialWriteLn(PChar('[INFO] 64-bit TSS, Ring 3 isolation (User Mode), and Syscalls (int 0x80) verified.'#0));
-  if not (Elf64VerifyLayout()) then DelSafePanic(PChar('Invalid Elf64Ehdr/Elf64Phdr layout'#0), PChar('kernel'#0), 3155);
+  if not (Elf64VerifyLayout()) then DelSafePanic(PChar('Invalid Elf64Ehdr/Elf64Phdr layout'#0), PChar('kernel'#0), 3353);
   RunElf64SelfTests();
   SerialWriteLn(PChar('[INFO] ELF64 loader (PT_LOAD + Ring 3 via TarFS/VFS) verified.'#0));
   ShellRunSelfTests();
@@ -388,6 +419,7 @@ begin
   E1000Init();
   FwInit();
   NetInit();
+  TcpInit();
   RunPhase14SelfTests();
   SerialWriteLn(PChar('[INFO] E1000 NIC, Ethernet/ARP/IPv4/ICMP stack, and SLIRP ping (10.0.2.2) verified.'#0));
   AcpiInit();
@@ -456,9 +488,17 @@ begin
   SerialWriteLn(PChar('[INFO] Phase 42 (v4.8) pacman-style package manager spkg (-Sy/-Ss/-S/-Q/-Qi/-V/-R, depends) verified.'#0));
   RunPhase43SelfTests();
   SerialWriteLn(PChar('[INFO] Phase 43 (v5.0) systemd-style Service Manager (safirad, svcctl, WNOHANG, .svc, auto-restart) verified.'#0));
+  RunPhase44SelfTests();
+  SerialWriteLn(PChar('[INFO] Phase 44 (v5.1) Mini Cutter (ELF64, hex, strings, entropy, x86_64 disasm, patcher) & CrackMe lab verified.'#0));
+  RunPhase45SelfTests();
+  SerialWriteLn(PChar('[INFO] Phase 45 (v5.2) Mini Debugger (INT 3 #BP, RFLAGS.TF #DB, SYS_DEBUG 40, safira_dbg) verified.'#0));
+  RunPhase46SelfTests();
+  SerialWriteLn(PChar('[INFO] Phase 46 (v5.3) Passive TCP sockets (41..44), Sniffer, Netcat (snc), PortScan & PktCraft verified.'#0));
+  RunPhase47SelfTests();
+  SerialWriteLn(PChar('[INFO] Phase 47 (v5.4) Applied Cryptography (SHA-256, salt, XOR, ChaCha20) & Structured DB (safira_db) verified.'#0));
   ConsoleSetColor(COLOR_LIGHT_CYAN, COLOR_BLUE);
   ConsoleWriteLn(PChar(' =============================================================================='#0));
-  ConsoleWriteLn(PChar('          KERNEL SAFIRA v5.0 (x86_64 Bare-Metal DelSafe -> FPC / C99)        '#0));
+  ConsoleWriteLn(PChar('          KERNEL SAFIRA v5.4 (x86_64 Bare-Metal DelSafe -> FPC / C99)        '#0));
   ConsoleWriteLn(PChar(' =============================================================================='#0));
   ConsoleWriteLn(PChar(#0));
   ConsoleSetColor(COLOR_WHITE, COLOR_BLUE);
@@ -494,10 +534,10 @@ begin
   ConsoleWriteLn(PChar(#0));
   ConsoleSetColor(COLOR_WHITE, COLOR_BLUE);
   ConsoleWriteLn(PChar(' Kernel Safira running in Ring 0 with Interactive Shell (type ''help'').'#0));
-  SerialWriteLn(PChar('[INFO] Phase 43 (v5.0) initialization complete. Interactive shell running in dedicated task.'#0));
+  SerialWriteLn(PChar('[INFO] Phase 47 (v5.4) initialization complete. Interactive shell running in dedicated task.'#0));
   SchedSetPreempt(true);
   shellTid := TaskSpawn(TDelSafeCFn_P1_2776E65A(@ShellTaskMain), 0);
-  if not ((shellTid > 0)) then DelSafePanic(PChar('Failed to spawn ShellTask'#0), PChar('kernel'#0), 3319);
+  if not ((shellTid > 0)) then DelSafePanic(PChar('Failed to spawn ShellTask'#0), PChar('kernel'#0), 3530);
   TaskYield();
   while true do
   begin
@@ -1894,6 +1934,7 @@ var
   cwdOut: array[0..31] of UInt8;
   cwdLen: Int32;
   idx: Int32;
+  prevScroll: Int32;
 begin
   FillChar(roName, SizeOf(roName), 0);
   FillChar(dirName, SizeOf(dirName), 0);
@@ -1902,50 +1943,60 @@ begin
   FillChar(trashDir, SizeOf(trashDir), 0);
   FillChar(cwdOut, SizeOf(cwdOut), 0);
   VfsFillTestName(DelSafeMakeSpan_UInt8(@((roName)[0]), PtrUInt(Length(roName))), PChar('version.txt'#0));
-  if not ((not VfsMoveToTrash(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((roName)[0]), PtrUInt(Length(roName))), Int64(0), Int64(11), PChar('kernel'#0), 1601))))) then DelSafePanic(PChar('TarFS read-only file must not be movable to Trash'#0), PChar('kernel'#0), 1601);
+  if not ((not VfsMoveToTrash(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((roName)[0]), PtrUInt(Length(roName))), Int64(0), Int64(11), PChar('kernel'#0), 1602))))) then DelSafePanic(PChar('TarFS read-only file must not be movable to Trash'#0), PChar('kernel'#0), 1602);
   FbSetDoubleBuffer(true);
   WmInit();
   WmHandleMouseEvent(32, 214, MOUSE_BTN_LEFT);
   WmHandleMouseEvent(32, 214, 0);
-  if not (((WmGetWindowCount() = 1) and (WmGetFocusedWindow() >= 0))) then DelSafePanic(PChar('Files desktop shortcut did not open File Manager'#0), PChar('kernel'#0), 1610);
+  if not (((WmGetWindowCount() = 1) and (WmGetFocusedWindow() >= 0))) then DelSafePanic(PChar('Files desktop shortcut did not open File Manager'#0), PChar('kernel'#0), 1611);
+  if not ((FilesGetEntryCount() > 32)) then DelSafePanic(PChar('File Manager should list more than 32 entries'#0), PChar('kernel'#0), 1615);
+  WmRenderFrame();
+  WmHandleKey(Char(Byte(KEY_END)));
+  prevScroll := FilesGetScroll();
+  if not ((prevScroll > 0)) then DelSafePanic(PChar('File Manager End key did not scroll down'#0), PChar('kernel'#0), 1619);
+  WmHandleMouseEvent(496, 90, MOUSE_BTN_LEFT);
+  WmHandleMouseEvent(496, 90, 0);
+  if not ((FilesGetScroll() < prevScroll)) then DelSafePanic(PChar('File Manager scrollbar up button failed'#0), PChar('kernel'#0), 1622);
+  WmHandleKey(Char(Byte(KEY_HOME)));
+  if not ((FilesGetScroll() = 0)) then DelSafePanic(PChar('File Manager Home key did not scroll back to top'#0), PChar('kernel'#0), 1624);
   WmHandleMouseEvent(124, 48, MOUSE_BTN_LEFT);
   WmHandleMouseEvent(124, 48, 0);
-  if not ((FilesGetMode() = FILES_MODE_NEWDIR)) then DelSafePanic(PChar('File Manager [+Dir] mode failed'#0), PChar('kernel'#0), 1616);
+  if not ((FilesGetMode() = FILES_MODE_NEWDIR)) then DelSafePanic(PChar('File Manager [+Dir] mode failed'#0), PChar('kernel'#0), 1629);
   WmTypeString(PChar('p25dir'#10#0));
   VfsFillTestName(DelSafeMakeSpan_UInt8(@((dirName)[0]), PtrUInt(Length(dirName))), PChar('p25dir'#0));
-  idx := VfsFindBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((dirName)[0]), PtrUInt(Length(dirName))), Int64(0), Int64(6), PChar('kernel'#0), 1619)));
-  if not (((idx >= 0) and VfsIsDir(idx))) then DelSafePanic(PChar('File Manager failed to create p25dir'#0), PChar('kernel'#0), 1620);
+  idx := VfsFindBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((dirName)[0]), PtrUInt(Length(dirName))), Int64(0), Int64(6), PChar('kernel'#0), 1632)));
+  if not (((idx >= 0) and VfsIsDir(idx))) then DelSafePanic(PChar('File Manager failed to create p25dir'#0), PChar('kernel'#0), 1633);
   WmHandleKey(#10);
   cwdLen := FilesGetCwd(files.TDelSafeSpan_UInt8(DelSafeMakeSpan_UInt8(@((cwdOut)[0]), PtrUInt(Length(cwdOut)))));
-  if not ((((cwdLen = 6) and (cwdOut[0] = 112)) and (cwdOut[5] = 114))) then DelSafePanic(PChar('File Manager did not enter p25dir'#0), PChar('kernel'#0), 1624);
+  if not ((((cwdLen = 6) and (cwdOut[0] = 112)) and (cwdOut[5] = 114))) then DelSafePanic(PChar('File Manager did not enter p25dir'#0), PChar('kernel'#0), 1637);
   WmHandleMouseEvent(184, 48, MOUSE_BTN_LEFT);
   WmHandleMouseEvent(184, 48, 0);
-  if not ((FilesGetMode() = FILES_MODE_NEWFILE)) then DelSafePanic(PChar('File Manager [+File] mode failed'#0), PChar('kernel'#0), 1630);
+  if not ((FilesGetMode() = FILES_MODE_NEWFILE)) then DelSafePanic(PChar('File Manager [+File] mode failed'#0), PChar('kernel'#0), 1643);
   WmTypeString(PChar('note.txt'#10#0));
   VfsFillTestName(DelSafeMakeSpan_UInt8(@((fileName)[0]), PtrUInt(Length(fileName))), PChar('p25dir/note.txt'#0));
-  if not ((VfsFindBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((fileName)[0]), PtrUInt(Length(fileName))), Int64(0), Int64(15), PChar('kernel'#0), 1633))) >= 0)) then DelSafePanic(PChar('File Manager failed to create p25dir/note.txt'#0), PChar('kernel'#0), 1633);
+  if not ((VfsFindBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((fileName)[0]), PtrUInt(Length(fileName))), Int64(0), Int64(15), PChar('kernel'#0), 1646))) >= 0)) then DelSafePanic(PChar('File Manager failed to create p25dir/note.txt'#0), PChar('kernel'#0), 1646);
   WmHandleMouseEvent(304, 48, MOUSE_BTN_LEFT);
   WmHandleMouseEvent(304, 48, 0);
   VfsFillTestName(DelSafeMakeSpan_UInt8(@((trashFile)[0]), PtrUInt(Length(trashFile))), PChar('trash/p25dir~note.txt'#0));
-  if not ((VfsFindBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((fileName)[0]), PtrUInt(Length(fileName))), Int64(0), Int64(15), PChar('kernel'#0), 1640))) < 0)) then DelSafePanic(PChar('Deleted file still present in original path'#0), PChar('kernel'#0), 1640);
-  if not (((VfsGetTrashCount() = 1) and (VfsFindBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((trashFile)[0]), PtrUInt(Length(trashFile))), Int64(0), Int64(21), PChar('kernel'#0), 1642))) >= 0))) then DelSafePanic(PChar('File Manager [Del] did not move file to /trash'#0), PChar('kernel'#0), 1642);
+  if not ((VfsFindBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((fileName)[0]), PtrUInt(Length(fileName))), Int64(0), Int64(15), PChar('kernel'#0), 1653))) < 0)) then DelSafePanic(PChar('Deleted file still present in original path'#0), PChar('kernel'#0), 1653);
+  if not (((VfsGetTrashCount() = 1) and (VfsFindBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((trashFile)[0]), PtrUInt(Length(trashFile))), Int64(0), Int64(21), PChar('kernel'#0), 1655))) >= 0))) then DelSafePanic(PChar('File Manager [Del] did not move file to /trash'#0), PChar('kernel'#0), 1655);
   WmHandleMouseEvent(359, 48, MOUSE_BTN_LEFT);
   WmHandleMouseEvent(359, 48, 0);
-  if not (((WmGetWindowCount() = 2) and (TrashGetEntryCount() = 1))) then DelSafePanic(PChar('Trash window did not open with 1 item'#0), PChar('kernel'#0), 1648);
+  if not (((WmGetWindowCount() = 2) and (TrashGetEntryCount() = 1))) then DelSafePanic(PChar('Trash window did not open with 1 item'#0), PChar('kernel'#0), 1661);
   WmHandleMouseEvent(170, 106, MOUSE_BTN_LEFT);
   WmHandleMouseEvent(170, 106, 0);
-  if not ((((VfsGetTrashCount() = 0) and (TrashGetEntryCount() = 0)) and (VfsFindBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((fileName)[0]), PtrUInt(Length(fileName))), Int64(0), Int64(15), PChar('kernel'#0), 1654))) >= 0))) then DelSafePanic(PChar('Trash [Restore] button failed'#0), PChar('kernel'#0), 1653);
-  if not (VfsMoveToTrash(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((fileName)[0]), PtrUInt(Length(fileName))), Int64(0), Int64(15), PChar('kernel'#0), 1658)))) then DelSafePanic(PChar('VfsMoveToTrash failed on second delete'#0), PChar('kernel'#0), 1658);
+  if not ((((VfsGetTrashCount() = 0) and (TrashGetEntryCount() = 0)) and (VfsFindBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((fileName)[0]), PtrUInt(Length(fileName))), Int64(0), Int64(15), PChar('kernel'#0), 1667))) >= 0))) then DelSafePanic(PChar('Trash [Restore] button failed'#0), PChar('kernel'#0), 1666);
+  if not (VfsMoveToTrash(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((fileName)[0]), PtrUInt(Length(fileName))), Int64(0), Int64(15), PChar('kernel'#0), 1671)))) then DelSafePanic(PChar('VfsMoveToTrash failed on second delete'#0), PChar('kernel'#0), 1671);
   TrashRefresh();
-  if not ((TrashGetEntryCount() = 1)) then DelSafePanic(PChar('TrashRefresh did not find trashed item'#0), PChar('kernel'#0), 1661);
+  if not ((TrashGetEntryCount() = 1)) then DelSafePanic(PChar('TrashRefresh did not find trashed item'#0), PChar('kernel'#0), 1674);
   WmHandleMouseEvent(265, 106, MOUSE_BTN_LEFT);
   WmHandleMouseEvent(265, 106, 0);
-  if not ((((VfsGetTrashCount() = 0) and (TrashGetEntryCount() = 0)) and (VfsFindBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((fileName)[0]), PtrUInt(Length(fileName))), Int64(0), Int64(15), PChar('kernel'#0), 1666))) < 0))) then DelSafePanic(PChar('Trash [Empty Trash] button failed'#0), PChar('kernel'#0), 1665);
+  if not ((((VfsGetTrashCount() = 0) and (TrashGetEntryCount() = 0)) and (VfsFindBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((fileName)[0]), PtrUInt(Length(fileName))), Int64(0), Int64(15), PChar('kernel'#0), 1679))) < 0))) then DelSafePanic(PChar('Trash [Empty Trash] button failed'#0), PChar('kernel'#0), 1678);
   WmRenderFrame();
-  if not ((WmGetFrameCount() >= UInt64(1))) then DelSafePanic(PChar('Phase 25 GUI frame render failed'#0), PChar('kernel'#0), 1670);
+  if not ((WmGetFrameCount() >= UInt64(1))) then DelSafePanic(PChar('Phase 25 GUI frame render failed'#0), PChar('kernel'#0), 1683);
   VfsFillTestName(DelSafeMakeSpan_UInt8(@((trashDir)[0]), PtrUInt(Length(trashDir))), PChar('trash'#0));
-  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((dirName)[0]), PtrUInt(Length(dirName))), Int64(0), Int64(6), PChar('kernel'#0), 1674)))) then DelSafePanic(PChar('Failed to remove empty p25dir'#0), PChar('kernel'#0), 1674);
-  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((trashDir)[0]), PtrUInt(Length(trashDir))), Int64(0), Int64(5), PChar('kernel'#0), 1675)))) then DelSafePanic(PChar('Failed to remove empty trash dir'#0), PChar('kernel'#0), 1675);
+  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((dirName)[0]), PtrUInt(Length(dirName))), Int64(0), Int64(6), PChar('kernel'#0), 1687)))) then DelSafePanic(PChar('Failed to remove empty p25dir'#0), PChar('kernel'#0), 1687);
+  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((trashDir)[0]), PtrUInt(Length(trashDir))), Int64(0), Int64(5), PChar('kernel'#0), 1688)))) then DelSafePanic(PChar('Failed to remove empty trash dir'#0), PChar('kernel'#0), 1688);
   FbSetDoubleBuffer(false);
   ConsoleClear();
 end;
@@ -1964,22 +2015,22 @@ begin
   WmInit();
   WmHandleMouseEvent(32, 334, MOUSE_BTN_LEFT);
   WmHandleMouseEvent(32, 334, 0);
-  if not (((WmGetWindowCount() = 1) and (WmGetFocusedWindow() >= 0))) then DelSafePanic(PChar('IDE desktop shortcut did not open DelSafe IDE'#0), PChar('kernel'#0), 1695);
+  if not (((WmGetWindowCount() = 1) and (WmGetFocusedWindow() >= 0))) then DelSafePanic(PChar('IDE desktop shortcut did not open DelSafe IDE'#0), PChar('kernel'#0), 1708);
   WmHandleMouseEvent(150, 44, MOUSE_BTN_LEFT);
   WmHandleMouseEvent(150, 44, 0);
-  if not ((IdeGetMode() = IDE_MODE_OPEN)) then DelSafePanic(PChar('IDE [Open] prompt mode failed'#0), PChar('kernel'#0), 1701);
+  if not ((IdeGetMode() = IDE_MODE_OPEN)) then DelSafePanic(PChar('IDE [Open] prompt mode failed'#0), PChar('kernel'#0), 1714);
   WmTypeString(PChar('demo.dels'#10#0));
-  if not ((IdeGetLineCount() >= 15)) then DelSafePanic(PChar('IDE failed to load demo.dels'#0), PChar('kernel'#0), 1703);
+  if not ((IdeGetLineCount() >= 15)) then DelSafePanic(PChar('IDE failed to load demo.dels'#0), PChar('kernel'#0), 1716);
   WmHandleMouseEvent(148, 108, MOUSE_BTN_LEFT);
   WmHandleMouseEvent(148, 108, 0);
-  if not (((IdeGetCurLine() = 2) and (IdeGetCurCol() = 4))) then DelSafePanic(PChar('IDE mouse cursor placement mismatch'#0), PChar('kernel'#0), 1708);
+  if not (((IdeGetCurLine() = 2) and (IdeGetCurCol() = 4))) then DelSafePanic(PChar('IDE mouse cursor placement mismatch'#0), PChar('kernel'#0), 1721);
   WmHandleMouseEvent(100, 44, MOUSE_BTN_LEFT);
   WmHandleMouseEvent(100, 44, 0);
-  if not (((IdeGetLineCount() >= 8) and IdeIsDirty())) then DelSafePanic(PChar('IDE [New] template failed'#0), PChar('kernel'#0), 1714);
+  if not (((IdeGetLineCount() >= 8) and IdeIsDirty())) then DelSafePanic(PChar('IDE [New] template failed'#0), PChar('kernel'#0), 1727);
   WmHandleMouseEvent(206, 44, MOUSE_BTN_LEFT);
   WmHandleMouseEvent(206, 44, 0);
   VfsFillTestName(DelSafeMakeSpan_UInt8(@((srcName)[0]), PtrUInt(Length(srcName))), PChar('ide_app.dels'#0));
-  if not (((VfsFindBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((srcName)[0]), PtrUInt(Length(srcName))), Int64(0), Int64(12), PChar('kernel'#0), 1719))) >= 0) and (not IdeIsDirty()))) then DelSafePanic(PChar('IDE [Save] failed to write ide_app.dels'#0), PChar('kernel'#0), 1719);
+  if not (((VfsFindBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((srcName)[0]), PtrUInt(Length(srcName))), Int64(0), Int64(12), PChar('kernel'#0), 1732))) >= 0) and (not IdeIsDirty()))) then DelSafePanic(PChar('IDE [Save] failed to write ide_app.dels'#0), PChar('kernel'#0), 1732);
   freeBefore := PmmGetFreeFrames();
   heapBefore := HeapGetUsedBytes();
   SchedSetPreempt(true);
@@ -1987,15 +2038,15 @@ begin
   WmHandleMouseEvent(406, 44, 0);
   SchedSetPreempt(false);
   VfsFillTestName(DelSafeMakeSpan_UInt8(@((elfName)[0]), PtrUInt(Length(elfName))), PChar('ide_app.elf'#0));
-  if not ((VfsFindBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((elfName)[0]), PtrUInt(Length(elfName))), Int64(0), Int64(11), PChar('kernel'#0), 1731))) >= 0)) then DelSafePanic(PChar('IDE [Build&Run] did not produce ide_app.elf'#0), PChar('kernel'#0), 1731);
-  if not (IdeOutputContains(PChar('[DELSCC] Compiled'#0))) then DelSafePanic(PChar('IDE output pane missing delscc.elf success message'#0), PChar('kernel'#0), 1733);
-  if not ((IdeOutputContains(PChar('[IDE] OK x=42'#0)) and IdeOutputContains(PChar('exit=42'#0)))) then DelSafePanic(PChar('IDE output pane missing Ring 3 stdout or exit=42'#0), PChar('kernel'#0), 1735);
-  if not ((PmmGetFreeFrames() = freeBefore)) then DelSafePanic(PChar('PMM leak after IDE Build&Run'#0), PChar('kernel'#0), 1737);
-  if not ((HeapGetUsedBytes() = heapBefore)) then DelSafePanic(PChar('Heap leak after IDE Build&Run'#0), PChar('kernel'#0), 1738);
+  if not ((VfsFindBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((elfName)[0]), PtrUInt(Length(elfName))), Int64(0), Int64(11), PChar('kernel'#0), 1744))) >= 0)) then DelSafePanic(PChar('IDE [Build&Run] did not produce ide_app.elf'#0), PChar('kernel'#0), 1744);
+  if not (IdeOutputContains(PChar('[DELSCC] Compiled'#0))) then DelSafePanic(PChar('IDE output pane missing delscc.elf success message'#0), PChar('kernel'#0), 1746);
+  if not ((IdeOutputContains(PChar('[IDE] OK x=42'#0)) and IdeOutputContains(PChar('exit=42'#0)))) then DelSafePanic(PChar('IDE output pane missing Ring 3 stdout or exit=42'#0), PChar('kernel'#0), 1748);
+  if not ((PmmGetFreeFrames() = freeBefore)) then DelSafePanic(PChar('PMM leak after IDE Build&Run'#0), PChar('kernel'#0), 1750);
+  if not ((HeapGetUsedBytes() = heapBefore)) then DelSafePanic(PChar('Heap leak after IDE Build&Run'#0), PChar('kernel'#0), 1751);
   WmRenderFrame();
-  if not ((WmGetFrameCount() >= UInt64(1))) then DelSafePanic(PChar('Phase 26 IDE frame render failed'#0), PChar('kernel'#0), 1741);
-  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((srcName)[0]), PtrUInt(Length(srcName))), Int64(0), Int64(12), PChar('kernel'#0), 1744)))) then DelSafePanic(PChar('Failed to remove ide_app.dels'#0), PChar('kernel'#0), 1744);
-  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((elfName)[0]), PtrUInt(Length(elfName))), Int64(0), Int64(11), PChar('kernel'#0), 1745)))) then DelSafePanic(PChar('Failed to remove ide_app.elf'#0), PChar('kernel'#0), 1745);
+  if not ((WmGetFrameCount() >= UInt64(1))) then DelSafePanic(PChar('Phase 26 IDE frame render failed'#0), PChar('kernel'#0), 1754);
+  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((srcName)[0]), PtrUInt(Length(srcName))), Int64(0), Int64(12), PChar('kernel'#0), 1757)))) then DelSafePanic(PChar('Failed to remove ide_app.dels'#0), PChar('kernel'#0), 1757);
+  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((elfName)[0]), PtrUInt(Length(elfName))), Int64(0), Int64(11), PChar('kernel'#0), 1758)))) then DelSafePanic(PChar('Failed to remove ide_app.elf'#0), PChar('kernel'#0), 1758);
   FbSetDoubleBuffer(false);
   ConsoleClear();
 end;
@@ -2007,48 +2058,48 @@ begin
   WmInit();
   WmHandleMouseEvent(32, 394, MOUSE_BTN_LEFT);
   WmHandleMouseEvent(32, 394, 0);
-  if not (((WmGetWindowCount() = 1) and (SettingsGetActiveTab() = SETTINGS_TAB_APPEAR))) then DelSafePanic(PChar('Control Panel desktop icon did not open Appear tab'#0), PChar('kernel'#0), 1760);
+  if not (((WmGetWindowCount() = 1) and (SettingsGetActiveTab() = SETTINGS_TAB_APPEAR))) then DelSafePanic(PChar('Control Panel desktop icon did not open Appear tab'#0), PChar('kernel'#0), 1773);
   WmHandleMouseEvent(238, 112, MOUSE_BTN_LEFT);
   WmHandleMouseEvent(238, 112, 0);
-  if not ((SettingsGetThemeId() = THEME_EMERALD)) then DelSafePanic(PChar('Control Panel Emerald theme failed'#0), PChar('kernel'#0), 1766);
+  if not ((SettingsGetThemeId() = THEME_EMERALD)) then DelSafePanic(PChar('Control Panel Emerald theme failed'#0), PChar('kernel'#0), 1779);
   WmHandleMouseEvent(348, 112, MOUSE_BTN_LEFT);
   WmHandleMouseEvent(348, 112, 0);
-  if not ((SettingsGetThemeId() = THEME_OBSIDIAN)) then DelSafePanic(PChar('Control Panel Obsidian theme failed'#0), PChar('kernel'#0), 1770);
+  if not ((SettingsGetThemeId() = THEME_OBSIDIAN)) then DelSafePanic(PChar('Control Panel Obsidian theme failed'#0), PChar('kernel'#0), 1783);
   WmHandleMouseEvent(148, 150, MOUSE_BTN_LEFT);
   WmHandleMouseEvent(148, 150, 0);
-  if not ((not SettingsIsGridEnabled())) then DelSafePanic(PChar('Control Panel grid toggle OFF failed'#0), PChar('kernel'#0), 1774);
+  if not ((not SettingsIsGridEnabled())) then DelSafePanic(PChar('Control Panel grid toggle OFF failed'#0), PChar('kernel'#0), 1787);
   WmRenderFrame();
   WmHandleMouseEvent(268, 192, MOUSE_BTN_LEFT);
   WmHandleMouseEvent(268, 192, 0);
-  if not ((((FbGetWidth() = 800) and (FbGetHeight() = 600)) and (FbGetPitch() = 3200))) then DelSafePanic(PChar('Control Panel switch to 800x600x32 failed'#0), PChar('kernel'#0), 1780);
+  if not ((((FbGetWidth() = 800) and (FbGetHeight() = 600)) and (FbGetPitch() = 3200))) then DelSafePanic(PChar('Control Panel switch to 800x600x32 failed'#0), PChar('kernel'#0), 1793);
   WmRenderFrame();
   WmHandleMouseEvent(148, 192, MOUSE_BTN_LEFT);
   WmHandleMouseEvent(148, 192, 0);
-  if not ((((FbGetWidth() = 640) and (FbGetHeight() = 480)) and (FbGetPitch() = 2560))) then DelSafePanic(PChar('Control Panel switch back to 640x480x32 failed'#0), PChar('kernel'#0), 1786);
+  if not ((((FbGetWidth() = 640) and (FbGetHeight() = 480)) and (FbGetPitch() = 2560))) then DelSafePanic(PChar('Control Panel switch back to 640x480x32 failed'#0), PChar('kernel'#0), 1799);
   WmHandleMouseEvent(148, 112, MOUSE_BTN_LEFT);
   WmHandleMouseEvent(148, 112, 0);
   WmHandleMouseEvent(148, 150, MOUSE_BTN_LEFT);
   WmHandleMouseEvent(148, 150, 0);
-  if not (((SettingsGetThemeId() = THEME_SAPPHIRE) and SettingsIsGridEnabled())) then DelSafePanic(PChar('Control Panel restore Sapphire/grid failed'#0), PChar('kernel'#0), 1794);
+  if not (((SettingsGetThemeId() = THEME_SAPPHIRE) and SettingsIsGridEnabled())) then DelSafePanic(PChar('Control Panel restore Sapphire/grid failed'#0), PChar('kernel'#0), 1807);
   WmHandleMouseEvent(208, 68, MOUSE_BTN_LEFT);
   WmHandleMouseEvent(208, 68, 0);
-  if not ((SettingsGetActiveTab() = SETTINGS_TAB_SYS)) then DelSafePanic(PChar('Control Panel System tab failed'#0), PChar('kernel'#0), 1800);
+  if not ((SettingsGetActiveTab() = SETTINGS_TAB_SYS)) then DelSafePanic(PChar('Control Panel System tab failed'#0), PChar('kernel'#0), 1813);
   WmRenderFrame();
   WmHandleMouseEvent(298, 68, MOUSE_BTN_LEFT);
   WmHandleMouseEvent(298, 68, 0);
-  if not ((SettingsGetActiveTab() = SETTINGS_TAB_DEV)) then DelSafePanic(PChar('Control Panel Storage tab failed'#0), PChar('kernel'#0), 1805);
+  if not ((SettingsGetActiveTab() = SETTINGS_TAB_DEV)) then DelSafePanic(PChar('Control Panel Storage tab failed'#0), PChar('kernel'#0), 1818);
   WmRenderFrame();
   WmHandleMouseEvent(386, 68, MOUSE_BTN_LEFT);
   WmHandleMouseEvent(386, 68, 0);
-  if not ((SettingsGetActiveTab() = SETTINGS_TAB_NET)) then DelSafePanic(PChar('Control Panel Network tab failed'#0), PChar('kernel'#0), 1810);
+  if not ((SettingsGetActiveTab() = SETTINGS_TAB_NET)) then DelSafePanic(PChar('Control Panel Network tab failed'#0), PChar('kernel'#0), 1823);
   WmRenderFrame();
   WmHandleMouseEvent(468, 68, MOUSE_BTN_LEFT);
   WmHandleMouseEvent(468, 68, 0);
-  if not ((SettingsGetActiveTab() = SETTINGS_TAB_POWER)) then DelSafePanic(PChar('Control Panel Power tab failed'#0), PChar('kernel'#0), 1815);
+  if not ((SettingsGetActiveTab() = SETTINGS_TAB_POWER)) then DelSafePanic(PChar('Control Panel Power tab failed'#0), PChar('kernel'#0), 1828);
   WmRenderFrame();
   WmHandleMouseEvent(328, 162, MOUSE_BTN_LEFT);
   WmHandleMouseEvent(328, 162, 0);
-  if not ((WmGetPendingAction() = WM_ACT_SHUTDOWN)) then DelSafePanic(PChar('Control Panel Power Shutdown action mismatch'#0), PChar('kernel'#0), 1821);
+  if not ((WmGetPendingAction() = WM_ACT_SHUTDOWN)) then DelSafePanic(PChar('Control Panel Power Shutdown action mismatch'#0), PChar('kernel'#0), 1834);
   WmClearPendingAction();
   FbSetDoubleBuffer(false);
   ConsoleClear();
@@ -2077,7 +2128,7 @@ begin
     j := 0;
     while (j < nLen) do
     begin
-      if (DelSafeSpanAt_UInt8(buf, PtrUInt((pos + j)), PChar('kernel'#0), 1848)^ <> UInt8(Ord(needle[j]))) then
+      if (DelSafeSpanAt_UInt8(buf, PtrUInt((pos + j)), PChar('kernel'#0), 1861)^ <> UInt8(Ord(needle[j]))) then
       begin
         ok := false;
         break;
@@ -2104,23 +2155,23 @@ var
 begin
   FillChar(cmdBuf, SizeOf(cmdBuf), 0);
   FillChar(outBuf, SizeOf(outBuf), 0);
-  if not (RtcVerifyLayout()) then DelSafePanic(PChar('Invalid RtcDateTime layout'#0), PChar('kernel'#0), 1872);
+  if not (RtcVerifyLayout()) then DelSafePanic(PChar('Invalid RtcDateTime layout'#0), PChar('kernel'#0), 1885);
   // unsafe block
   begin
     RtcGetDateTime((@dt));
   end;
-  if not (((dt.year >= 2020) and (dt.year <= 2099))) then DelSafePanic(PChar('RTC year out of expected range'#0), PChar('kernel'#0), 1876);
-  if not (((dt.month >= 1) and (dt.month <= 12))) then DelSafePanic(PChar('RTC month out of range'#0), PChar('kernel'#0), 1877);
-  if not (((dt.day >= 1) and (dt.day <= 31))) then DelSafePanic(PChar('RTC day out of range'#0), PChar('kernel'#0), 1878);
-  if not ((((dt.hour <= 23) and (dt.minute <= 59)) and (dt.second <= 59))) then DelSafePanic(PChar('RTC time out of range'#0), PChar('kernel'#0), 1879);
-  if not ((dt.weekday <= 6)) then DelSafePanic(PChar('RTC weekday out of range'#0), PChar('kernel'#0), 1880);
-  if not ((((RtcIsLeapYear(2024) and (not RtcIsLeapYear(2025))) and RtcIsLeapYear(2000)) and (not RtcIsLeapYear(1900)))) then DelSafePanic(PChar('RtcIsLeapYear check failed'#0), PChar('kernel'#0), 1882);
-  if not (((RtcDaysInMonth(2024, 2) = 29) and (RtcDaysInMonth(2025, 2) = 28))) then DelSafePanic(PChar('RtcDaysInMonth February check failed'#0), PChar('kernel'#0), 1884);
-  if not (((RtcDayOfWeek(2026, 12, 25) = 5) and (RtcDayOfWeek(2000, 1, 1) = 6))) then DelSafePanic(PChar('RtcDayOfWeek check failed'#0), PChar('kernel'#0), 1886);
+  if not (((dt.year >= 2020) and (dt.year <= 2099))) then DelSafePanic(PChar('RTC year out of expected range'#0), PChar('kernel'#0), 1889);
+  if not (((dt.month >= 1) and (dt.month <= 12))) then DelSafePanic(PChar('RTC month out of range'#0), PChar('kernel'#0), 1890);
+  if not (((dt.day >= 1) and (dt.day <= 31))) then DelSafePanic(PChar('RTC day out of range'#0), PChar('kernel'#0), 1891);
+  if not ((((dt.hour <= 23) and (dt.minute <= 59)) and (dt.second <= 59))) then DelSafePanic(PChar('RTC time out of range'#0), PChar('kernel'#0), 1892);
+  if not ((dt.weekday <= 6)) then DelSafePanic(PChar('RTC weekday out of range'#0), PChar('kernel'#0), 1893);
+  if not ((((RtcIsLeapYear(2024) and (not RtcIsLeapYear(2025))) and RtcIsLeapYear(2000)) and (not RtcIsLeapYear(1900)))) then DelSafePanic(PChar('RtcIsLeapYear check failed'#0), PChar('kernel'#0), 1895);
+  if not (((RtcDaysInMonth(2024, 2) = 29) and (RtcDaysInMonth(2025, 2) = 28))) then DelSafePanic(PChar('RtcDaysInMonth February check failed'#0), PChar('kernel'#0), 1897);
+  if not (((RtcDayOfWeek(2026, 12, 25) = 5) and (RtcDayOfWeek(2000, 1, 1) = 6))) then DelSafePanic(PChar('RtcDayOfWeek check failed'#0), PChar('kernel'#0), 1899);
   RtcSetTzOffset((- 3));
-  if not ((RtcGetTzOffset() = (- 3))) then DelSafePanic(PChar('RtcSetTzOffset(-3) failed'#0), PChar('kernel'#0), 1891);
+  if not ((RtcGetTzOffset() = (- 3))) then DelSafePanic(PChar('RtcSetTzOffset(-3) failed'#0), PChar('kernel'#0), 1904);
   RtcSetTzOffset(0);
-  if not ((RtcGetTzOffset() = 0)) then DelSafePanic(PChar('RtcSetTzOffset(0) failed'#0), PChar('kernel'#0), 1893);
+  if not ((RtcGetTzOffset() = 0)) then DelSafePanic(PChar('RtcSetTzOffset(0) failed'#0), PChar('kernel'#0), 1906);
   cmdLen := 0;
   VfsFillTestName(DelSafeMakeSpan_UInt8(@((cmdBuf)[0]), PtrUInt(Length(cmdBuf))), PChar('cal 2 2024'#0));
   cmdLen := 10;
@@ -2128,7 +2179,7 @@ begin
   begin
     outLen := ShellExecCaptured(PtrUInt((@cmdBuf[0])), cmdLen, PtrUInt((@outBuf[0])), 512);
   end;
-  if not ((StrBufContainsCStr(DelSafeMakeSpan_UInt8(@((outBuf)[0]), PtrUInt(Length(outBuf))), outLen, PChar('February 2024'#0)) and StrBufContainsCStr(DelSafeMakeSpan_UInt8(@((outBuf)[0]), PtrUInt(Length(outBuf))), outLen, PChar('29'#0)))) then DelSafePanic(PChar('Shell ''cal 2 2024'' output mismatch'#0), PChar('kernel'#0), 1902);
+  if not ((StrBufContainsCStr(DelSafeMakeSpan_UInt8(@((outBuf)[0]), PtrUInt(Length(outBuf))), outLen, PChar('February 2024'#0)) and StrBufContainsCStr(DelSafeMakeSpan_UInt8(@((outBuf)[0]), PtrUInt(Length(outBuf))), outLen, PChar('29'#0)))) then DelSafePanic(PChar('Shell ''cal 2 2024'' output mismatch'#0), PChar('kernel'#0), 1915);
   FbSetDoubleBuffer(true);
   WmInit();
   // unsafe block
@@ -2137,7 +2188,7 @@ begin
   end;
   WmHandleMouseEvent(612, 466, MOUSE_BTN_LEFT);
   WmHandleMouseEvent(612, 466, 0);
-  if not ((((WmGetWindowCount() = 1) and (CalendarGetViewYear() = Int32(dt.year))) and (CalendarGetViewMonth() = Int32(dt.month)))) then DelSafePanic(PChar('Taskbar clock did not open GUI Calendar on current month'#0), PChar('kernel'#0), 1915);
+  if not ((((WmGetWindowCount() = 1) and (CalendarGetViewYear() = Int32(dt.year))) and (CalendarGetViewMonth() = Int32(dt.month)))) then DelSafePanic(PChar('Taskbar clock did not open GUI Calendar on current month'#0), PChar('kernel'#0), 1928);
   expNextMon := (Int32(dt.month) + 1);
   if (expNextMon > 12) then
   begin
@@ -2145,21 +2196,21 @@ begin
   end;
   WmHandleMouseEvent(598, 184, MOUSE_BTN_LEFT);
   WmHandleMouseEvent(598, 184, 0);
-  if not ((CalendarGetViewMonth() = expNextMon)) then DelSafePanic(PChar('Calendar [>] next month button failed'#0), PChar('kernel'#0), 1925);
+  if not ((CalendarGetViewMonth() = expNextMon)) then DelSafePanic(PChar('Calendar [>] next month button failed'#0), PChar('kernel'#0), 1938);
   WmHandleMouseEvent(344, 184, MOUSE_BTN_LEFT);
   WmHandleMouseEvent(344, 184, 0);
-  if not ((CalendarGetViewMonth() = Int32(dt.month))) then DelSafePanic(PChar('Calendar [<] prev month button failed'#0), PChar('kernel'#0), 1929);
+  if not ((CalendarGetViewMonth() = Int32(dt.month))) then DelSafePanic(PChar('Calendar [<] prev month button failed'#0), PChar('kernel'#0), 1942);
   WmHandleMouseEvent(594, 414, MOUSE_BTN_LEFT);
   WmHandleMouseEvent(594, 414, 0);
-  if not ((RtcGetTzOffset() = 1)) then DelSafePanic(PChar('Calendar [+1h] button failed'#0), PChar('kernel'#0), 1933);
+  if not ((RtcGetTzOffset() = 1)) then DelSafePanic(PChar('Calendar [+1h] button failed'#0), PChar('kernel'#0), 1946);
   WmHandleMouseEvent(554, 414, MOUSE_BTN_LEFT);
   WmHandleMouseEvent(554, 414, 0);
-  if not ((RtcGetTzOffset() = 0)) then DelSafePanic(PChar('Calendar [-1h] button failed'#0), PChar('kernel'#0), 1937);
+  if not ((RtcGetTzOffset() = 0)) then DelSafePanic(PChar('Calendar [-1h] button failed'#0), PChar('kernel'#0), 1950);
   WmRenderFrame();
-  if not ((WmGetFrameCount() >= UInt64(1))) then DelSafePanic(PChar('Phase 28 Calendar frame render failed'#0), PChar('kernel'#0), 1940);
+  if not ((WmGetFrameCount() >= UInt64(1))) then DelSafePanic(PChar('Phase 28 Calendar frame render failed'#0), PChar('kernel'#0), 1953);
   WmHandleMouseEvent(612, 466, MOUSE_BTN_LEFT);
   WmHandleMouseEvent(612, 466, 0);
-  if not ((WmGetWindowCount() = 0)) then DelSafePanic(PChar('Taskbar clock did not close GUI Calendar'#0), PChar('kernel'#0), 1945);
+  if not ((WmGetWindowCount() = 0)) then DelSafePanic(PChar('Taskbar clock did not close GUI Calendar'#0), PChar('kernel'#0), 1958);
   RtcSetTzOffset(0);
   FbSetDoubleBuffer(false);
   ConsoleClear();
@@ -2181,17 +2232,17 @@ begin
   SettingsSetTheme(THEME_EMERALD);
   SettingsSetGridEnabled(false);
   RtcSetTzOffset((- 3));
-  if not (SettingsSaveConfig()) then DelSafePanic(PChar('SettingsSaveConfig failed'#0), PChar('kernel'#0), 1966);
+  if not (SettingsSaveConfig()) then DelSafePanic(PChar('SettingsSaveConfig failed'#0), PChar('kernel'#0), 1979);
   VfsFillTestName(DelSafeMakeSpan_UInt8(@((cfgPath)[0]), PtrUInt(Length(cfgPath))), PChar('sys/config.ini'#0));
-  if not ((VfsFindBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((cfgPath)[0]), PtrUInt(Length(cfgPath))), Int64(0), Int64(14), PChar('kernel'#0), 1969))) >= 0)) then DelSafePanic(PChar('sys/config.ini not created on SafiraFS v2'#0), PChar('kernel'#0), 1969);
+  if not ((VfsFindBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((cfgPath)[0]), PtrUInt(Length(cfgPath))), Int64(0), Int64(14), PChar('kernel'#0), 1982))) >= 0)) then DelSafePanic(PChar('sys/config.ini not created on SafiraFS v2'#0), PChar('kernel'#0), 1982);
   SettingsInit();
   RtcSetTzOffset(0);
-  if not ((((SettingsGetThemeId() = THEME_SAPPHIRE) and SettingsIsGridEnabled()) and (RtcGetTzOffset() = 0))) then DelSafePanic(PChar('Failed to reset defaults before load'#0), PChar('kernel'#0), 1975);
-  if not (SettingsLoadConfig()) then DelSafePanic(PChar('SettingsLoadConfig failed'#0), PChar('kernel'#0), 1977);
-  if not ((((SettingsGetThemeId() = THEME_EMERALD) and (not SettingsIsGridEnabled())) and (RtcGetTzOffset() = (- 3)))) then DelSafePanic(PChar('SettingsLoadConfig did not restore saved values'#0), PChar('kernel'#0), 1978);
+  if not ((((SettingsGetThemeId() = THEME_SAPPHIRE) and SettingsIsGridEnabled()) and (RtcGetTzOffset() = 0))) then DelSafePanic(PChar('Failed to reset defaults before load'#0), PChar('kernel'#0), 1988);
+  if not (SettingsLoadConfig()) then DelSafePanic(PChar('SettingsLoadConfig failed'#0), PChar('kernel'#0), 1990);
+  if not ((((SettingsGetThemeId() = THEME_EMERALD) and (not SettingsIsGridEnabled())) and (RtcGetTzOffset() = (- 3)))) then DelSafePanic(PChar('SettingsLoadConfig did not restore saved values'#0), PChar('kernel'#0), 1991);
   VfsFillTestName(DelSafeMakeSpan_UInt8(@((sysDir)[0]), PtrUInt(Length(sysDir))), PChar('sys'#0));
-  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((cfgPath)[0]), PtrUInt(Length(cfgPath))), Int64(0), Int64(14), PChar('kernel'#0), 1983)))) then DelSafePanic(PChar('Failed to remove sys/config.ini'#0), PChar('kernel'#0), 1983);
-  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((sysDir)[0]), PtrUInt(Length(sysDir))), Int64(0), Int64(3), PChar('kernel'#0), 1984)))) then DelSafePanic(PChar('Failed to remove empty sys dir'#0), PChar('kernel'#0), 1984);
+  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((cfgPath)[0]), PtrUInt(Length(cfgPath))), Int64(0), Int64(14), PChar('kernel'#0), 1996)))) then DelSafePanic(PChar('Failed to remove sys/config.ini'#0), PChar('kernel'#0), 1996);
+  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((sysDir)[0]), PtrUInt(Length(sysDir))), Int64(0), Int64(3), PChar('kernel'#0), 1997)))) then DelSafePanic(PChar('Failed to remove empty sys dir'#0), PChar('kernel'#0), 1997);
   SettingsInit();
   RtcSetTzOffset(0);
   FbSetDoubleBuffer(true);
@@ -2200,31 +2251,31 @@ begin
   IdeNewTemplate();
   WmHandleKey(Char(Byte(3)));
   cLen := ClipboardGet(clipboard.TDelSafeSpan_UInt8(DelSafeMakeSpan_UInt8(@((clipBuf)[0]), PtrUInt(Length(clipBuf)))));
-  if not ((((cLen = 15) and (clipBuf[0] = 109)) and (clipBuf[14] = 59))) then DelSafePanic(PChar('IDE Ctrl+C clipboard copy mismatch'#0), PChar('kernel'#0), 1995);
+  if not ((((cLen = 15) and (clipBuf[0] = 109)) and (clipBuf[14] = 59))) then DelSafePanic(PChar('IDE Ctrl+C clipboard copy mismatch'#0), PChar('kernel'#0), 2008);
   linesBeforeCut := IdeGetLineCount();
   WmHandleKey(Char(Byte(24)));
-  if not ((IdeGetLineCount() = (linesBeforeCut - 1))) then DelSafePanic(PChar('IDE Ctrl+X did not remove line'#0), PChar('kernel'#0), 2000);
+  if not ((IdeGetLineCount() = (linesBeforeCut - 1))) then DelSafePanic(PChar('IDE Ctrl+X did not remove line'#0), PChar('kernel'#0), 2013);
   wTerm := WmOpenApp(WM_APP_TERMINAL);
   WmFocusWindow(wTerm);
   WmHandleKey(Char(Byte(22)));
   WmHandleKey(Char(Byte(3)));
   cLen := ClipboardGet(clipboard.TDelSafeSpan_UInt8(DelSafeMakeSpan_UInt8(@((clipBuf)[0]), PtrUInt(Length(clipBuf)))));
-  if not (((cLen = 15) and (clipBuf[0] = 109))) then DelSafePanic(PChar('Terminal Ctrl+V/Ctrl+C roundtrip failed'#0), PChar('kernel'#0), 2007);
+  if not (((cLen = 15) and (clipBuf[0] = 109))) then DelSafePanic(PChar('Terminal Ctrl+V/Ctrl+C roundtrip failed'#0), PChar('kernel'#0), 2020);
   WmInit();
   WmHandleMouseEvent(220, 120, MOUSE_BTN_RIGHT);
   WmHandleMouseEvent(220, 120, 0);
-  if not ((WmIsContextMenuOpen() and (WmGetContextMenuKind() = WM_CTX_DESKTOP))) then DelSafePanic(PChar('Right-click on desktop did not open desktop context menu'#0), PChar('kernel'#0), 2013);
+  if not ((WmIsContextMenuOpen() and (WmGetContextMenuKind() = WM_CTX_DESKTOP))) then DelSafePanic(PChar('Right-click on desktop did not open desktop context menu'#0), PChar('kernel'#0), 2026);
   WmHandleMouseEvent(240, 154, MOUSE_BTN_LEFT);
   WmHandleMouseEvent(240, 154, 0);
-  if not (((not WmIsContextMenuOpen()) and (WmGetWindowCount() = 1))) then DelSafePanic(PChar('Desktop context menu ''DelSafe IDE'' failed'#0), PChar('kernel'#0), 2019);
+  if not (((not WmIsContextMenuOpen()) and (WmGetWindowCount() = 1))) then DelSafePanic(PChar('Desktop context menu ''DelSafe IDE'' failed'#0), PChar('kernel'#0), 2032);
   ClipboardClear();
   WmHandleMouseEvent(220, 140, MOUSE_BTN_RIGHT);
   WmHandleMouseEvent(220, 140, 0);
-  if not ((WmIsContextMenuOpen() and (WmGetContextMenuKind() = WM_CTX_IDE))) then DelSafePanic(PChar('Right-click inside IDE did not open IDE context menu'#0), PChar('kernel'#0), 2026);
+  if not ((WmIsContextMenuOpen() and (WmGetContextMenuKind() = WM_CTX_IDE))) then DelSafePanic(PChar('Right-click inside IDE did not open IDE context menu'#0), PChar('kernel'#0), 2039);
   WmRenderFrame();
   WmHandleMouseEvent(240, 154, MOUSE_BTN_LEFT);
   WmHandleMouseEvent(240, 154, 0);
-  if not (((not WmIsContextMenuOpen()) and (ClipboardGetLen() > 0))) then DelSafePanic(PChar('IDE context menu ''Copy Line'' failed'#0), PChar('kernel'#0), 2032);
+  if not (((not WmIsContextMenuOpen()) and (ClipboardGetLen() > 0))) then DelSafePanic(PChar('IDE context menu ''Copy Line'' failed'#0), PChar('kernel'#0), 2045);
   FbSetDoubleBuffer(false);
   ConsoleClear();
 end;
@@ -2240,50 +2291,50 @@ begin
   FbSetDoubleBuffer(true);
   WmInit();
   wCalc := WmOpenApp(WM_APP_CALC);
-  if not (((wCalc >= 0) and (WmGetWindowCount() = 1))) then DelSafePanic(PChar('Failed to open Calculator'#0), PChar('kernel'#0), 2051);
+  if not (((wCalc >= 0) and (WmGetWindowCount() = 1))) then DelSafePanic(PChar('Failed to open Calculator'#0), PChar('kernel'#0), 2064);
   WmTypeString(PChar('12*7='#0));
-  if not (((CalcGetValue() = 84) and (not CalcHasError()))) then DelSafePanic(PChar('Calculator 12*7=84 failed'#0), PChar('kernel'#0), 2053);
+  if not (((CalcGetValue() = 84) and (not CalcHasError()))) then DelSafePanic(PChar('Calculator 12*7=84 failed'#0), PChar('kernel'#0), 2066);
   WmHandleMouseEvent(350, 336, MOUSE_BTN_LEFT);
   WmHandleMouseEvent(350, 336, 0);
   WmHandleMouseEvent(240, 250, MOUSE_BTN_LEFT);
   WmHandleMouseEvent(240, 250, 0);
   WmHandleMouseEvent(295, 336, MOUSE_BTN_LEFT);
   WmHandleMouseEvent(295, 336, 0);
-  if not (((CalcGetValue() = 89) and (not CalcHasError()))) then DelSafePanic(PChar('Calculator keypad +5=89 failed'#0), PChar('kernel'#0), 2062);
+  if not (((CalcGetValue() = 89) and (not CalcHasError()))) then DelSafePanic(PChar('Calculator keypad +5=89 failed'#0), PChar('kernel'#0), 2075);
   WmHandleKey('h');
-  if not (CalcIsHexMode()) then DelSafePanic(PChar('Calculator HEX toggle failed'#0), PChar('kernel'#0), 2065);
+  if not (CalcIsHexMode()) then DelSafePanic(PChar('Calculator HEX toggle failed'#0), PChar('kernel'#0), 2078);
   ClipboardClear();
   WmHandleKey(Char(Byte(3)));
-  if not ((ClipboardGetLen() > 0)) then DelSafePanic(PChar('Calculator Ctrl+C clipboard copy failed'#0), PChar('kernel'#0), 2068);
+  if not ((ClipboardGetLen() > 0)) then DelSafePanic(PChar('Calculator Ctrl+C clipboard copy failed'#0), PChar('kernel'#0), 2081);
   WmTypeString(PChar('/0='#0));
-  if not (CalcHasError()) then DelSafePanic(PChar('Calculator divide-by-zero did not set error'#0), PChar('kernel'#0), 2071);
+  if not (CalcHasError()) then DelSafePanic(PChar('Calculator divide-by-zero did not set error'#0), PChar('kernel'#0), 2084);
   WmHandleMouseEvent(185, 165, MOUSE_BTN_LEFT);
   WmHandleMouseEvent(185, 165, 0);
-  if not (((not CalcHasError()) and (CalcGetValue() = 0))) then DelSafePanic(PChar('Calculator clear failed'#0), PChar('kernel'#0), 2075);
+  if not (((not CalcHasError()) and (CalcGetValue() = 0))) then DelSafePanic(PChar('Calculator clear failed'#0), PChar('kernel'#0), 2088);
   WmRenderFrame();
   wTm := WmOpenApp(WM_APP_TASKMGR);
-  if not ((wTm >= 0)) then DelSafePanic(PChar('Failed to open Task Manager'#0), PChar('kernel'#0), 2080);
+  if not ((wTm >= 0)) then DelSafePanic(PChar('Failed to open Task Manager'#0), PChar('kernel'#0), 2093);
   WmRenderFrame();
-  if not ((TaskMgrGetVisibleCount() >= 1)) then DelSafePanic(PChar('Task Manager visible count should be >= 1'#0), PChar('kernel'#0), 2082);
-  if not ((not SchedKillTask(0))) then DelSafePanic(PChar('SchedKillTask must refuse idle task 0'#0), PChar('kernel'#0), 2083);
-  if not ((not SchedKillTask(SchedGetCurrentId()))) then DelSafePanic(PChar('SchedKillTask must refuse current task'#0), PChar('kernel'#0), 2084);
+  if not ((TaskMgrGetVisibleCount() >= 1)) then DelSafePanic(PChar('Task Manager visible count should be >= 1'#0), PChar('kernel'#0), 2095);
+  if not ((not SchedKillTask(0))) then DelSafePanic(PChar('SchedKillTask must refuse idle task 0'#0), PChar('kernel'#0), 2096);
+  if not ((not SchedKillTask(SchedGetCurrentId()))) then DelSafePanic(PChar('SchedKillTask must refuse current task'#0), PChar('kernel'#0), 2097);
   wNotes := WmOpenApp(WM_APP_NOTES);
-  if not ((wNotes >= 0)) then DelSafePanic(PChar('Failed to open Notes'#0), PChar('kernel'#0), 2088);
+  if not ((wNotes >= 0)) then DelSafePanic(PChar('Failed to open Notes'#0), PChar('kernel'#0), 2101);
   NotesClear();
   WmTypeString(PChar('Safira Notes OK'#0));
-  if not ((NotesIsDirty() and NotesLineStartsWith(0, PChar('Safira Notes OK'#0)))) then DelSafePanic(PChar('Notes typing failed'#0), PChar('kernel'#0), 2091);
+  if not ((NotesIsDirty() and NotesLineStartsWith(0, PChar('Safira Notes OK'#0)))) then DelSafePanic(PChar('Notes typing failed'#0), PChar('kernel'#0), 2104);
   WmHandleMouseEvent(210, 86, MOUSE_BTN_LEFT);
   WmHandleMouseEvent(210, 86, 0);
-  if not ((not NotesIsDirty())) then DelSafePanic(PChar('Notes [Save] button did not clear dirty flag'#0), PChar('kernel'#0), 2096);
+  if not ((not NotesIsDirty())) then DelSafePanic(PChar('Notes [Save] button did not clear dirty flag'#0), PChar('kernel'#0), 2109);
   VfsFillTestName(DelSafeMakeSpan_UInt8(@((notePath)[0]), PtrUInt(Length(notePath))), PChar('notes.txt'#0));
-  if not ((VfsFindBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((notePath)[0]), PtrUInt(Length(notePath))), Int64(0), Int64(9), PChar('kernel'#0), 2099))) >= 0)) then DelSafePanic(PChar('notes.txt not created on SafiraFS v2'#0), PChar('kernel'#0), 2099);
+  if not ((VfsFindBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((notePath)[0]), PtrUInt(Length(notePath))), Int64(0), Int64(9), PChar('kernel'#0), 2112))) >= 0)) then DelSafePanic(PChar('notes.txt not created on SafiraFS v2'#0), PChar('kernel'#0), 2112);
   NotesClear();
-  if not ((not NotesLineStartsWith(0, PChar('Safira Notes OK'#0)))) then DelSafePanic(PChar('NotesClear failed'#0), PChar('kernel'#0), 2103);
+  if not ((not NotesLineStartsWith(0, PChar('Safira Notes OK'#0)))) then DelSafePanic(PChar('NotesClear failed'#0), PChar('kernel'#0), 2116);
   WmHandleMouseEvent(148, 86, MOUSE_BTN_LEFT);
   WmHandleMouseEvent(148, 86, 0);
-  if not ((NotesLineStartsWith(0, PChar('Safira Notes OK'#0)) and (not NotesIsDirty()))) then DelSafePanic(PChar('Notes [Load] button failed to restore notes.txt'#0), PChar('kernel'#0), 2108);
+  if not ((NotesLineStartsWith(0, PChar('Safira Notes OK'#0)) and (not NotesIsDirty()))) then DelSafePanic(PChar('Notes [Load] button failed to restore notes.txt'#0), PChar('kernel'#0), 2121);
   WmRenderFrame();
-  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((notePath)[0]), PtrUInt(Length(notePath))), Int64(0), Int64(9), PChar('kernel'#0), 2113)))) then DelSafePanic(PChar('Failed to remove temporary notes.txt'#0), PChar('kernel'#0), 2113);
+  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((notePath)[0]), PtrUInt(Length(notePath))), Int64(0), Int64(9), PChar('kernel'#0), 2126)))) then DelSafePanic(PChar('Failed to remove temporary notes.txt'#0), PChar('kernel'#0), 2126);
   FbSetDoubleBuffer(false);
   ConsoleClear();
 end;
@@ -2308,8 +2359,8 @@ begin
   VfsFillTestName(DelSafeMakeSpan_UInt8(@((ccArgs)[0]), PtrUInt(Length(ccArgs))), PChar('asm_demo.dels asm_demo.elf'#0));
   VfsFillTestName(DelSafeMakeSpan_UInt8(@((outName)[0]), PtrUInt(Length(outName))), PChar('asm_demo.elf'#0));
   SchedSetPreempt(true);
-  tid := Elf64SpawnFromVfsWithArgs(elf64.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((ccName)[0]), PtrUInt(Length(ccName))), Int64(0), Int64(10), PChar('kernel'#0), 2141)), elf64.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((ccArgs)[0]), PtrUInt(Length(ccArgs))), Int64(0), Int64(26), PChar('kernel'#0), 2142)));
-  if not ((tid > 0)) then DelSafePanic(PChar('Failed to spawn delscc.elf v2 for asm_demo.dels'#0), PChar('kernel'#0), 2144);
+  tid := Elf64SpawnFromVfsWithArgs(elf64.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((ccName)[0]), PtrUInt(Length(ccName))), Int64(0), Int64(10), PChar('kernel'#0), 2154)), elf64.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((ccArgs)[0]), PtrUInt(Length(ccArgs))), Int64(0), Int64(26), PChar('kernel'#0), 2155)));
+  if not ((tid > 0)) then DelSafePanic(PChar('Failed to spawn delscc.elf v2 for asm_demo.dels'#0), PChar('kernel'#0), 2157);
   guard := 0;
   while ((SchedGetTaskState(tid) <> TASK_FINISHED) and (guard < 1600)) do
   begin
@@ -2317,14 +2368,14 @@ begin
     guard := (guard + 1);
   end;
   SchedSetPreempt(false);
-  if not ((SchedGetTaskState(tid) = TASK_FINISHED)) then DelSafePanic(PChar('delscc.elf v2 did not finish'#0), PChar('kernel'#0), 2153);
-  if not ((SchedGetTaskExitCode(tid) = 0)) then DelSafePanic(PChar('delscc.elf v2 failed to compile asm_demo.dels'#0), PChar('kernel'#0), 2154);
-  if not ((SchedReapFinished() = 1)) then DelSafePanic(PChar('SchedReapFinished did not reap delscc.elf v2'#0), PChar('kernel'#0), 2155);
-  nodeIdx := VfsFindBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((outName)[0]), PtrUInt(Length(outName))), Int64(0), Int64(12), PChar('kernel'#0), 2157)));
-  if not (((nodeIdx >= 0) and (VfsGetNodeSize(nodeIdx) >= 120))) then DelSafePanic(PChar('asm_demo.elf was not created'#0), PChar('kernel'#0), 2158);
+  if not ((SchedGetTaskState(tid) = TASK_FINISHED)) then DelSafePanic(PChar('delscc.elf v2 did not finish'#0), PChar('kernel'#0), 2166);
+  if not ((SchedGetTaskExitCode(tid) = 0)) then DelSafePanic(PChar('delscc.elf v2 failed to compile asm_demo.dels'#0), PChar('kernel'#0), 2167);
+  if not ((SchedReapFinished() = 1)) then DelSafePanic(PChar('SchedReapFinished did not reap delscc.elf v2'#0), PChar('kernel'#0), 2168);
+  nodeIdx := VfsFindBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((outName)[0]), PtrUInt(Length(outName))), Int64(0), Int64(12), PChar('kernel'#0), 2170)));
+  if not (((nodeIdx >= 0) and (VfsGetNodeSize(nodeIdx) >= 120))) then DelSafePanic(PChar('asm_demo.elf was not created'#0), PChar('kernel'#0), 2171);
   SchedSetPreempt(true);
-  tid := Elf64SpawnFromVfs(elf64.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((outName)[0]), PtrUInt(Length(outName))), Int64(0), Int64(12), PChar('kernel'#0), 2162)));
-  if not ((tid > 0)) then DelSafePanic(PChar('Failed to spawn asm_demo.elf'#0), PChar('kernel'#0), 2163);
+  tid := Elf64SpawnFromVfs(elf64.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((outName)[0]), PtrUInt(Length(outName))), Int64(0), Int64(12), PChar('kernel'#0), 2175)));
+  if not ((tid > 0)) then DelSafePanic(PChar('Failed to spawn asm_demo.elf'#0), PChar('kernel'#0), 2176);
   guard := 0;
   while ((SchedGetTaskState(tid) <> TASK_FINISHED) and (guard < 800)) do
   begin
@@ -2332,12 +2383,12 @@ begin
     guard := (guard + 1);
   end;
   SchedSetPreempt(false);
-  if not ((SchedGetTaskState(tid) = TASK_FINISHED)) then DelSafePanic(PChar('asm_demo.elf did not exit cleanly'#0), PChar('kernel'#0), 2172);
-  if not ((SchedGetTaskExitCode(tid) = 99)) then DelSafePanic(PChar('asm_demo.elf expected exit code 99'#0), PChar('kernel'#0), 2173);
-  if not ((SchedReapFinished() = 1)) then DelSafePanic(PChar('SchedReapFinished did not reap asm_demo.elf'#0), PChar('kernel'#0), 2174);
-  if not ((PmmGetFreeFrames() = freeBefore)) then DelSafePanic(PChar('PMM leak after Phase 31 self-test'#0), PChar('kernel'#0), 2175);
-  if not ((HeapGetUsedBytes() = heapBefore)) then DelSafePanic(PChar('Heap leak after Phase 31 self-test'#0), PChar('kernel'#0), 2176);
-  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((outName)[0]), PtrUInt(Length(outName))), Int64(0), Int64(12), PChar('kernel'#0), 2179)))) then DelSafePanic(PChar('Failed to remove asm_demo.elf'#0), PChar('kernel'#0), 2179);
+  if not ((SchedGetTaskState(tid) = TASK_FINISHED)) then DelSafePanic(PChar('asm_demo.elf did not exit cleanly'#0), PChar('kernel'#0), 2185);
+  if not ((SchedGetTaskExitCode(tid) = 99)) then DelSafePanic(PChar('asm_demo.elf expected exit code 99'#0), PChar('kernel'#0), 2186);
+  if not ((SchedReapFinished() = 1)) then DelSafePanic(PChar('SchedReapFinished did not reap asm_demo.elf'#0), PChar('kernel'#0), 2187);
+  if not ((PmmGetFreeFrames() = freeBefore)) then DelSafePanic(PChar('PMM leak after Phase 31 self-test'#0), PChar('kernel'#0), 2188);
+  if not ((HeapGetUsedBytes() = heapBefore)) then DelSafePanic(PChar('Heap leak after Phase 31 self-test'#0), PChar('kernel'#0), 2189);
+  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((outName)[0]), PtrUInt(Length(outName))), Int64(0), Int64(12), PChar('kernel'#0), 2192)))) then DelSafePanic(PChar('Failed to remove asm_demo.elf'#0), PChar('kernel'#0), 2192);
 end;
 
 procedure RunToolAndWait(const exeName: PChar; const exeLen: Int32; const argsStr: PChar; const argsLen: Int32; const expectedExit: Int32);
@@ -2352,8 +2403,8 @@ begin
   VfsFillTestName(DelSafeMakeSpan_UInt8(@((exeBuf)[0]), PtrUInt(Length(exeBuf))), exeName);
   VfsFillTestName(DelSafeMakeSpan_UInt8(@((argBuf)[0]), PtrUInt(Length(argBuf))), argsStr);
   SchedSetPreempt(true);
-  tid := Elf64SpawnFromVfsWithArgs(elf64.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((exeBuf)[0]), PtrUInt(Length(exeBuf))), Int64(0), Int64(exeLen), PChar('kernel'#0), 2193)), elf64.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((argBuf)[0]), PtrUInt(Length(argBuf))), Int64(0), Int64(argsLen), PChar('kernel'#0), 2194)));
-  if not ((tid > 0)) then DelSafePanic(PChar('Failed to spawn toolchain binary'#0), PChar('kernel'#0), 2196);
+  tid := Elf64SpawnFromVfsWithArgs(elf64.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((exeBuf)[0]), PtrUInt(Length(exeBuf))), Int64(0), Int64(exeLen), PChar('kernel'#0), 2206)), elf64.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((argBuf)[0]), PtrUInt(Length(argBuf))), Int64(0), Int64(argsLen), PChar('kernel'#0), 2207)));
+  if not ((tid > 0)) then DelSafePanic(PChar('Failed to spawn toolchain binary'#0), PChar('kernel'#0), 2209);
   guard := 0;
   while ((SchedGetTaskState(tid) <> TASK_FINISHED) and (guard < 1600)) do
   begin
@@ -2361,9 +2412,9 @@ begin
     guard := (guard + 1);
   end;
   SchedSetPreempt(false);
-  if not ((SchedGetTaskState(tid) = TASK_FINISHED)) then DelSafePanic(PChar('Toolchain binary did not finish'#0), PChar('kernel'#0), 2203);
-  if not ((SchedGetTaskExitCode(tid) = expectedExit)) then DelSafePanic(PChar('Toolchain binary unexpected exit code'#0), PChar('kernel'#0), 2204);
-  if not ((SchedReapFinished() = 1)) then DelSafePanic(PChar('SchedReapFinished failed for toolchain binary'#0), PChar('kernel'#0), 2205);
+  if not ((SchedGetTaskState(tid) = TASK_FINISHED)) then DelSafePanic(PChar('Toolchain binary did not finish'#0), PChar('kernel'#0), 2216);
+  if not ((SchedGetTaskExitCode(tid) = expectedExit)) then DelSafePanic(PChar('Toolchain binary unexpected exit code'#0), PChar('kernel'#0), 2217);
+  if not ((SchedReapFinished() = 1)) then DelSafePanic(PChar('SchedReapFinished failed for toolchain binary'#0), PChar('kernel'#0), 2218);
 end;
 
 procedure RunPhase32SelfTests();
@@ -2381,16 +2432,16 @@ begin
   RunToolAndWait(PChar('sasm.elf'#0), 8, PChar('math.s math.sobj'#0), 16, 0);
   RunToolAndWait(PChar('slink.elf'#0), 9, PChar('mix.sobj math.sobj mix.elf'#0), 26, 0);
   RunToolAndWait(PChar('mix.elf'#0), 7, PChar(#0), 0, 42);
-  if not ((PmmGetFreeFrames() = freeBefore)) then DelSafePanic(PChar('PMM leak after Phase 32 self-test'#0), PChar('kernel'#0), 2228);
-  if not ((HeapGetUsedBytes() = heapBefore)) then DelSafePanic(PChar('Heap leak after Phase 32 self-test'#0), PChar('kernel'#0), 2229);
+  if not ((PmmGetFreeFrames() = freeBefore)) then DelSafePanic(PChar('PMM leak after Phase 32 self-test'#0), PChar('kernel'#0), 2241);
+  if not ((HeapGetUsedBytes() = heapBefore)) then DelSafePanic(PChar('Heap leak after Phase 32 self-test'#0), PChar('kernel'#0), 2242);
   VfsFillTestName(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), PChar('hello_asm.elf'#0));
-  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(13), PChar('kernel'#0), 2233)))) then DelSafePanic(PChar('Failed to remove hello_asm.elf'#0), PChar('kernel'#0), 2233);
+  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(13), PChar('kernel'#0), 2246)))) then DelSafePanic(PChar('Failed to remove hello_asm.elf'#0), PChar('kernel'#0), 2246);
   VfsFillTestName(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), PChar('mix.sobj'#0));
-  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(8), PChar('kernel'#0), 2235)))) then DelSafePanic(PChar('Failed to remove mix.sobj'#0), PChar('kernel'#0), 2235);
+  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(8), PChar('kernel'#0), 2248)))) then DelSafePanic(PChar('Failed to remove mix.sobj'#0), PChar('kernel'#0), 2248);
   VfsFillTestName(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), PChar('math.sobj'#0));
-  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(9), PChar('kernel'#0), 2237)))) then DelSafePanic(PChar('Failed to remove math.sobj'#0), PChar('kernel'#0), 2237);
+  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(9), PChar('kernel'#0), 2250)))) then DelSafePanic(PChar('Failed to remove math.sobj'#0), PChar('kernel'#0), 2250);
   VfsFillTestName(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), PChar('mix.elf'#0));
-  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(7), PChar('kernel'#0), 2239)))) then DelSafePanic(PChar('Failed to remove mix.elf'#0), PChar('kernel'#0), 2239);
+  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(7), PChar('kernel'#0), 2252)))) then DelSafePanic(PChar('Failed to remove mix.elf'#0), PChar('kernel'#0), 2252);
 end;
 
 procedure RunPhase33SelfTests();
@@ -2402,7 +2453,7 @@ begin
   freeBefore := PmmGetFreeFrames();
   heapBefore := HeapGetUsedBytes();
   SpeakerBeep(440, 20);
-  if not ((((SpeakerGetLastFreq() = 440) and (SpeakerGetBeepCount() >= UInt64(1))) and (not SpeakerIsActive()))) then DelSafePanic(PChar('SpeakerBeep 440 Hz failed'#0), PChar('kernel'#0), 2253);
+  if not ((((SpeakerGetLastFreq() = 440) and (SpeakerGetBeepCount() >= UInt64(1))) and (not SpeakerIsActive()))) then DelSafePanic(PChar('SpeakerBeep 440 Hz failed'#0), PChar('kernel'#0), 2266);
   RunToolAndWait(PChar('snake.elf'#0), 9, PChar('--demo'#0), 6, 0);
   guard := 0;
   while (SpeakerIsActive() and (guard < 200)) do
@@ -2410,9 +2461,9 @@ begin
     HaltCpu();
     guard := (guard + 1);
   end;
-  if not ((((SpeakerGetBeepCount() >= UInt64(2)) and (SpeakerGetLastFreq() = 880)) and (not SpeakerIsActive()))) then DelSafePanic(PChar('Snake SYS_BEEP 880 Hz verification failed'#0), PChar('kernel'#0), 2263);
-  if not ((PmmGetFreeFrames() = freeBefore)) then DelSafePanic(PChar('PMM leak after Phase 33 self-test'#0), PChar('kernel'#0), 2265);
-  if not ((HeapGetUsedBytes() = heapBefore)) then DelSafePanic(PChar('Heap leak after Phase 33 self-test'#0), PChar('kernel'#0), 2266);
+  if not ((((SpeakerGetBeepCount() >= UInt64(2)) and (SpeakerGetLastFreq() = 880)) and (not SpeakerIsActive()))) then DelSafePanic(PChar('Snake SYS_BEEP 880 Hz verification failed'#0), PChar('kernel'#0), 2276);
+  if not ((PmmGetFreeFrames() = freeBefore)) then DelSafePanic(PChar('PMM leak after Phase 33 self-test'#0), PChar('kernel'#0), 2278);
+  if not ((HeapGetUsedBytes() = heapBefore)) then DelSafePanic(PChar('Heap leak after Phase 33 self-test'#0), PChar('kernel'#0), 2279);
   ConsoleClear();
 end;
 
@@ -2430,8 +2481,8 @@ begin
   FbSetDoubleBuffer(true);
   WmInit();
   wWeb := WmOpenApp(WM_APP_BROWSER);
-  if not (((wWeb >= 0) and (WmGetWindowCount() = 1))) then DelSafePanic(PChar('Failed to open Safira Web'#0), PChar('kernel'#0), 2284);
-  if not (((BrowserGetLineCount() >= 4) and BrowserGetTitleStartsWith(PChar('Safira Web'#0)))) then DelSafePanic(PChar('Browser about:safira home page failed'#0), PChar('kernel'#0), 2285);
+  if not (((wWeb >= 0) and (WmGetWindowCount() = 1))) then DelSafePanic(PChar('Failed to open Safira Web'#0), PChar('kernel'#0), 2297);
+  if not (((BrowserGetLineCount() >= 4) and BrowserGetTitleStartsWith(PChar('Safira Web'#0)))) then DelSafePanic(PChar('Browser about:safira home page failed'#0), PChar('kernel'#0), 2298);
   htmlLen := 0;
   // unsafe block
   begin
@@ -2440,23 +2491,23 @@ begin
     WriteSrcChunk(DelSafeMakeSpan_UInt8(@((htmlBuf)[0]), PtrUInt(Length(htmlBuf))), (@htmlLen), PChar('<body><h1>Hello v4.0</h1><p>TCP &amp; HTTP OK</p></body></html>'#0));
     BrowserLoadHtmlBuffer(PtrUInt((@htmlBuf[0])), htmlLen);
   end;
-  if not (BrowserGetTitleStartsWith(PChar('Safira Test'#0))) then DelSafePanic(PChar('Browser <title> parsing failed'#0), PChar('kernel'#0), 2296);
-  if not (BrowserContainsText(PChar('Hello v4.0'#0))) then DelSafePanic(PChar('Browser <h1> text rendering failed'#0), PChar('kernel'#0), 2297);
-  if not (BrowserContainsText(PChar('TCP & HTTP OK'#0))) then DelSafePanic(PChar('Browser &amp; entity decoding failed'#0), PChar('kernel'#0), 2298);
+  if not (BrowserGetTitleStartsWith(PChar('Safira Test'#0))) then DelSafePanic(PChar('Browser <title> parsing failed'#0), PChar('kernel'#0), 2309);
+  if not (BrowserContainsText(PChar('Hello v4.0'#0))) then DelSafePanic(PChar('Browser <h1> text rendering failed'#0), PChar('kernel'#0), 2310);
+  if not (BrowserContainsText(PChar('TCP & HTTP OK'#0))) then DelSafePanic(PChar('Browser &amp; entity decoding failed'#0), PChar('kernel'#0), 2311);
   WmRenderFrame();
   WmHandleMouseEvent(492, 60, MOUSE_BTN_LEFT);
   WmHandleMouseEvent(492, 60, 0);
-  if not (BrowserGetTitleStartsWith(PChar('Safira Web'#0))) then DelSafePanic(PChar('Browser [Home] button failed'#0), PChar('kernel'#0), 2304);
+  if not (BrowserGetTitleStartsWith(PChar('Safira Web'#0))) then DelSafePanic(PChar('Browser [Home] button failed'#0), PChar('kernel'#0), 2317);
   SettingsInit();
   SettingsSetBootGui(true);
-  if not (SettingsSaveConfig()) then DelSafePanic(PChar('Failed to save boot_gui=1'#0), PChar('kernel'#0), 2309);
+  if not (SettingsSaveConfig()) then DelSafePanic(PChar('Failed to save boot_gui=1'#0), PChar('kernel'#0), 2322);
   SettingsInit();
-  if not ((not SettingsIsBootGuiEnabled())) then DelSafePanic(PChar('Failed to reset boot_gui default'#0), PChar('kernel'#0), 2311);
-  if not ((SettingsLoadConfig() and SettingsIsBootGuiEnabled())) then DelSafePanic(PChar('SettingsLoadConfig did not restore boot_gui=1'#0), PChar('kernel'#0), 2312);
+  if not ((not SettingsIsBootGuiEnabled())) then DelSafePanic(PChar('Failed to reset boot_gui default'#0), PChar('kernel'#0), 2324);
+  if not ((SettingsLoadConfig() and SettingsIsBootGuiEnabled())) then DelSafePanic(PChar('SettingsLoadConfig did not restore boot_gui=1'#0), PChar('kernel'#0), 2325);
   VfsFillTestName(DelSafeMakeSpan_UInt8(@((cfgPath)[0]), PtrUInt(Length(cfgPath))), PChar('sys/config.ini'#0));
   VfsFillTestName(DelSafeMakeSpan_UInt8(@((sysDir)[0]), PtrUInt(Length(sysDir))), PChar('sys'#0));
-  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((cfgPath)[0]), PtrUInt(Length(cfgPath))), Int64(0), Int64(14), PChar('kernel'#0), 2318)))) then DelSafePanic(PChar('Failed to remove sys/config.ini'#0), PChar('kernel'#0), 2318);
-  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((sysDir)[0]), PtrUInt(Length(sysDir))), Int64(0), Int64(3), PChar('kernel'#0), 2319)))) then DelSafePanic(PChar('Failed to remove empty sys dir'#0), PChar('kernel'#0), 2319);
+  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((cfgPath)[0]), PtrUInt(Length(cfgPath))), Int64(0), Int64(14), PChar('kernel'#0), 2331)))) then DelSafePanic(PChar('Failed to remove sys/config.ini'#0), PChar('kernel'#0), 2331);
+  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((sysDir)[0]), PtrUInt(Length(sysDir))), Int64(0), Int64(3), PChar('kernel'#0), 2332)))) then DelSafePanic(PChar('Failed to remove empty sys dir'#0), PChar('kernel'#0), 2332);
   SettingsInit();
   FbSetDoubleBuffer(false);
   ConsoleClear();
@@ -2470,26 +2521,26 @@ begin
   FbSetDoubleBuffer(true);
   WmInit();
   wImg := WmOpenApp(WM_APP_IMGVIEW);
-  if not ((((((wImg >= 0) and (ImgViewGetWidth() = 32)) and (ImgViewGetHeight() = 32)) and (ImgViewGetFormat() = IMG_FMT_BMP24)) and (ImgViewGetPixel(16, 16) <> $000B1B34))) then DelSafePanic(PChar('Image Viewer failed to decode logo.bmp'#0), PChar('kernel'#0), 2336);
+  if not ((((((wImg >= 0) and (ImgViewGetWidth() = 32)) and (ImgViewGetHeight() = 32)) and (ImgViewGetFormat() = IMG_FMT_BMP24)) and (ImgViewGetPixel(16, 16) <> $000B1B34))) then DelSafePanic(PChar('Image Viewer failed to decode logo.bmp'#0), PChar('kernel'#0), 2349);
   WmHandleMouseEvent(234, 76, MOUSE_BTN_LEFT);
   WmHandleMouseEvent(234, 76, 0);
-  if not ((((ImgViewGetWidth() = 16) and (ImgViewGetHeight() = 16)) and (ImgViewGetFormat() = IMG_FMT_PPM6))) then DelSafePanic(PChar('Image Viewer failed to decode pattern.ppm'#0), PChar('kernel'#0), 2343);
+  if not ((((ImgViewGetWidth() = 16) and (ImgViewGetHeight() = 16)) and (ImgViewGetFormat() = IMG_FMT_PPM6))) then DelSafePanic(PChar('Image Viewer failed to decode pattern.ppm'#0), PChar('kernel'#0), 2356);
   WmHandleMouseEvent(426, 76, MOUSE_BTN_LEFT);
   WmHandleMouseEvent(426, 76, 0);
-  if not ((ImgViewGetZoom() = 2)) then DelSafePanic(PChar('Image Viewer 2x zoom failed'#0), PChar('kernel'#0), 2349);
+  if not ((ImgViewGetZoom() = 2)) then DelSafePanic(PChar('Image Viewer 2x zoom failed'#0), PChar('kernel'#0), 2362);
   WmRenderFrame();
   wPl := WmOpenApp(WM_APP_PLAYER);
-  if not (((wPl >= 0) and (PlayerGetNoteCount() = 12))) then DelSafePanic(PChar('Music Player failed to load safira.mel'#0), PChar('kernel'#0), 2354);
+  if not (((wPl >= 0) and (PlayerGetNoteCount() = 12))) then DelSafePanic(PChar('Music Player failed to load safira.mel'#0), PChar('kernel'#0), 2367);
   WmHandleMouseEvent(148, 114, MOUSE_BTN_LEFT);
   WmHandleMouseEvent(148, 114, 0);
-  if not (((PlayerGetState() = PLAYER_PLAYING) and (PlayerGetCurFreq() = 524))) then DelSafePanic(PChar('Music Player [Play] failed'#0), PChar('kernel'#0), 2359);
+  if not (((PlayerGetState() = PLAYER_PLAYING) and (PlayerGetCurFreq() = 524))) then DelSafePanic(PChar('Music Player [Play] failed'#0), PChar('kernel'#0), 2372);
   WmRenderFrame();
   WmHandleMouseEvent(276, 114, MOUSE_BTN_LEFT);
   WmHandleMouseEvent(276, 114, 0);
-  if not (((PlayerGetState() = PLAYER_STOPPED) and (not SpeakerIsActive()))) then DelSafePanic(PChar('Music Player [Stop] failed'#0), PChar('kernel'#0), 2366);
+  if not (((PlayerGetState() = PLAYER_STOPPED) and (not SpeakerIsActive()))) then DelSafePanic(PChar('Music Player [Stop] failed'#0), PChar('kernel'#0), 2379);
   WmHandleMouseEvent(458, 114, MOUSE_BTN_LEFT);
   WmHandleMouseEvent(458, 114, 0);
-  if not ((PlayerGetNoteCount() = 8)) then DelSafePanic(PChar('Music Player failed to load scale.mel'#0), PChar('kernel'#0), 2372);
+  if not ((PlayerGetNoteCount() = 8)) then DelSafePanic(PChar('Music Player failed to load scale.mel'#0), PChar('kernel'#0), 2385);
   FbSetDoubleBuffer(false);
   ConsoleClear();
 end;
@@ -2503,37 +2554,37 @@ var
   wPl: Int32;
 begin
   FillChar(wavPath, SizeOf(wavPath), 0);
-  if not (Ac97VerifyLayout()) then DelSafePanic(PChar('Invalid Ac97BdlEntry layout'#0), PChar('kernel'#0), 2387);
-  if not (Ac97IsPresent()) then DelSafePanic(PChar('Intel AC97 PCI audio controller not detected'#0), PChar('kernel'#0), 2388);
-  if not (((Ac97GetNambar() <> 0) and (Ac97GetNabmbar() <> 0))) then DelSafePanic(PChar('AC97 BAR0/BAR1 must be non-zero'#0), PChar('kernel'#0), 2389);
+  if not (Ac97VerifyLayout()) then DelSafePanic(PChar('Invalid Ac97BdlEntry layout'#0), PChar('kernel'#0), 2400);
+  if not (Ac97IsPresent()) then DelSafePanic(PChar('Intel AC97 PCI audio controller not detected'#0), PChar('kernel'#0), 2401);
+  if not (((Ac97GetNambar() <> 0) and (Ac97GetNabmbar() <> 0))) then DelSafePanic(PChar('AC97 BAR0/BAR1 must be non-zero'#0), PChar('kernel'#0), 2402);
   VfsFillTestName(DelSafeMakeSpan_UInt8(@((wavPath)[0]), PtrUInt(Length(wavPath))), PChar('chime.wav'#0));
-  nodeIdx := VfsFindBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((wavPath)[0]), PtrUInt(Length(wavPath))), Int64(0), Int64(9), PChar('kernel'#0), 2393)));
-  if not (((nodeIdx >= 0) and (not VfsIsDir(nodeIdx)))) then DelSafePanic(PChar('chime.wav missing from InitRD'#0), PChar('kernel'#0), 2394);
+  nodeIdx := VfsFindBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((wavPath)[0]), PtrUInt(Length(wavPath))), Int64(0), Int64(9), PChar('kernel'#0), 2406)));
+  if not (((nodeIdx >= 0) and (not VfsIsDir(nodeIdx)))) then DelSafePanic(PChar('chime.wav missing from InitRD'#0), PChar('kernel'#0), 2407);
   fSize := VfsGetNodeSize(nodeIdx);
-  if not (((fSize >= 44) and (fSize <= 32768))) then DelSafePanic(PChar('Unexpected chime.wav size'#0), PChar('kernel'#0), 2396);
+  if not (((fSize >= 44) and (fSize <= 32768))) then DelSafePanic(PChar('Unexpected chime.wav size'#0), PChar('kernel'#0), 2409);
   // unsafe block
   begin
     got := VfsRead(nodeIdx, 0, PUInt8(PtrUInt(PtrUInt((@KernelWavTestBuf[0])))), fSize);
-    if not ((got = fSize)) then DelSafePanic(PChar('Failed to read chime.wav'#0), PChar('kernel'#0), 2399);
-    if not (Ac97PlayWavBuffer(PtrUInt((@KernelWavTestBuf[0])), Int32(got))) then DelSafePanic(PChar('Ac97PlayWavBuffer failed for chime.wav'#0), PChar('kernel'#0), 2400);
+    if not ((got = fSize)) then DelSafePanic(PChar('Failed to read chime.wav'#0), PChar('kernel'#0), 2412);
+    if not (Ac97PlayWavBuffer(PtrUInt((@KernelWavTestBuf[0])), Int32(got))) then DelSafePanic(PChar('Ac97PlayWavBuffer failed for chime.wav'#0), PChar('kernel'#0), 2413);
   end;
-  if not ((((Ac97GetPlayCount() >= 1) and (Ac97GetSampleRate() = 22050)) and (Ac97GetLastSamples() = 16000))) then DelSafePanic(PChar('AC97 WAV playback metrics mismatch'#0), PChar('kernel'#0), 2403);
+  if not ((((Ac97GetPlayCount() >= 1) and (Ac97GetSampleRate() = 22050)) and (Ac97GetLastSamples() = 16000))) then DelSafePanic(PChar('AC97 WAV playback metrics mismatch'#0), PChar('kernel'#0), 2416);
   Ac97Stop();
-  if not ((not Ac97IsPlaying())) then DelSafePanic(PChar('Ac97Stop did not halt playback'#0), PChar('kernel'#0), 2406);
+  if not ((not Ac97IsPlaying())) then DelSafePanic(PChar('Ac97Stop did not halt playback'#0), PChar('kernel'#0), 2419);
   FbSetDoubleBuffer(true);
   WmInit();
   wPl := WmOpenApp(WM_APP_PLAYER);
-  if not ((wPl >= 0)) then DelSafePanic(PChar('Failed to open Music Player for WAV test'#0), PChar('kernel'#0), 2412);
+  if not ((wPl >= 0)) then DelSafePanic(PChar('Failed to open Music Player for WAV test'#0), PChar('kernel'#0), 2425);
   WmHandleMouseEvent(556, 114, MOUSE_BTN_LEFT);
   WmHandleMouseEvent(556, 114, 0);
-  if not ((PlayerGetMode() = PLAYER_MODE_WAV)) then DelSafePanic(PChar('Music Player failed to switch to WAV mode'#0), PChar('kernel'#0), 2417);
+  if not ((PlayerGetMode() = PLAYER_MODE_WAV)) then DelSafePanic(PChar('Music Player failed to switch to WAV mode'#0), PChar('kernel'#0), 2430);
   WmHandleMouseEvent(148, 114, MOUSE_BTN_LEFT);
   WmHandleMouseEvent(148, 114, 0);
-  if not (((PlayerGetState() = PLAYER_PLAYING) and (Ac97GetPlayCount() >= 2))) then DelSafePanic(PChar('Music Player WAV [Play] failed'#0), PChar('kernel'#0), 2422);
+  if not (((PlayerGetState() = PLAYER_PLAYING) and (Ac97GetPlayCount() >= 2))) then DelSafePanic(PChar('Music Player WAV [Play] failed'#0), PChar('kernel'#0), 2435);
   WmRenderFrame();
   WmHandleMouseEvent(276, 114, MOUSE_BTN_LEFT);
   WmHandleMouseEvent(276, 114, 0);
-  if not (((PlayerGetState() = PLAYER_STOPPED) and (not Ac97IsPlaying()))) then DelSafePanic(PChar('Music Player WAV [Stop] failed'#0), PChar('kernel'#0), 2429);
+  if not (((PlayerGetState() = PLAYER_STOPPED) and (not Ac97IsPlaying()))) then DelSafePanic(PChar('Music Player WAV [Stop] failed'#0), PChar('kernel'#0), 2442);
   FbSetDoubleBuffer(false);
   ConsoleClear();
 end;
@@ -2560,8 +2611,8 @@ begin
   VfsFillTestName(DelSafeMakeSpan_UInt8(@((ccArgs)[0]), PtrUInt(Length(ccArgs))), PChar('vfs_demo.dels vfs_demo.elf'#0));
   VfsFillTestName(DelSafeMakeSpan_UInt8(@((outName)[0]), PtrUInt(Length(outName))), PChar('vfs_demo.elf'#0));
   SchedSetPreempt(true);
-  tid := Elf64SpawnFromVfsWithArgs(elf64.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((ccName)[0]), PtrUInt(Length(ccName))), Int64(0), Int64(10), PChar('kernel'#0), 2457)), elf64.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((ccArgs)[0]), PtrUInt(Length(ccArgs))), Int64(0), Int64(26), PChar('kernel'#0), 2458)));
-  if not ((tid > 0)) then DelSafePanic(PChar('Failed to spawn delscc.elf v3 for vfs_demo.dels'#0), PChar('kernel'#0), 2460);
+  tid := Elf64SpawnFromVfsWithArgs(elf64.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((ccName)[0]), PtrUInt(Length(ccName))), Int64(0), Int64(10), PChar('kernel'#0), 2470)), elf64.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((ccArgs)[0]), PtrUInt(Length(ccArgs))), Int64(0), Int64(26), PChar('kernel'#0), 2471)));
+  if not ((tid > 0)) then DelSafePanic(PChar('Failed to spawn delscc.elf v3 for vfs_demo.dels'#0), PChar('kernel'#0), 2473);
   guard := 0;
   while ((SchedGetTaskState(tid) <> TASK_FINISHED) and (guard < 2400)) do
   begin
@@ -2569,14 +2620,14 @@ begin
     guard := (guard + 1);
   end;
   SchedSetPreempt(false);
-  if not ((SchedGetTaskState(tid) = TASK_FINISHED)) then DelSafePanic(PChar('delscc.elf v3 did not finish'#0), PChar('kernel'#0), 2469);
-  if not ((SchedGetTaskExitCode(tid) = 0)) then DelSafePanic(PChar('delscc.elf v3 failed to compile vfs_demo.dels'#0), PChar('kernel'#0), 2470);
-  if not ((SchedReapFinished() = 1)) then DelSafePanic(PChar('SchedReapFinished did not reap delscc.elf v3'#0), PChar('kernel'#0), 2471);
-  nodeIdx := VfsFindBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((outName)[0]), PtrUInt(Length(outName))), Int64(0), Int64(12), PChar('kernel'#0), 2473)));
-  if not (((nodeIdx >= 0) and (VfsGetNodeSize(nodeIdx) >= 120))) then DelSafePanic(PChar('vfs_demo.elf was not created'#0), PChar('kernel'#0), 2474);
+  if not ((SchedGetTaskState(tid) = TASK_FINISHED)) then DelSafePanic(PChar('delscc.elf v3 did not finish'#0), PChar('kernel'#0), 2482);
+  if not ((SchedGetTaskExitCode(tid) = 0)) then DelSafePanic(PChar('delscc.elf v3 failed to compile vfs_demo.dels'#0), PChar('kernel'#0), 2483);
+  if not ((SchedReapFinished() = 1)) then DelSafePanic(PChar('SchedReapFinished did not reap delscc.elf v3'#0), PChar('kernel'#0), 2484);
+  nodeIdx := VfsFindBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((outName)[0]), PtrUInt(Length(outName))), Int64(0), Int64(12), PChar('kernel'#0), 2486)));
+  if not (((nodeIdx >= 0) and (VfsGetNodeSize(nodeIdx) >= 120))) then DelSafePanic(PChar('vfs_demo.elf was not created'#0), PChar('kernel'#0), 2487);
   SchedSetPreempt(true);
-  tid := Elf64SpawnFromVfs(elf64.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((outName)[0]), PtrUInt(Length(outName))), Int64(0), Int64(12), PChar('kernel'#0), 2478)));
-  if not ((tid > 0)) then DelSafePanic(PChar('Failed to spawn vfs_demo.elf'#0), PChar('kernel'#0), 2479);
+  tid := Elf64SpawnFromVfs(elf64.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((outName)[0]), PtrUInt(Length(outName))), Int64(0), Int64(12), PChar('kernel'#0), 2491)));
+  if not ((tid > 0)) then DelSafePanic(PChar('Failed to spawn vfs_demo.elf'#0), PChar('kernel'#0), 2492);
   guard := 0;
   while ((SchedGetTaskState(tid) <> TASK_FINISHED) and (guard < 1200)) do
   begin
@@ -2584,15 +2635,15 @@ begin
     guard := (guard + 1);
   end;
   SchedSetPreempt(false);
-  if not ((SchedGetTaskState(tid) = TASK_FINISHED)) then DelSafePanic(PChar('vfs_demo.elf did not exit cleanly'#0), PChar('kernel'#0), 2488);
-  if not ((SchedGetTaskExitCode(tid) = 37)) then DelSafePanic(PChar('vfs_demo.elf expected exit code 37'#0), PChar('kernel'#0), 2489);
-  if not ((SchedReapFinished() = 1)) then DelSafePanic(PChar('SchedReapFinished did not reap vfs_demo.elf'#0), PChar('kernel'#0), 2490);
+  if not ((SchedGetTaskState(tid) = TASK_FINISHED)) then DelSafePanic(PChar('vfs_demo.elf did not exit cleanly'#0), PChar('kernel'#0), 2501);
+  if not ((SchedGetTaskExitCode(tid) = 37)) then DelSafePanic(PChar('vfs_demo.elf expected exit code 37'#0), PChar('kernel'#0), 2502);
+  if not ((SchedReapFinished() = 1)) then DelSafePanic(PChar('SchedReapFinished did not reap vfs_demo.elf'#0), PChar('kernel'#0), 2503);
   VfsFillTestName(DelSafeMakeSpan_UInt8(@((pFile)[0]), PtrUInt(Length(pFile))), PChar('p37lab/b.txt'#0));
   VfsFillTestName(DelSafeMakeSpan_UInt8(@((pDir)[0]), PtrUInt(Length(pDir))), PChar('p37lab'#0));
-  if not ((VfsFindBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pFile)[0]), PtrUInt(Length(pFile))), Int64(0), Int64(12), PChar('kernel'#0), 2495))) < 0)) then DelSafePanic(PChar('p37lab/b.txt was not unlinked'#0), PChar('kernel'#0), 2495);
-  if not ((VfsFindBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pDir)[0]), PtrUInt(Length(pDir))), Int64(0), Int64(6), PChar('kernel'#0), 2496))) < 0)) then DelSafePanic(PChar('p37lab was not removed'#0), PChar('kernel'#0), 2496);
-  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((outName)[0]), PtrUInt(Length(outName))), Int64(0), Int64(12), PChar('kernel'#0), 2497)))) then DelSafePanic(PChar('Failed to remove vfs_demo.elf'#0), PChar('kernel'#0), 2497);
-  if not ((PmmGetFreeFrames() = freeBefore)) then DelSafePanic(PChar('PMM leak after Phase 37 self-test'#0), PChar('kernel'#0), 2498);
+  if not ((VfsFindBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pFile)[0]), PtrUInt(Length(pFile))), Int64(0), Int64(12), PChar('kernel'#0), 2508))) < 0)) then DelSafePanic(PChar('p37lab/b.txt was not unlinked'#0), PChar('kernel'#0), 2508);
+  if not ((VfsFindBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pDir)[0]), PtrUInt(Length(pDir))), Int64(0), Int64(6), PChar('kernel'#0), 2509))) < 0)) then DelSafePanic(PChar('p37lab was not removed'#0), PChar('kernel'#0), 2509);
+  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((outName)[0]), PtrUInt(Length(outName))), Int64(0), Int64(12), PChar('kernel'#0), 2510)))) then DelSafePanic(PChar('Failed to remove vfs_demo.elf'#0), PChar('kernel'#0), 2510);
+  if not ((PmmGetFreeFrames() = freeBefore)) then DelSafePanic(PChar('PMM leak after Phase 37 self-test'#0), PChar('kernel'#0), 2511);
 end;
 
 procedure RunPhase38SelfTests();
@@ -2610,15 +2661,15 @@ begin
   FillChar(ccArgs, SizeOf(ccArgs), 0);
   FillChar(outName, SizeOf(outName), 0);
   FillChar(fwArgs, SizeOf(fwArgs), 0);
-  if not (FwVerifyLayouts()) then DelSafePanic(PChar('Invalid firewall record layouts'#0), PChar('kernel'#0), 2512);
+  if not (FwVerifyLayouts()) then DelSafePanic(PChar('Invalid firewall record layouts'#0), PChar('kernel'#0), 2525);
   freeBefore := PmmGetFreeFrames();
   VfsFillTestName(DelSafeMakeSpan_UInt8(@((ccName)[0]), PtrUInt(Length(ccName))), PChar('delscc.elf'#0));
   VfsFillTestName(DelSafeMakeSpan_UInt8(@((ccArgs)[0]), PtrUInt(Length(ccArgs))), PChar('safira_fw.dels safira_fw.elf'#0));
   VfsFillTestName(DelSafeMakeSpan_UInt8(@((outName)[0]), PtrUInt(Length(outName))), PChar('safira_fw.elf'#0));
   VfsFillTestName(DelSafeMakeSpan_UInt8(@((fwArgs)[0]), PtrUInt(Length(fwArgs))), PChar('--test'#0));
   SchedSetPreempt(true);
-  tid := Elf64SpawnFromVfsWithArgs(elf64.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((ccName)[0]), PtrUInt(Length(ccName))), Int64(0), Int64(10), PChar('kernel'#0), 2523)), elf64.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((ccArgs)[0]), PtrUInt(Length(ccArgs))), Int64(0), Int64(28), PChar('kernel'#0), 2524)));
-  if not ((tid > 0)) then DelSafePanic(PChar('Failed to spawn delscc.elf for safira_fw.dels'#0), PChar('kernel'#0), 2526);
+  tid := Elf64SpawnFromVfsWithArgs(elf64.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((ccName)[0]), PtrUInt(Length(ccName))), Int64(0), Int64(10), PChar('kernel'#0), 2536)), elf64.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((ccArgs)[0]), PtrUInt(Length(ccArgs))), Int64(0), Int64(28), PChar('kernel'#0), 2537)));
+  if not ((tid > 0)) then DelSafePanic(PChar('Failed to spawn delscc.elf for safira_fw.dels'#0), PChar('kernel'#0), 2539);
   guard := 0;
   while ((SchedGetTaskState(tid) <> TASK_FINISHED) and (guard < 2400)) do
   begin
@@ -2626,14 +2677,14 @@ begin
     guard := (guard + 1);
   end;
   SchedSetPreempt(false);
-  if not ((SchedGetTaskState(tid) = TASK_FINISHED)) then DelSafePanic(PChar('delscc.elf did not finish compiling safira_fw.dels'#0), PChar('kernel'#0), 2535);
-  if not ((SchedGetTaskExitCode(tid) = 0)) then DelSafePanic(PChar('delscc.elf failed to compile safira_fw.dels'#0), PChar('kernel'#0), 2536);
-  if not ((SchedReapFinished() = 1)) then DelSafePanic(PChar('SchedReapFinished did not reap delscc.elf'#0), PChar('kernel'#0), 2537);
-  nodeIdx := VfsFindBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((outName)[0]), PtrUInt(Length(outName))), Int64(0), Int64(13), PChar('kernel'#0), 2539)));
-  if not (((nodeIdx >= 0) and (VfsGetNodeSize(nodeIdx) >= 120))) then DelSafePanic(PChar('safira_fw.elf was not created'#0), PChar('kernel'#0), 2540);
+  if not ((SchedGetTaskState(tid) = TASK_FINISHED)) then DelSafePanic(PChar('delscc.elf did not finish compiling safira_fw.dels'#0), PChar('kernel'#0), 2548);
+  if not ((SchedGetTaskExitCode(tid) = 0)) then DelSafePanic(PChar('delscc.elf failed to compile safira_fw.dels'#0), PChar('kernel'#0), 2549);
+  if not ((SchedReapFinished() = 1)) then DelSafePanic(PChar('SchedReapFinished did not reap delscc.elf'#0), PChar('kernel'#0), 2550);
+  nodeIdx := VfsFindBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((outName)[0]), PtrUInt(Length(outName))), Int64(0), Int64(13), PChar('kernel'#0), 2552)));
+  if not (((nodeIdx >= 0) and (VfsGetNodeSize(nodeIdx) >= 120))) then DelSafePanic(PChar('safira_fw.elf was not created'#0), PChar('kernel'#0), 2553);
   SchedSetPreempt(true);
-  tid := Elf64SpawnFromVfsWithArgs(elf64.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((outName)[0]), PtrUInt(Length(outName))), Int64(0), Int64(13), PChar('kernel'#0), 2545)), elf64.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((fwArgs)[0]), PtrUInt(Length(fwArgs))), Int64(0), Int64(6), PChar('kernel'#0), 2546)));
-  if not ((tid > 0)) then DelSafePanic(PChar('Failed to spawn safira_fw.elf'#0), PChar('kernel'#0), 2548);
+  tid := Elf64SpawnFromVfsWithArgs(elf64.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((outName)[0]), PtrUInt(Length(outName))), Int64(0), Int64(13), PChar('kernel'#0), 2558)), elf64.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((fwArgs)[0]), PtrUInt(Length(fwArgs))), Int64(0), Int64(6), PChar('kernel'#0), 2559)));
+  if not ((tid > 0)) then DelSafePanic(PChar('Failed to spawn safira_fw.elf'#0), PChar('kernel'#0), 2561);
   guard := 0;
   while ((SchedGetTaskState(tid) <> TASK_FINISHED) and (guard < 2400)) do
   begin
@@ -2641,14 +2692,14 @@ begin
     guard := (guard + 1);
   end;
   SchedSetPreempt(false);
-  if not ((SchedGetTaskState(tid) = TASK_FINISHED)) then DelSafePanic(PChar('safira_fw.elf did not exit cleanly'#0), PChar('kernel'#0), 2557);
-  if not ((SchedGetTaskExitCode(tid) = 38)) then DelSafePanic(PChar('safira_fw.elf expected exit code 38'#0), PChar('kernel'#0), 2558);
-  if not ((SchedReapFinished() = 1)) then DelSafePanic(PChar('SchedReapFinished did not reap safira_fw.elf'#0), PChar('kernel'#0), 2559);
-  if not ((FwGetRuleCount() = 0)) then DelSafePanic(PChar('Firewall rules were not cleared'#0), PChar('kernel'#0), 2562);
-  if not ((FwGetDroppedPackets() >= UInt64(2))) then DelSafePanic(PChar('Firewall did not drop expected ICMP/TCP packets'#0), PChar('kernel'#0), 2563);
-  if not ((FwGetAllowedPackets() >= UInt64(2))) then DelSafePanic(PChar('Firewall did not count allowed packets'#0), PChar('kernel'#0), 2564);
-  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((outName)[0]), PtrUInt(Length(outName))), Int64(0), Int64(13), PChar('kernel'#0), 2565)))) then DelSafePanic(PChar('Failed to remove safira_fw.elf'#0), PChar('kernel'#0), 2565);
-  if not ((PmmGetFreeFrames() = freeBefore)) then DelSafePanic(PChar('PMM leak after Phase 38 self-test'#0), PChar('kernel'#0), 2566);
+  if not ((SchedGetTaskState(tid) = TASK_FINISHED)) then DelSafePanic(PChar('safira_fw.elf did not exit cleanly'#0), PChar('kernel'#0), 2570);
+  if not ((SchedGetTaskExitCode(tid) = 38)) then DelSafePanic(PChar('safira_fw.elf expected exit code 38'#0), PChar('kernel'#0), 2571);
+  if not ((SchedReapFinished() = 1)) then DelSafePanic(PChar('SchedReapFinished did not reap safira_fw.elf'#0), PChar('kernel'#0), 2572);
+  if not ((FwGetRuleCount() = 0)) then DelSafePanic(PChar('Firewall rules were not cleared'#0), PChar('kernel'#0), 2575);
+  if not ((FwGetDroppedPackets() >= UInt64(2))) then DelSafePanic(PChar('Firewall did not drop expected ICMP/TCP packets'#0), PChar('kernel'#0), 2576);
+  if not ((FwGetAllowedPackets() >= UInt64(2))) then DelSafePanic(PChar('Firewall did not count allowed packets'#0), PChar('kernel'#0), 2577);
+  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((outName)[0]), PtrUInt(Length(outName))), Int64(0), Int64(13), PChar('kernel'#0), 2578)))) then DelSafePanic(PChar('Failed to remove safira_fw.elf'#0), PChar('kernel'#0), 2578);
+  if not ((PmmGetFreeFrames() = freeBefore)) then DelSafePanic(PChar('PMM leak after Phase 38 self-test'#0), PChar('kernel'#0), 2579);
 end;
 
 procedure RunPhase39SelfTests();
@@ -2674,8 +2725,8 @@ begin
   VfsFillTestName(DelSafeMakeSpan_UInt8(@((outName)[0]), PtrUInt(Length(outName))), PChar('safira_web.elf'#0));
   VfsFillTestName(DelSafeMakeSpan_UInt8(@((webArgs)[0]), PtrUInt(Length(webArgs))), PChar('--demo'#0));
   SchedSetPreempt(true);
-  tid := Elf64SpawnFromVfsWithArgs(elf64.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((ccName)[0]), PtrUInt(Length(ccName))), Int64(0), Int64(10), PChar('kernel'#0), 2592)), elf64.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((ccArgs)[0]), PtrUInt(Length(ccArgs))), Int64(0), Int64(30), PChar('kernel'#0), 2593)));
-  if not ((tid > 0)) then DelSafePanic(PChar('Failed to spawn delscc.elf for safira_web.dels'#0), PChar('kernel'#0), 2595);
+  tid := Elf64SpawnFromVfsWithArgs(elf64.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((ccName)[0]), PtrUInt(Length(ccName))), Int64(0), Int64(10), PChar('kernel'#0), 2605)), elf64.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((ccArgs)[0]), PtrUInt(Length(ccArgs))), Int64(0), Int64(30), PChar('kernel'#0), 2606)));
+  if not ((tid > 0)) then DelSafePanic(PChar('Failed to spawn delscc.elf for safira_web.dels'#0), PChar('kernel'#0), 2608);
   guard := 0;
   while ((SchedGetTaskState(tid) <> TASK_FINISHED) and (guard < 2400)) do
   begin
@@ -2683,14 +2734,14 @@ begin
     guard := (guard + 1);
   end;
   SchedSetPreempt(false);
-  if not ((SchedGetTaskState(tid) = TASK_FINISHED)) then DelSafePanic(PChar('delscc.elf did not finish compiling safira_web.dels'#0), PChar('kernel'#0), 2604);
-  if not ((SchedGetTaskExitCode(tid) = 0)) then DelSafePanic(PChar('delscc.elf failed to compile safira_web.dels'#0), PChar('kernel'#0), 2605);
-  if not ((SchedReapFinished() = 1)) then DelSafePanic(PChar('SchedReapFinished did not reap delscc.elf'#0), PChar('kernel'#0), 2606);
-  nodeIdx := VfsFindBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((outName)[0]), PtrUInt(Length(outName))), Int64(0), Int64(14), PChar('kernel'#0), 2608)));
-  if not (((nodeIdx >= 0) and (VfsGetNodeSize(nodeIdx) >= 120))) then DelSafePanic(PChar('safira_web.elf was not created'#0), PChar('kernel'#0), 2609);
+  if not ((SchedGetTaskState(tid) = TASK_FINISHED)) then DelSafePanic(PChar('delscc.elf did not finish compiling safira_web.dels'#0), PChar('kernel'#0), 2617);
+  if not ((SchedGetTaskExitCode(tid) = 0)) then DelSafePanic(PChar('delscc.elf failed to compile safira_web.dels'#0), PChar('kernel'#0), 2618);
+  if not ((SchedReapFinished() = 1)) then DelSafePanic(PChar('SchedReapFinished did not reap delscc.elf'#0), PChar('kernel'#0), 2619);
+  nodeIdx := VfsFindBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((outName)[0]), PtrUInt(Length(outName))), Int64(0), Int64(14), PChar('kernel'#0), 2621)));
+  if not (((nodeIdx >= 0) and (VfsGetNodeSize(nodeIdx) >= 120))) then DelSafePanic(PChar('safira_web.elf was not created'#0), PChar('kernel'#0), 2622);
   SchedSetPreempt(true);
-  tid := Elf64SpawnFromVfsWithArgs(elf64.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((outName)[0]), PtrUInt(Length(outName))), Int64(0), Int64(14), PChar('kernel'#0), 2614)), elf64.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((webArgs)[0]), PtrUInt(Length(webArgs))), Int64(0), Int64(6), PChar('kernel'#0), 2615)));
-  if not ((tid > 0)) then DelSafePanic(PChar('Failed to spawn safira_web.elf'#0), PChar('kernel'#0), 2617);
+  tid := Elf64SpawnFromVfsWithArgs(elf64.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((outName)[0]), PtrUInt(Length(outName))), Int64(0), Int64(14), PChar('kernel'#0), 2627)), elf64.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((webArgs)[0]), PtrUInt(Length(webArgs))), Int64(0), Int64(6), PChar('kernel'#0), 2628)));
+  if not ((tid > 0)) then DelSafePanic(PChar('Failed to spawn safira_web.elf'#0), PChar('kernel'#0), 2630);
   guard := 0;
   while ((SchedGetTaskState(tid) <> TASK_FINISHED) and (guard < 1600)) do
   begin
@@ -2698,14 +2749,14 @@ begin
     guard := (guard + 1);
   end;
   SchedSetPreempt(false);
-  if not ((SchedGetTaskState(tid) = TASK_FINISHED)) then DelSafePanic(PChar('safira_web.elf did not exit cleanly'#0), PChar('kernel'#0), 2626);
-  if not ((SchedGetTaskExitCode(tid) = 39)) then DelSafePanic(PChar('safira_web.elf expected exit code 39'#0), PChar('kernel'#0), 2627);
-  if not ((SchedReapFinished() = 1)) then DelSafePanic(PChar('SchedReapFinished did not reap safira_web.elf'#0), PChar('kernel'#0), 2628);
-  if not ((Ac97GetPlayCount() > playsBefore)) then DelSafePanic(PChar('safira_web did not trigger AC97 audio playback'#0), PChar('kernel'#0), 2630);
-  if not ((not Ac97IsPlaying())) then DelSafePanic(PChar('safira_web did not stop AC97 playback'#0), PChar('kernel'#0), 2631);
-  if not ((not FbIsDoubleBuffered())) then DelSafePanic(PChar('safira_web did not restore framebuffer mode'#0), PChar('kernel'#0), 2632);
-  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((outName)[0]), PtrUInt(Length(outName))), Int64(0), Int64(14), PChar('kernel'#0), 2633)))) then DelSafePanic(PChar('Failed to remove safira_web.elf'#0), PChar('kernel'#0), 2633);
-  if not ((PmmGetFreeFrames() = freeBefore)) then DelSafePanic(PChar('PMM leak after Phase 39 self-test'#0), PChar('kernel'#0), 2634);
+  if not ((SchedGetTaskState(tid) = TASK_FINISHED)) then DelSafePanic(PChar('safira_web.elf did not exit cleanly'#0), PChar('kernel'#0), 2639);
+  if not ((SchedGetTaskExitCode(tid) = 39)) then DelSafePanic(PChar('safira_web.elf expected exit code 39'#0), PChar('kernel'#0), 2640);
+  if not ((SchedReapFinished() = 1)) then DelSafePanic(PChar('SchedReapFinished did not reap safira_web.elf'#0), PChar('kernel'#0), 2641);
+  if not ((Ac97GetPlayCount() > playsBefore)) then DelSafePanic(PChar('safira_web did not trigger AC97 audio playback'#0), PChar('kernel'#0), 2643);
+  if not ((not Ac97IsPlaying())) then DelSafePanic(PChar('safira_web did not stop AC97 playback'#0), PChar('kernel'#0), 2644);
+  if not ((not FbIsDoubleBuffered())) then DelSafePanic(PChar('safira_web did not restore framebuffer mode'#0), PChar('kernel'#0), 2645);
+  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((outName)[0]), PtrUInt(Length(outName))), Int64(0), Int64(14), PChar('kernel'#0), 2646)))) then DelSafePanic(PChar('Failed to remove safira_web.elf'#0), PChar('kernel'#0), 2646);
+  if not ((PmmGetFreeFrames() = freeBefore)) then DelSafePanic(PChar('PMM leak after Phase 39 self-test'#0), PChar('kernel'#0), 2647);
 end;
 
 function CompileAndRunHelper(const srcFile: PChar; const elfFile: PChar; const argsStr: PChar; const expectedExit: Int32): Boolean;
@@ -2757,7 +2808,7 @@ begin
     cLen := (cLen + 1);
   end;
   SchedSetPreempt(true);
-  tid := Elf64SpawnFromVfsWithArgs(elf64.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((ccName)[0]), PtrUInt(Length(ccName))), Int64(0), Int64(10), PChar('kernel'#0), 2663)), elf64.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((ccArgs)[0]), PtrUInt(Length(ccArgs))), Int64(0), Int64(cLen), PChar('kernel'#0), 2664)));
+  tid := Elf64SpawnFromVfsWithArgs(elf64.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((ccName)[0]), PtrUInt(Length(ccName))), Int64(0), Int64(10), PChar('kernel'#0), 2676)), elf64.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((ccArgs)[0]), PtrUInt(Length(ccArgs))), Int64(0), Int64(cLen), PChar('kernel'#0), 2677)));
   if (tid <= 0) then
   begin
     SchedSetPreempt(false);
@@ -2785,11 +2836,11 @@ begin
   SchedSetPreempt(true);
   if (aLen > 0) then
   begin
-    tid := Elf64SpawnFromVfsWithArgs(elf64.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((outName)[0]), PtrUInt(Length(outName))), Int64(0), Int64(eLen), PChar('kernel'#0), 2680)), elf64.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((runArgs)[0]), PtrUInt(Length(runArgs))), Int64(0), Int64(aLen), PChar('kernel'#0), 2680)));
+    tid := Elf64SpawnFromVfsWithArgs(elf64.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((outName)[0]), PtrUInt(Length(outName))), Int64(0), Int64(eLen), PChar('kernel'#0), 2693)), elf64.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((runArgs)[0]), PtrUInt(Length(runArgs))), Int64(0), Int64(aLen), PChar('kernel'#0), 2693)));
   end
   else
   begin
-    tid := Elf64SpawnFromVfs(elf64.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((outName)[0]), PtrUInt(Length(outName))), Int64(0), Int64(eLen), PChar('kernel'#0), 2682)));
+    tid := Elf64SpawnFromVfs(elf64.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((outName)[0]), PtrUInt(Length(outName))), Int64(0), Int64(eLen), PChar('kernel'#0), 2695)));
   end;
   if (tid <= 0) then
   begin
@@ -2836,11 +2887,11 @@ begin
   SchedSetPreempt(true);
   if (aLen > 0) then
   begin
-    tid := Elf64SpawnFromVfsWithArgs(elf64.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((outName)[0]), PtrUInt(Length(outName))), Int64(0), Int64(eLen), PChar('kernel'#0), 2710)), elf64.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((runArgs)[0]), PtrUInt(Length(runArgs))), Int64(0), Int64(aLen), PChar('kernel'#0), 2710)));
+    tid := Elf64SpawnFromVfsWithArgs(elf64.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((outName)[0]), PtrUInt(Length(outName))), Int64(0), Int64(eLen), PChar('kernel'#0), 2723)), elf64.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((runArgs)[0]), PtrUInt(Length(runArgs))), Int64(0), Int64(aLen), PChar('kernel'#0), 2723)));
   end
   else
   begin
-    tid := Elf64SpawnFromVfs(elf64.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((outName)[0]), PtrUInt(Length(outName))), Int64(0), Int64(eLen), PChar('kernel'#0), 2712)));
+    tid := Elf64SpawnFromVfs(elf64.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((outName)[0]), PtrUInt(Length(outName))), Int64(0), Int64(eLen), PChar('kernel'#0), 2725)));
   end;
   if (tid <= 0) then
   begin
@@ -2872,66 +2923,66 @@ begin
   FillChar(dBuf, SizeOf(dBuf), 0);
   freeBefore := PmmGetFreeFrames();
   VfsFillTestName(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), PChar('lab'#0));
-  if not ((VfsCreateDir(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(3), PChar('kernel'#0), 2737))) >= 0)) then DelSafePanic(PChar('Failed to create lab dir'#0), PChar('kernel'#0), 2737);
+  if not ((VfsCreateDir(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(3), PChar('kernel'#0), 2750))) >= 0)) then DelSafePanic(PChar('Failed to create lab dir'#0), PChar('kernel'#0), 2750);
   VfsFillTestName(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), PChar('lab/doc1.txt'#0));
   VfsFillTestName(DelSafeMakeSpan_UInt8(@((dBuf)[0]), PtrUInt(Length(dBuf))), PChar('Hello Safira Kernel!'#0));
   // unsafe block
   begin
-    if not ((VfsCreateAndWrite(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(12), PChar('kernel'#0), 2742)), PUInt8(PtrUInt(PtrUInt((@dBuf[0])))), 20) >= 0)) then DelSafePanic(PChar('Failed doc1'#0), PChar('kernel'#0), 2742);
+    if not ((VfsCreateAndWrite(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(12), PChar('kernel'#0), 2755)), PUInt8(PtrUInt(PtrUInt((@dBuf[0])))), 20) >= 0)) then DelSafePanic(PChar('Failed doc1'#0), PChar('kernel'#0), 2755);
   end;
   VfsFillTestName(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), PChar('lab/doc2.txt'#0));
   VfsFillTestName(DelSafeMakeSpan_UInt8(@((dBuf)[0]), PtrUInt(Length(dBuf))), PChar('Safe document two.'#0));
   // unsafe block
   begin
-    if not ((VfsCreateAndWrite(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(12), PChar('kernel'#0), 2748)), PUInt8(PtrUInt(PtrUInt((@dBuf[0])))), 18) >= 0)) then DelSafePanic(PChar('Failed doc2'#0), PChar('kernel'#0), 2748);
+    if not ((VfsCreateAndWrite(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(12), PChar('kernel'#0), 2761)), PUInt8(PtrUInt(PtrUInt((@dBuf[0])))), 18) >= 0)) then DelSafePanic(PChar('Failed doc2'#0), PChar('kernel'#0), 2761);
   end;
-  if not (CompileAndRunHelper(PChar('safira_av.dels'#0), PChar('safira_av.elf'#0), PChar('baseline'#0), 0)) then DelSafePanic(PChar('AV baseline failed'#0), PChar('kernel'#0), 2752);
+  if not (CompileAndRunHelper(PChar('safira_av.dels'#0), PChar('safira_av.elf'#0), PChar('baseline'#0), 0)) then DelSafePanic(PChar('AV baseline failed'#0), PChar('kernel'#0), 2765);
   VfsFillTestName(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), PChar('sys/av_db.txt'#0));
-  if not ((VfsFindBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(13), PChar('kernel'#0), 2754))) >= 0)) then DelSafePanic(PChar('sys/av_db.txt missing'#0), PChar('kernel'#0), 2754);
-  if not (CompileAndRunHelper(PChar('sim_sample.dels'#0), PChar('sim_sample.elf'#0), PChar(#0), 2)) then DelSafePanic(PChar('sim_sample mark (2) failed'#0), PChar('kernel'#0), 2756);
-  if not (RunElfOnlyHelper(PChar('safira_av.elf'#0), PChar('scan'#0), 2)) then DelSafePanic(PChar('AV scan expected 2 threats'#0), PChar('kernel'#0), 2757);
-  if not (RunElfOnlyHelper(PChar('safira_av.elf'#0), PChar('--clean'#0), 2)) then DelSafePanic(PChar('AV --clean expected 2 files'#0), PChar('kernel'#0), 2758);
+  if not ((VfsFindBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(13), PChar('kernel'#0), 2767))) >= 0)) then DelSafePanic(PChar('sys/av_db.txt missing'#0), PChar('kernel'#0), 2767);
+  if not (CompileAndRunHelper(PChar('sim_sample.dels'#0), PChar('sim_sample.elf'#0), PChar(#0), 2)) then DelSafePanic(PChar('sim_sample mark (2) failed'#0), PChar('kernel'#0), 2769);
+  if not (RunElfOnlyHelper(PChar('safira_av.elf'#0), PChar('scan'#0), 2)) then DelSafePanic(PChar('AV scan expected 2 threats'#0), PChar('kernel'#0), 2770);
+  if not (RunElfOnlyHelper(PChar('safira_av.elf'#0), PChar('--clean'#0), 2)) then DelSafePanic(PChar('AV --clean expected 2 files'#0), PChar('kernel'#0), 2771);
   VfsFillTestName(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), PChar('lab/doc1.txt'#0));
-  nIdx := VfsFindBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(12), PChar('kernel'#0), 2761)));
-  if not (((nIdx >= 0) and (VfsGetNodeSize(nIdx) = 20))) then DelSafePanic(PChar('doc1.txt size not restored after clean'#0), PChar('kernel'#0), 2762);
-  if not (RunElfOnlyHelper(PChar('safira_av.elf'#0), PChar('--vaccinate'#0), 2)) then DelSafePanic(PChar('AV --vaccinate expected 2 files'#0), PChar('kernel'#0), 2764);
-  if not (RunElfOnlyHelper(PChar('sim_sample.elf'#0), PChar(#0), 0)) then DelSafePanic(PChar('sim_sample should skip vaccinated files'#0), PChar('kernel'#0), 2765);
+  nIdx := VfsFindBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(12), PChar('kernel'#0), 2774)));
+  if not (((nIdx >= 0) and (VfsGetNodeSize(nIdx) = 20))) then DelSafePanic(PChar('doc1.txt size not restored after clean'#0), PChar('kernel'#0), 2775);
+  if not (RunElfOnlyHelper(PChar('safira_av.elf'#0), PChar('--vaccinate'#0), 2)) then DelSafePanic(PChar('AV --vaccinate expected 2 files'#0), PChar('kernel'#0), 2777);
+  if not (RunElfOnlyHelper(PChar('sim_sample.elf'#0), PChar(#0), 0)) then DelSafePanic(PChar('sim_sample should skip vaccinated files'#0), PChar('kernel'#0), 2778);
   VfsFillTestName(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), PChar('lab/doc3.txt'#0));
   VfsFillTestName(DelSafeMakeSpan_UInt8(@((dBuf)[0]), PtrUInt(Length(dBuf))), PChar('Quarantine target.'#0));
   // unsafe block
   begin
-    if not ((VfsCreateAndWrite(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(12), PChar('kernel'#0), 2771)), PUInt8(PtrUInt(PtrUInt((@dBuf[0])))), 18) >= 0)) then DelSafePanic(PChar('Failed doc3'#0), PChar('kernel'#0), 2771);
+    if not ((VfsCreateAndWrite(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(12), PChar('kernel'#0), 2784)), PUInt8(PtrUInt(PtrUInt((@dBuf[0])))), 18) >= 0)) then DelSafePanic(PChar('Failed doc3'#0), PChar('kernel'#0), 2784);
   end;
-  if not (RunElfOnlyHelper(PChar('sim_sample.elf'#0), PChar(#0), 1)) then DelSafePanic(PChar('sim_sample should mark doc3.txt'#0), PChar('kernel'#0), 2773);
-  if not (RunElfOnlyHelper(PChar('safira_av.elf'#0), PChar('--quarantine'#0), 1)) then DelSafePanic(PChar('AV --quarantine expected 1 file'#0), PChar('kernel'#0), 2774);
+  if not (RunElfOnlyHelper(PChar('sim_sample.elf'#0), PChar(#0), 1)) then DelSafePanic(PChar('sim_sample should mark doc3.txt'#0), PChar('kernel'#0), 2786);
+  if not (RunElfOnlyHelper(PChar('safira_av.elf'#0), PChar('--quarantine'#0), 1)) then DelSafePanic(PChar('AV --quarantine expected 1 file'#0), PChar('kernel'#0), 2787);
   VfsFillTestName(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), PChar('lab/doc3.txt'#0));
-  if not ((VfsFindBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(12), PChar('kernel'#0), 2777))) < 0)) then DelSafePanic(PChar('doc3.txt still in lab/'#0), PChar('kernel'#0), 2777);
+  if not ((VfsFindBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(12), PChar('kernel'#0), 2790))) < 0)) then DelSafePanic(PChar('doc3.txt still in lab/'#0), PChar('kernel'#0), 2790);
   VfsFillTestName(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), PChar('quarantine/lab_doc3.txt'#0));
-  if not ((VfsFindBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(23), PChar('kernel'#0), 2779))) >= 0)) then DelSafePanic(PChar('doc3.txt missing in quarantine/'#0), PChar('kernel'#0), 2779);
-  if not (RunElfOnlyHelper(PChar('safira_av.elf'#0), PChar('--gui-demo'#0), 40)) then DelSafePanic(PChar('AV --gui-demo failed'#0), PChar('kernel'#0), 2782);
-  if not (CompileAndRunHelper(PChar('safira_fw.dels'#0), PChar('safira_fw.elf'#0), PChar('--gui-demo'#0), 40)) then DelSafePanic(PChar('FW --gui-demo failed'#0), PChar('kernel'#0), 2783);
-  if not (((not FbIsDoubleBuffered()) and (not Ac97IsPlaying()))) then DelSafePanic(PChar('GUI/audio state not restored'#0), PChar('kernel'#0), 2784);
+  if not ((VfsFindBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(23), PChar('kernel'#0), 2792))) >= 0)) then DelSafePanic(PChar('doc3.txt missing in quarantine/'#0), PChar('kernel'#0), 2792);
+  if not (RunElfOnlyHelper(PChar('safira_av.elf'#0), PChar('--gui-demo'#0), 40)) then DelSafePanic(PChar('AV --gui-demo failed'#0), PChar('kernel'#0), 2795);
+  if not (CompileAndRunHelper(PChar('safira_fw.dels'#0), PChar('safira_fw.elf'#0), PChar('--gui-demo'#0), 40)) then DelSafePanic(PChar('FW --gui-demo failed'#0), PChar('kernel'#0), 2796);
+  if not (((not FbIsDoubleBuffered()) and (not Ac97IsPlaying()))) then DelSafePanic(PChar('GUI/audio state not restored'#0), PChar('kernel'#0), 2797);
   VfsFillTestName(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), PChar('lab/doc1.txt'#0));
-  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(12), PChar('kernel'#0), 2787)))) then DelSafePanic(PChar('rm doc1'#0), PChar('kernel'#0), 2787);
+  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(12), PChar('kernel'#0), 2800)))) then DelSafePanic(PChar('rm doc1'#0), PChar('kernel'#0), 2800);
   VfsFillTestName(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), PChar('lab/doc2.txt'#0));
-  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(12), PChar('kernel'#0), 2788)))) then DelSafePanic(PChar('rm doc2'#0), PChar('kernel'#0), 2788);
+  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(12), PChar('kernel'#0), 2801)))) then DelSafePanic(PChar('rm doc2'#0), PChar('kernel'#0), 2801);
   VfsFillTestName(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), PChar('lab'#0));
-  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(3), PChar('kernel'#0), 2789)))) then DelSafePanic(PChar('rm lab'#0), PChar('kernel'#0), 2789);
+  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(3), PChar('kernel'#0), 2802)))) then DelSafePanic(PChar('rm lab'#0), PChar('kernel'#0), 2802);
   VfsFillTestName(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), PChar('quarantine/lab_doc3.txt'#0));
-  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(23), PChar('kernel'#0), 2790)))) then DelSafePanic(PChar('rm q/doc3'#0), PChar('kernel'#0), 2790);
+  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(23), PChar('kernel'#0), 2803)))) then DelSafePanic(PChar('rm q/doc3'#0), PChar('kernel'#0), 2803);
   VfsFillTestName(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), PChar('quarantine'#0));
-  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(10), PChar('kernel'#0), 2791)))) then DelSafePanic(PChar('rm quarantine'#0), PChar('kernel'#0), 2791);
+  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(10), PChar('kernel'#0), 2804)))) then DelSafePanic(PChar('rm quarantine'#0), PChar('kernel'#0), 2804);
   VfsFillTestName(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), PChar('sys/av_db.txt'#0));
-  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(13), PChar('kernel'#0), 2792)))) then DelSafePanic(PChar('rm av_db'#0), PChar('kernel'#0), 2792);
+  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(13), PChar('kernel'#0), 2805)))) then DelSafePanic(PChar('rm av_db'#0), PChar('kernel'#0), 2805);
   VfsFillTestName(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), PChar('sys'#0));
-  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(3), PChar('kernel'#0), 2793)))) then DelSafePanic(PChar('rm sys'#0), PChar('kernel'#0), 2793);
+  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(3), PChar('kernel'#0), 2806)))) then DelSafePanic(PChar('rm sys'#0), PChar('kernel'#0), 2806);
   VfsFillTestName(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), PChar('sim_sample.elf'#0));
-  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(14), PChar('kernel'#0), 2794)))) then DelSafePanic(PChar('rm sim_sample'#0), PChar('kernel'#0), 2794);
+  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(14), PChar('kernel'#0), 2807)))) then DelSafePanic(PChar('rm sim_sample'#0), PChar('kernel'#0), 2807);
   VfsFillTestName(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), PChar('safira_av.elf'#0));
-  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(13), PChar('kernel'#0), 2795)))) then DelSafePanic(PChar('rm safira_av'#0), PChar('kernel'#0), 2795);
+  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(13), PChar('kernel'#0), 2808)))) then DelSafePanic(PChar('rm safira_av'#0), PChar('kernel'#0), 2808);
   VfsFillTestName(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), PChar('safira_fw.elf'#0));
-  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(13), PChar('kernel'#0), 2796)))) then DelSafePanic(PChar('rm safira_fw'#0), PChar('kernel'#0), 2796);
-  if not ((PmmGetFreeFrames() = freeBefore)) then DelSafePanic(PChar('PMM leak after Phase 40 self-test'#0), PChar('kernel'#0), 2798);
+  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(13), PChar('kernel'#0), 2809)))) then DelSafePanic(PChar('rm safira_fw'#0), PChar('kernel'#0), 2809);
+  if not ((PmmGetFreeFrames() = freeBefore)) then DelSafePanic(PChar('PMM leak after Phase 40 self-test'#0), PChar('kernel'#0), 2811);
 end;
 
 procedure RunPhase41SelfTests();
@@ -2948,14 +2999,14 @@ begin
   FillChar(ccName, SizeOf(ccName), 0);
   FillChar(ccArgs, SizeOf(ccArgs), 0);
   freeBefore := PmmGetFreeFrames();
-  if not (CompileAndRunHelper(PChar('notes_app.dels'#0), PChar('notes_app.elf'#0), PChar('--demo'#0), 41)) then DelSafePanic(PChar('notes_app --demo failed'#0), PChar('kernel'#0), 2814);
-  if not (CompileAndRunHelper(PChar('media_app.dels'#0), PChar('media_app.elf'#0), PChar('--demo'#0), 41)) then DelSafePanic(PChar('media_app --demo failed'#0), PChar('kernel'#0), 2815);
-  if not (CompileAndRunHelper(PChar('taskmgr_app.dels'#0), PChar('taskmgr_app.elf'#0), PChar('--demo'#0), 41)) then DelSafePanic(PChar('taskmgr_app --demo failed'#0), PChar('kernel'#0), 2816);
+  if not (CompileAndRunHelper(PChar('notes_app.dels'#0), PChar('notes_app.elf'#0), PChar('--demo'#0), 41)) then DelSafePanic(PChar('notes_app --demo failed'#0), PChar('kernel'#0), 2827);
+  if not (CompileAndRunHelper(PChar('media_app.dels'#0), PChar('media_app.elf'#0), PChar('--demo'#0), 41)) then DelSafePanic(PChar('media_app --demo failed'#0), PChar('kernel'#0), 2828);
+  if not (CompileAndRunHelper(PChar('taskmgr_app.dels'#0), PChar('taskmgr_app.elf'#0), PChar('--demo'#0), 41)) then DelSafePanic(PChar('taskmgr_app --demo failed'#0), PChar('kernel'#0), 2829);
   VfsFillTestName(DelSafeMakeSpan_UInt8(@((ccName)[0]), PtrUInt(Length(ccName))), PChar('delscc.elf'#0));
   VfsFillTestName(DelSafeMakeSpan_UInt8(@((ccArgs)[0]), PtrUInt(Length(ccArgs))), PChar('calc_app.dels calc_app.elf'#0));
   SchedSetPreempt(true);
-  tid := Elf64SpawnFromVfsWithArgs(elf64.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((ccName)[0]), PtrUInt(Length(ccName))), Int64(0), Int64(10), PChar('kernel'#0), 2823)), elf64.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((ccArgs)[0]), PtrUInt(Length(ccArgs))), Int64(0), Int64(26), PChar('kernel'#0), 2824)));
-  if not ((tid > 0)) then DelSafePanic(PChar('Failed to spawn delscc.elf for calc_app.dels'#0), PChar('kernel'#0), 2826);
+  tid := Elf64SpawnFromVfsWithArgs(elf64.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((ccName)[0]), PtrUInt(Length(ccName))), Int64(0), Int64(10), PChar('kernel'#0), 2836)), elf64.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((ccArgs)[0]), PtrUInt(Length(ccArgs))), Int64(0), Int64(26), PChar('kernel'#0), 2837)));
+  if not ((tid > 0)) then DelSafePanic(PChar('Failed to spawn delscc.elf for calc_app.dels'#0), PChar('kernel'#0), 2839);
   guard := 0;
   while ((SchedGetTaskState(tid) <> TASK_FINISHED) and (guard < 2400)) do
   begin
@@ -2963,25 +3014,25 @@ begin
     guard := (guard + 1);
   end;
   SchedSetPreempt(false);
-  if not (((SchedGetTaskState(tid) = TASK_FINISHED) and (SchedGetTaskExitCode(tid) = 0))) then DelSafePanic(PChar('calc_app compile failed'#0), PChar('kernel'#0), 2832);
-  if not ((SchedReapFinished() = 1)) then DelSafePanic(PChar('Failed to reap delscc.elf for calc_app'#0), PChar('kernel'#0), 2833);
+  if not (((SchedGetTaskState(tid) = TASK_FINISHED) and (SchedGetTaskExitCode(tid) = 0))) then DelSafePanic(PChar('calc_app compile failed'#0), PChar('kernel'#0), 2845);
+  if not ((SchedReapFinished() = 1)) then DelSafePanic(PChar('Failed to reap delscc.elf for calc_app'#0), PChar('kernel'#0), 2846);
   FbSetDoubleBuffer(true);
   WmInit();
   WmRenderFrame();
   framesBefore := WmGetFrameCount();
-  if not ((WmLaunchElfCStr(PChar('calc_app.elf'#0), PChar('--demo'#0)) = 41)) then DelSafePanic(PChar('WM ELF launcher calc_app failed'#0), PChar('kernel'#0), 2839);
-  if not ((((WmGetLaunchedElfCount() >= 1) and FbIsDoubleBuffered()) and (WmGetFrameCount() > framesBefore))) then DelSafePanic(PChar('Desktop did not restore after ELF launch'#0), PChar('kernel'#0), 2840);
+  if not ((WmLaunchElfCStr(PChar('calc_app.elf'#0), PChar('--demo'#0)) = 41)) then DelSafePanic(PChar('WM ELF launcher calc_app failed'#0), PChar('kernel'#0), 2852);
+  if not ((((WmGetLaunchedElfCount() >= 1) and FbIsDoubleBuffered()) and (WmGetFrameCount() > framesBefore))) then DelSafePanic(PChar('Desktop did not restore after ELF launch'#0), PChar('kernel'#0), 2853);
   FbSetDoubleBuffer(false);
   ConsoleClear();
   VfsFillTestName(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), PChar('calc_app.elf'#0));
-  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(12), PChar('kernel'#0), 2846)))) then DelSafePanic(PChar('rm calc_app'#0), PChar('kernel'#0), 2846);
+  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(12), PChar('kernel'#0), 2859)))) then DelSafePanic(PChar('rm calc_app'#0), PChar('kernel'#0), 2859);
   VfsFillTestName(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), PChar('notes_app.elf'#0));
-  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(13), PChar('kernel'#0), 2847)))) then DelSafePanic(PChar('rm notes_app'#0), PChar('kernel'#0), 2847);
+  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(13), PChar('kernel'#0), 2860)))) then DelSafePanic(PChar('rm notes_app'#0), PChar('kernel'#0), 2860);
   VfsFillTestName(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), PChar('media_app.elf'#0));
-  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(13), PChar('kernel'#0), 2848)))) then DelSafePanic(PChar('rm media_app'#0), PChar('kernel'#0), 2848);
+  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(13), PChar('kernel'#0), 2861)))) then DelSafePanic(PChar('rm media_app'#0), PChar('kernel'#0), 2861);
   VfsFillTestName(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), PChar('taskmgr_app.elf'#0));
-  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(15), PChar('kernel'#0), 2849)))) then DelSafePanic(PChar('rm taskmgr_app'#0), PChar('kernel'#0), 2849);
-  if not ((PmmGetFreeFrames() = freeBefore)) then DelSafePanic(PChar('PMM leak after Phase 41 self-test'#0), PChar('kernel'#0), 2851);
+  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(15), PChar('kernel'#0), 2862)))) then DelSafePanic(PChar('rm taskmgr_app'#0), PChar('kernel'#0), 2862);
+  if not ((PmmGetFreeFrames() = freeBefore)) then DelSafePanic(PChar('PMM leak after Phase 41 self-test'#0), PChar('kernel'#0), 2864);
 end;
 
 procedure RunPhase42SelfTests();
@@ -2991,33 +3042,33 @@ var
 begin
   FillChar(pBuf, SizeOf(pBuf), 0);
   freeBefore := PmmGetFreeFrames();
-  if not (CompileAndRunHelper(PChar('spkg.dels'#0), PChar('spkg.elf'#0), PChar('-Sy'#0), 0)) then DelSafePanic(PChar('spkg -Sy failed'#0), PChar('kernel'#0), 2862);
+  if not (CompileAndRunHelper(PChar('spkg.dels'#0), PChar('spkg.elf'#0), PChar('-Sy'#0), 0)) then DelSafePanic(PChar('spkg -Sy failed'#0), PChar('kernel'#0), 2875);
   VfsFillTestName(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), PChar('sys/pkg/repo.db'#0));
-  if not ((VfsFindBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(15), PChar('kernel'#0), 2864))) >= 0)) then DelSafePanic(PChar('sys/pkg/repo.db missing'#0), PChar('kernel'#0), 2864);
-  if not (RunElfOnlyHelper(PChar('spkg.elf'#0), PChar('-Ss calc'#0), 0)) then DelSafePanic(PChar('spkg -Ss calc failed'#0), PChar('kernel'#0), 2867);
-  if not (RunElfOnlyHelper(PChar('spkg.elf'#0), PChar('-S demo'#0), 0)) then DelSafePanic(PChar('spkg -S demo failed'#0), PChar('kernel'#0), 2868);
+  if not ((VfsFindBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(15), PChar('kernel'#0), 2877))) >= 0)) then DelSafePanic(PChar('sys/pkg/repo.db missing'#0), PChar('kernel'#0), 2877);
+  if not (RunElfOnlyHelper(PChar('spkg.elf'#0), PChar('-Ss calc'#0), 0)) then DelSafePanic(PChar('spkg -Ss calc failed'#0), PChar('kernel'#0), 2880);
+  if not (RunElfOnlyHelper(PChar('spkg.elf'#0), PChar('-S demo'#0), 0)) then DelSafePanic(PChar('spkg -S demo failed'#0), PChar('kernel'#0), 2881);
   VfsFillTestName(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), PChar('bin/calc.elf'#0));
-  if not ((VfsFindBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(12), PChar('kernel'#0), 2871))) >= 0)) then DelSafePanic(PChar('bin/calc.elf missing'#0), PChar('kernel'#0), 2871);
+  if not ((VfsFindBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(12), PChar('kernel'#0), 2884))) >= 0)) then DelSafePanic(PChar('bin/calc.elf missing'#0), PChar('kernel'#0), 2884);
   VfsFillTestName(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), PChar('bin/demo.elf'#0));
-  if not ((VfsFindBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(12), PChar('kernel'#0), 2873))) >= 0)) then DelSafePanic(PChar('bin/demo.elf missing'#0), PChar('kernel'#0), 2873);
-  if not (RunElfOnlyHelper(PChar('spkg.elf'#0), PChar('-Q'#0), 2)) then DelSafePanic(PChar('spkg -Q expected 2'#0), PChar('kernel'#0), 2876);
-  if not (RunElfOnlyHelper(PChar('spkg.elf'#0), PChar('-Qi demo'#0), 0)) then DelSafePanic(PChar('spkg -Qi demo failed'#0), PChar('kernel'#0), 2877);
-  if not (RunElfOnlyHelper(PChar('spkg.elf'#0), PChar('-V'#0), 0)) then DelSafePanic(PChar('spkg -V integrity check failed'#0), PChar('kernel'#0), 2878);
-  if not (RunElfOnlyHelper(PChar('spkg.elf'#0), PChar('-R calc'#0), 2)) then DelSafePanic(PChar('spkg -R calc should be blocked (exit 2)'#0), PChar('kernel'#0), 2881);
-  if not (RunElfOnlyHelper(PChar('spkg.elf'#0), PChar('-R demo'#0), 0)) then DelSafePanic(PChar('spkg -R demo failed'#0), PChar('kernel'#0), 2882);
-  if not (RunElfOnlyHelper(PChar('spkg.elf'#0), PChar('-R calc'#0), 0)) then DelSafePanic(PChar('spkg -R calc failed'#0), PChar('kernel'#0), 2883);
-  if not (RunElfOnlyHelper(PChar('spkg.elf'#0), PChar('-Q'#0), 0)) then DelSafePanic(PChar('spkg -Q expected 0 after remove'#0), PChar('kernel'#0), 2884);
+  if not ((VfsFindBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(12), PChar('kernel'#0), 2886))) >= 0)) then DelSafePanic(PChar('bin/demo.elf missing'#0), PChar('kernel'#0), 2886);
+  if not (RunElfOnlyHelper(PChar('spkg.elf'#0), PChar('-Q'#0), 2)) then DelSafePanic(PChar('spkg -Q expected 2'#0), PChar('kernel'#0), 2889);
+  if not (RunElfOnlyHelper(PChar('spkg.elf'#0), PChar('-Qi demo'#0), 0)) then DelSafePanic(PChar('spkg -Qi demo failed'#0), PChar('kernel'#0), 2890);
+  if not (RunElfOnlyHelper(PChar('spkg.elf'#0), PChar('-V'#0), 0)) then DelSafePanic(PChar('spkg -V integrity check failed'#0), PChar('kernel'#0), 2891);
+  if not (RunElfOnlyHelper(PChar('spkg.elf'#0), PChar('-R calc'#0), 2)) then DelSafePanic(PChar('spkg -R calc should be blocked (exit 2)'#0), PChar('kernel'#0), 2894);
+  if not (RunElfOnlyHelper(PChar('spkg.elf'#0), PChar('-R demo'#0), 0)) then DelSafePanic(PChar('spkg -R demo failed'#0), PChar('kernel'#0), 2895);
+  if not (RunElfOnlyHelper(PChar('spkg.elf'#0), PChar('-R calc'#0), 0)) then DelSafePanic(PChar('spkg -R calc failed'#0), PChar('kernel'#0), 2896);
+  if not (RunElfOnlyHelper(PChar('spkg.elf'#0), PChar('-Q'#0), 0)) then DelSafePanic(PChar('spkg -Q expected 0 after remove'#0), PChar('kernel'#0), 2897);
   VfsFillTestName(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), PChar('sys/pkg/repo.db'#0));
-  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(15), PChar('kernel'#0), 2887)))) then DelSafePanic(PChar('rm repo.db'#0), PChar('kernel'#0), 2887);
+  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(15), PChar('kernel'#0), 2900)))) then DelSafePanic(PChar('rm repo.db'#0), PChar('kernel'#0), 2900);
   VfsFillTestName(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), PChar('sys/pkg'#0));
-  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(7), PChar('kernel'#0), 2888)))) then DelSafePanic(PChar('rm sys/pkg'#0), PChar('kernel'#0), 2888);
+  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(7), PChar('kernel'#0), 2901)))) then DelSafePanic(PChar('rm sys/pkg'#0), PChar('kernel'#0), 2901);
   VfsFillTestName(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), PChar('sys'#0));
-  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(3), PChar('kernel'#0), 2889)))) then DelSafePanic(PChar('rm sys'#0), PChar('kernel'#0), 2889);
+  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(3), PChar('kernel'#0), 2902)))) then DelSafePanic(PChar('rm sys'#0), PChar('kernel'#0), 2902);
   VfsFillTestName(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), PChar('bin'#0));
-  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(3), PChar('kernel'#0), 2890)))) then DelSafePanic(PChar('rm bin'#0), PChar('kernel'#0), 2890);
+  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(3), PChar('kernel'#0), 2903)))) then DelSafePanic(PChar('rm bin'#0), PChar('kernel'#0), 2903);
   VfsFillTestName(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), PChar('spkg.elf'#0));
-  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(8), PChar('kernel'#0), 2891)))) then DelSafePanic(PChar('rm spkg.elf'#0), PChar('kernel'#0), 2891);
-  if not ((PmmGetFreeFrames() = freeBefore)) then DelSafePanic(PChar('PMM leak after Phase 42 self-test'#0), PChar('kernel'#0), 2893);
+  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(8), PChar('kernel'#0), 2904)))) then DelSafePanic(PChar('rm spkg.elf'#0), PChar('kernel'#0), 2904);
+  if not ((PmmGetFreeFrames() = freeBefore)) then DelSafePanic(PChar('PMM leak after Phase 42 self-test'#0), PChar('kernel'#0), 2906);
 end;
 
 function CompileOnlyExactHelper(const srcFile: PChar; const outFile: PChar): Boolean;
@@ -3050,7 +3101,7 @@ begin
     i := (i + 1);
   end;
   SchedSetPreempt(true);
-  tid := Elf64SpawnFromVfsWithArgs(elf64.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((ccName)[0]), PtrUInt(Length(ccName))), Int64(0), Int64(10), PChar('kernel'#0), 2919)), elf64.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((ccArgs)[0]), PtrUInt(Length(ccArgs))), Int64(0), Int64(pos), PChar('kernel'#0), 2920)));
+  tid := Elf64SpawnFromVfsWithArgs(elf64.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((ccName)[0]), PtrUInt(Length(ccName))), Int64(0), Int64(10), PChar('kernel'#0), 2932)), elf64.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((ccArgs)[0]), PtrUInt(Length(ccArgs))), Int64(0), Int64(pos), PChar('kernel'#0), 2933)));
   if (tid <= 0) then
   begin
     SchedSetPreempt(false);
@@ -3073,7 +3124,7 @@ end;
 function RunElfExactHelper(const elfFile: PChar; const argsStr: PChar; const expectedExit: Int32): Boolean;
 var
   outName: array[0..23] of UInt8;
-  runArgs: array[0..47] of UInt8;
+  runArgs: array[0..63] of UInt8;
   eLen: Int32;
   aLen: Int32;
   tid: Int32;
@@ -3096,11 +3147,11 @@ begin
   SchedSetPreempt(true);
   if (aLen > 0) then
   begin
-    tid := Elf64SpawnFromVfsWithArgs(elf64.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((outName)[0]), PtrUInt(Length(outName))), Int64(0), Int64(eLen), PChar('kernel'#0), 2948)), elf64.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((runArgs)[0]), PtrUInt(Length(runArgs))), Int64(0), Int64(aLen), PChar('kernel'#0), 2948)));
+    tid := Elf64SpawnFromVfsWithArgs(elf64.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((outName)[0]), PtrUInt(Length(outName))), Int64(0), Int64(eLen), PChar('kernel'#0), 2961)), elf64.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((runArgs)[0]), PtrUInt(Length(runArgs))), Int64(0), Int64(aLen), PChar('kernel'#0), 2961)));
   end
   else
   begin
-    tid := Elf64SpawnFromVfs(elf64.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((outName)[0]), PtrUInt(Length(outName))), Int64(0), Int64(eLen), PChar('kernel'#0), 2950)));
+    tid := Elf64SpawnFromVfs(elf64.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((outName)[0]), PtrUInt(Length(outName))), Int64(0), Int64(eLen), PChar('kernel'#0), 2963)));
   end;
   if (tid <= 0) then
   begin
@@ -3146,7 +3197,7 @@ begin
     dBuf[dLen] := UInt8(Ord(dstName[dLen]));
     dLen := (dLen + 1);
   end;
-  nodeIdx := VfsFindBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((sBuf)[0]), PtrUInt(Length(sBuf))), Int64(0), Int64(sLen), PChar('kernel'#0), 2976)));
+  nodeIdx := VfsFindBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((sBuf)[0]), PtrUInt(Length(sBuf))), Int64(0), Int64(sLen), PChar('kernel'#0), 2989)));
   if (nodeIdx < 0) then
   begin
     Exit(false);
@@ -3158,7 +3209,7 @@ begin
     begin
       Exit(false);
     end;
-    Exit((VfsCreateAndWrite(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((dBuf)[0]), PtrUInt(Length(dBuf))), Int64(0), Int64(dLen), PChar('kernel'#0), 2981)), PUInt8(PtrUInt(PtrUInt((@dataBuf[0])))), got) >= 0));
+    Exit((VfsCreateAndWrite(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((dBuf)[0]), PtrUInt(Length(dBuf))), Int64(0), Int64(dLen), PChar('kernel'#0), 2994)), PUInt8(PtrUInt(PtrUInt((@dataBuf[0])))), got) >= 0));
   end;
 end;
 
@@ -3171,17 +3222,17 @@ begin
   FillChar(pBuf, SizeOf(pBuf), 0);
   freeBefore := PmmGetFreeFrames();
   VfsFillTestName(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), PChar('bin'#0));
-  if not ((VfsCreateDir(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(3), PChar('kernel'#0), 2994))) >= 0)) then DelSafePanic(PChar('mkdir bin'#0), PChar('kernel'#0), 2994);
+  if not ((VfsCreateDir(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(3), PChar('kernel'#0), 3007))) >= 0)) then DelSafePanic(PChar('mkdir bin'#0), PChar('kernel'#0), 3007);
   VfsFillTestName(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), PChar('sys'#0));
-  if not ((VfsCreateDir(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(3), PChar('kernel'#0), 2995))) >= 0)) then DelSafePanic(PChar('mkdir sys'#0), PChar('kernel'#0), 2995);
+  if not ((VfsCreateDir(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(3), PChar('kernel'#0), 3008))) >= 0)) then DelSafePanic(PChar('mkdir sys'#0), PChar('kernel'#0), 3008);
   VfsFillTestName(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), PChar('sys/services'#0));
-  if not ((VfsCreateDir(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(12), PChar('kernel'#0), 2996))) >= 0)) then DelSafePanic(PChar('mkdir sys/services'#0), PChar('kernel'#0), 2996);
-  if not (CopyVfsFileHelper(PChar('heartbeat.svc'#0), PChar('sys/services/heartbeat.svc'#0))) then DelSafePanic(PChar('copy heartbeat.svc'#0), PChar('kernel'#0), 2997);
-  if not (CopyVfsFileHelper(PChar('crash_svc.svc'#0), PChar('sys/services/crash_svc.svc'#0))) then DelSafePanic(PChar('copy crash_svc.svc'#0), PChar('kernel'#0), 2998);
-  if not (CompileOnlyExactHelper(PChar('heartbeat.dels'#0), PChar('bin/heartbeat.elf'#0))) then DelSafePanic(PChar('compile heartbeat.dels'#0), PChar('kernel'#0), 3001);
-  if not (CompileOnlyExactHelper(PChar('safirad.dels'#0), PChar('safirad.elf'#0))) then DelSafePanic(PChar('compile safirad.dels'#0), PChar('kernel'#0), 3002);
-  if not (CompileOnlyExactHelper(PChar('svcctl.dels'#0), PChar('svcctl.elf'#0))) then DelSafePanic(PChar('compile svcctl.dels'#0), PChar('kernel'#0), 3003);
-  if not (RunElfExactHelper(PChar('safirad.elf'#0), PChar('--boot'#0), 0)) then DelSafePanic(PChar('safirad --boot failed'#0), PChar('kernel'#0), 3006);
+  if not ((VfsCreateDir(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(12), PChar('kernel'#0), 3009))) >= 0)) then DelSafePanic(PChar('mkdir sys/services'#0), PChar('kernel'#0), 3009);
+  if not (CopyVfsFileHelper(PChar('heartbeat.svc'#0), PChar('sys/services/heartbeat.svc'#0))) then DelSafePanic(PChar('copy heartbeat.svc'#0), PChar('kernel'#0), 3010);
+  if not (CopyVfsFileHelper(PChar('crash_svc.svc'#0), PChar('sys/services/crash_svc.svc'#0))) then DelSafePanic(PChar('copy crash_svc.svc'#0), PChar('kernel'#0), 3011);
+  if not (CompileOnlyExactHelper(PChar('heartbeat.dels'#0), PChar('bin/heartbeat.elf'#0))) then DelSafePanic(PChar('compile heartbeat.dels'#0), PChar('kernel'#0), 3014);
+  if not (CompileOnlyExactHelper(PChar('safirad.dels'#0), PChar('safirad.elf'#0))) then DelSafePanic(PChar('compile safirad.dels'#0), PChar('kernel'#0), 3015);
+  if not (CompileOnlyExactHelper(PChar('svcctl.dels'#0), PChar('svcctl.elf'#0))) then DelSafePanic(PChar('compile svcctl.dels'#0), PChar('kernel'#0), 3016);
+  if not (RunElfExactHelper(PChar('safirad.elf'#0), PChar('--boot'#0), 0)) then DelSafePanic(PChar('safirad --boot failed'#0), PChar('kernel'#0), 3019);
   startTick := PitGetTicks();
   SchedSetPreempt(true);
   while ((PitGetTicks() - startTick) < UInt64(12)) do
@@ -3189,40 +3240,202 @@ begin
     HaltCpu();
   end;
   SchedSetPreempt(false);
-  if not (RunElfExactHelper(PChar('safirad.elf'#0), PChar('--tick'#0), 1)) then DelSafePanic(PChar('safirad --tick expected 1 restart'#0), PChar('kernel'#0), 3017);
-  if not (RunElfExactHelper(PChar('svcctl.elf'#0), PChar('list'#0), 2)) then DelSafePanic(PChar('svcctl list expected 2 units'#0), PChar('kernel'#0), 3020);
-  if not (RunElfExactHelper(PChar('svcctl.elf'#0), PChar('status crash_svc'#0), 0)) then DelSafePanic(PChar('svcctl status crash_svc failed'#0), PChar('kernel'#0), 3021);
-  if not (RunElfExactHelper(PChar('svcctl.elf'#0), PChar('restart heartbeat'#0), 0)) then DelSafePanic(PChar('svcctl restart heartbeat failed'#0), PChar('kernel'#0), 3022);
-  if not (RunElfExactHelper(PChar('svcctl.elf'#0), PChar('logs'#0), 0)) then DelSafePanic(PChar('svcctl logs failed'#0), PChar('kernel'#0), 3023);
-  if not (RunElfExactHelper(PChar('svcctl.elf'#0), PChar('stop heartbeat'#0), 0)) then DelSafePanic(PChar('svcctl stop heartbeat failed'#0), PChar('kernel'#0), 3024);
-  if not (RunElfExactHelper(PChar('svcctl.elf'#0), PChar('stop crash_svc'#0), 0)) then DelSafePanic(PChar('svcctl stop crash_svc failed'#0), PChar('kernel'#0), 3025);
-  if not (RunElfExactHelper(PChar('safirad.elf'#0), PChar('--stop-all'#0), 0)) then DelSafePanic(PChar('safirad --stop-all failed'#0), PChar('kernel'#0), 3026);
-  if not ((SchedReapFinished() = 0)) then DelSafePanic(PChar('Residual unreaped tasks after Phase 43'#0), PChar('kernel'#0), 3029);
+  if not (RunElfExactHelper(PChar('safirad.elf'#0), PChar('--tick'#0), 1)) then DelSafePanic(PChar('safirad --tick expected 1 restart'#0), PChar('kernel'#0), 3030);
+  if not (RunElfExactHelper(PChar('svcctl.elf'#0), PChar('list'#0), 2)) then DelSafePanic(PChar('svcctl list expected 2 units'#0), PChar('kernel'#0), 3033);
+  if not (RunElfExactHelper(PChar('svcctl.elf'#0), PChar('status crash_svc'#0), 0)) then DelSafePanic(PChar('svcctl status crash_svc failed'#0), PChar('kernel'#0), 3034);
+  if not (RunElfExactHelper(PChar('svcctl.elf'#0), PChar('restart heartbeat'#0), 0)) then DelSafePanic(PChar('svcctl restart heartbeat failed'#0), PChar('kernel'#0), 3035);
+  if not (RunElfExactHelper(PChar('svcctl.elf'#0), PChar('logs'#0), 0)) then DelSafePanic(PChar('svcctl logs failed'#0), PChar('kernel'#0), 3036);
+  if not (RunElfExactHelper(PChar('svcctl.elf'#0), PChar('stop heartbeat'#0), 0)) then DelSafePanic(PChar('svcctl stop heartbeat failed'#0), PChar('kernel'#0), 3037);
+  if not (RunElfExactHelper(PChar('svcctl.elf'#0), PChar('stop crash_svc'#0), 0)) then DelSafePanic(PChar('svcctl stop crash_svc failed'#0), PChar('kernel'#0), 3038);
+  if not (RunElfExactHelper(PChar('safirad.elf'#0), PChar('--stop-all'#0), 0)) then DelSafePanic(PChar('safirad --stop-all failed'#0), PChar('kernel'#0), 3039);
+  if not ((SchedReapFinished() = 0)) then DelSafePanic(PChar('Residual unreaped tasks after Phase 43'#0), PChar('kernel'#0), 3042);
   VfsFillTestName(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), PChar('sys/service.log'#0));
-  if not ((VfsFindBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(15), PChar('kernel'#0), 3031))) >= 0)) then DelSafePanic(PChar('sys/service.log missing'#0), PChar('kernel'#0), 3031);
+  if not ((VfsFindBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(15), PChar('kernel'#0), 3044))) >= 0)) then DelSafePanic(PChar('sys/service.log missing'#0), PChar('kernel'#0), 3044);
   VfsFillTestName(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), PChar('sys/services/state.db'#0));
-  if not ((VfsFindBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(21), PChar('kernel'#0), 3033))) >= 0)) then DelSafePanic(PChar('state.db missing'#0), PChar('kernel'#0), 3033);
+  if not ((VfsFindBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(21), PChar('kernel'#0), 3046))) >= 0)) then DelSafePanic(PChar('state.db missing'#0), PChar('kernel'#0), 3046);
   VfsFillTestName(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), PChar('sys/services/heartbeat.svc'#0));
-  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(26), PChar('kernel'#0), 3036)))) then DelSafePanic(PChar('rm heartbeat.svc'#0), PChar('kernel'#0), 3036);
+  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(26), PChar('kernel'#0), 3049)))) then DelSafePanic(PChar('rm heartbeat.svc'#0), PChar('kernel'#0), 3049);
   VfsFillTestName(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), PChar('sys/services/crash_svc.svc'#0));
-  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(26), PChar('kernel'#0), 3037)))) then DelSafePanic(PChar('rm crash_svc.svc'#0), PChar('kernel'#0), 3037);
+  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(26), PChar('kernel'#0), 3050)))) then DelSafePanic(PChar('rm crash_svc.svc'#0), PChar('kernel'#0), 3050);
   VfsFillTestName(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), PChar('sys/services/state.db'#0));
-  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(21), PChar('kernel'#0), 3038)))) then DelSafePanic(PChar('rm state.db'#0), PChar('kernel'#0), 3038);
+  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(21), PChar('kernel'#0), 3051)))) then DelSafePanic(PChar('rm state.db'#0), PChar('kernel'#0), 3051);
   VfsFillTestName(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), PChar('sys/services'#0));
-  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(12), PChar('kernel'#0), 3039)))) then DelSafePanic(PChar('rm sys/services'#0), PChar('kernel'#0), 3039);
+  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(12), PChar('kernel'#0), 3052)))) then DelSafePanic(PChar('rm sys/services'#0), PChar('kernel'#0), 3052);
   VfsFillTestName(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), PChar('sys/service.log'#0));
-  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(15), PChar('kernel'#0), 3040)))) then DelSafePanic(PChar('rm sys/service.log'#0), PChar('kernel'#0), 3040);
+  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(15), PChar('kernel'#0), 3053)))) then DelSafePanic(PChar('rm sys/service.log'#0), PChar('kernel'#0), 3053);
   VfsFillTestName(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), PChar('sys'#0));
-  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(3), PChar('kernel'#0), 3041)))) then DelSafePanic(PChar('rm sys'#0), PChar('kernel'#0), 3041);
+  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(3), PChar('kernel'#0), 3054)))) then DelSafePanic(PChar('rm sys'#0), PChar('kernel'#0), 3054);
   VfsFillTestName(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), PChar('bin/heartbeat.elf'#0));
-  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(17), PChar('kernel'#0), 3042)))) then DelSafePanic(PChar('rm bin/heartbeat.elf'#0), PChar('kernel'#0), 3042);
+  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(17), PChar('kernel'#0), 3055)))) then DelSafePanic(PChar('rm bin/heartbeat.elf'#0), PChar('kernel'#0), 3055);
   VfsFillTestName(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), PChar('bin'#0));
-  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(3), PChar('kernel'#0), 3043)))) then DelSafePanic(PChar('rm bin'#0), PChar('kernel'#0), 3043);
+  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(3), PChar('kernel'#0), 3056)))) then DelSafePanic(PChar('rm bin'#0), PChar('kernel'#0), 3056);
   VfsFillTestName(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), PChar('safirad.elf'#0));
-  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(11), PChar('kernel'#0), 3044)))) then DelSafePanic(PChar('rm safirad.elf'#0), PChar('kernel'#0), 3044);
+  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(11), PChar('kernel'#0), 3057)))) then DelSafePanic(PChar('rm safirad.elf'#0), PChar('kernel'#0), 3057);
   VfsFillTestName(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), PChar('svcctl.elf'#0));
-  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(10), PChar('kernel'#0), 3045)))) then DelSafePanic(PChar('rm svcctl.elf'#0), PChar('kernel'#0), 3045);
-  if not ((PmmGetFreeFrames() = freeBefore)) then DelSafePanic(PChar('PMM leak after Phase 43 self-test'#0), PChar('kernel'#0), 3047);
+  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(10), PChar('kernel'#0), 3058)))) then DelSafePanic(PChar('rm svcctl.elf'#0), PChar('kernel'#0), 3058);
+  if not ((PmmGetFreeFrames() = freeBefore)) then DelSafePanic(PChar('PMM leak after Phase 43 self-test'#0), PChar('kernel'#0), 3060);
+end;
+
+procedure RunPhase44SelfTests();
+var
+  pBuf: array[0..31] of UInt8;
+  bBuf: array[0..3] of UInt8;
+  freeBefore: PtrUInt;
+  nodeIdx: Int32;
+  got: PtrUInt;
+begin
+  FillChar(pBuf, SizeOf(pBuf), 0);
+  FillChar(bBuf, SizeOf(bBuf), 0);
+  freeBefore := PmmGetFreeFrames();
+  if not (CompileOnlyExactHelper(PChar('cutter.dels'#0), PChar('cutter.elf'#0))) then DelSafePanic(PChar('compile cutter.dels failed'#0), PChar('kernel'#0), 3074);
+  if not (CompileOnlyExactHelper(PChar('crackme1.dels'#0), PChar('crackme1.elf'#0))) then DelSafePanic(PChar('compile crackme1.dels failed'#0), PChar('kernel'#0), 3075);
+  if not (CompileOnlyExactHelper(PChar('crackme2.dels'#0), PChar('crackme2.elf'#0))) then DelSafePanic(PChar('compile crackme2.dels failed'#0), PChar('kernel'#0), 3076);
+  if not (RunElfExactHelper(PChar('crackme1.elf'#0), PChar('wrong'#0), 1)) then DelSafePanic(PChar('crackme1 wrong should exit 1'#0), PChar('kernel'#0), 3079);
+  if not (RunElfExactHelper(PChar('crackme1.elf'#0), PChar('SAFIRA_KEY_44'#0), 0)) then DelSafePanic(PChar('crackme1 right should exit 0'#0), PChar('kernel'#0), 3080);
+  if not (RunElfExactHelper(PChar('crackme2.elf'#0), PChar('wrong'#0), 1)) then DelSafePanic(PChar('crackme2 wrong should exit 1'#0), PChar('kernel'#0), 3081);
+  if not (RunElfExactHelper(PChar('crackme2.elf'#0), PChar('REX44'#0), 0)) then DelSafePanic(PChar('crackme2 right should exit 0'#0), PChar('kernel'#0), 3082);
+  if not (RunElfExactHelper(PChar('cutter.elf'#0), PChar('info crackme1.elf'#0), 0)) then DelSafePanic(PChar('cutter info failed'#0), PChar('kernel'#0), 3085);
+  if not (RunElfExactHelper(PChar('cutter.elf'#0), PChar('hex crackme1.elf 0'#0), 0)) then DelSafePanic(PChar('cutter hex failed'#0), PChar('kernel'#0), 3086);
+  if not (RunElfExactHelper(PChar('cutter.elf'#0), PChar('strings crackme1.elf'#0), 0)) then DelSafePanic(PChar('cutter strings failed'#0), PChar('kernel'#0), 3087);
+  if not (RunElfExactHelper(PChar('cutter.elf'#0), PChar('disasm crackme1.elf'#0), 0)) then DelSafePanic(PChar('cutter disasm failed'#0), PChar('kernel'#0), 3088);
+  if not (RunElfExactHelper(PChar('cutter.elf'#0), PChar('patch crackme1.elf 120 90 patched.elf'#0), 0)) then DelSafePanic(PChar('cutter patch failed'#0), PChar('kernel'#0), 3091);
+  VfsFillTestName(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), PChar('patched.elf'#0));
+  nodeIdx := VfsFindBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(11), PChar('kernel'#0), 3093)));
+  if not ((nodeIdx >= 0)) then DelSafePanic(PChar('patched.elf missing in VFS'#0), PChar('kernel'#0), 3094);
+  // unsafe block
+  begin
+    got := VfsRead(nodeIdx, 120, PUInt8(PtrUInt(PtrUInt((@bBuf[0])))), 1);
+  end;
+  if not (((got = 1) and (bBuf[0] = $90))) then DelSafePanic(PChar('patched.elf byte at 120 is not 0x90'#0), PChar('kernel'#0), 3098);
+  if not (RunElfExactHelper(PChar('cutter.elf'#0), PChar('--gui-demo crackme1.elf'#0), 44)) then DelSafePanic(PChar('cutter --gui-demo failed'#0), PChar('kernel'#0), 3101);
+  if not ((not FbIsDoubleBuffered())) then DelSafePanic(PChar('Double buffer still active after cutter --gui-demo'#0), PChar('kernel'#0), 3102);
+  VfsFillTestName(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), PChar('cutter.elf'#0));
+  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(10), PChar('kernel'#0), 3105)))) then DelSafePanic(PChar('rm cutter.elf'#0), PChar('kernel'#0), 3105);
+  VfsFillTestName(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), PChar('crackme1.elf'#0));
+  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(12), PChar('kernel'#0), 3106)))) then DelSafePanic(PChar('rm crackme1.elf'#0), PChar('kernel'#0), 3106);
+  VfsFillTestName(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), PChar('crackme2.elf'#0));
+  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(12), PChar('kernel'#0), 3107)))) then DelSafePanic(PChar('rm crackme2.elf'#0), PChar('kernel'#0), 3107);
+  VfsFillTestName(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), PChar('patched.elf'#0));
+  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(11), PChar('kernel'#0), 3108)))) then DelSafePanic(PChar('rm patched.elf'#0), PChar('kernel'#0), 3108);
+  if not ((PmmGetFreeFrames() = freeBefore)) then DelSafePanic(PChar('PMM leak after Phase 44 self-test'#0), PChar('kernel'#0), 3110);
+end;
+
+procedure RunPhase45SelfTests();
+var
+  pBuf: array[0..31] of UInt8;
+  freeBefore: PtrUInt;
+begin
+  FillChar(pBuf, SizeOf(pBuf), 0);
+  freeBefore := PmmGetFreeFrames();
+  if not (CompileOnlyExactHelper(PChar('safira_dbg.dels'#0), PChar('safira_dbg.elf'#0))) then DelSafePanic(PChar('compile safira_dbg.dels failed'#0), PChar('kernel'#0), 3121);
+  if not (CompileOnlyExactHelper(PChar('crackme1.dels'#0), PChar('crackme1.elf'#0))) then DelSafePanic(PChar('compile crackme1.dels failed'#0), PChar('kernel'#0), 3122);
+  if not (RunElfExactHelper(PChar('safira_dbg.elf'#0), PChar('--demo crackme1.elf SAFIRA_KEY_44'#0), 45)) then DelSafePanic(PChar('safira_dbg --demo failed'#0), PChar('kernel'#0), 3125);
+  if not ((SchedReapFinished() = 0)) then DelSafePanic(PChar('Unreaped task left after Phase 45'#0), PChar('kernel'#0), 3126);
+  VfsFillTestName(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), PChar('safira_dbg.elf'#0));
+  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(14), PChar('kernel'#0), 3129)))) then DelSafePanic(PChar('rm safira_dbg.elf'#0), PChar('kernel'#0), 3129);
+  VfsFillTestName(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), PChar('crackme1.elf'#0));
+  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(12), PChar('kernel'#0), 3130)))) then DelSafePanic(PChar('rm crackme1.elf'#0), PChar('kernel'#0), 3130);
+  if not ((PmmGetFreeFrames() = freeBefore)) then DelSafePanic(PChar('PMM leak after Phase 45 self-test'#0), PChar('kernel'#0), 3132);
+end;
+
+procedure RunPhase46SelfTests();
+var
+  pBuf: array[0..31] of UInt8;
+  srvName: array[0..15] of UInt8;
+  srvArgs: array[0..23] of UInt8;
+  freeBefore: PtrUInt;
+  srvTid: Int32;
+  startTick: UInt64;
+  guard: Int32;
+begin
+  FillChar(pBuf, SizeOf(pBuf), 0);
+  FillChar(srvName, SizeOf(srvName), 0);
+  FillChar(srvArgs, SizeOf(srvArgs), 0);
+  freeBefore := PmmGetFreeFrames();
+  if not (CompileOnlyExactHelper(PChar('snc.dels'#0), PChar('snc.elf'#0))) then DelSafePanic(PChar('compile snc.dels failed'#0), PChar('kernel'#0), 3148);
+  if not (CompileOnlyExactHelper(PChar('sniffer.dels'#0), PChar('sniffer.elf'#0))) then DelSafePanic(PChar('compile sniffer.dels failed'#0), PChar('kernel'#0), 3149);
+  if not (CompileOnlyExactHelper(PChar('portscan.dels'#0), PChar('portscan.elf'#0))) then DelSafePanic(PChar('compile portscan.dels failed'#0), PChar('kernel'#0), 3150);
+  if not (CompileOnlyExactHelper(PChar('pktcraft.dels'#0), PChar('pktcraft.elf'#0))) then DelSafePanic(PChar('compile pktcraft.dels failed'#0), PChar('kernel'#0), 3151);
+  if not (RunElfExactHelper(PChar('sniffer.elf'#0), PChar('clear'#0), 0)) then DelSafePanic(PChar('sniffer clear failed'#0), PChar('kernel'#0), 3154);
+  VfsFillTestName(DelSafeMakeSpan_UInt8(@((srvName)[0]), PtrUInt(Length(srvName))), PChar('snc.elf'#0));
+  VfsFillTestName(DelSafeMakeSpan_UInt8(@((srvArgs)[0]), PtrUInt(Length(srvArgs))), PChar('-l 8080 --echo'#0));
+  SchedSetPreempt(true);
+  srvTid := Elf64SpawnFromVfsWithArgs(elf64.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((srvName)[0]), PtrUInt(Length(srvName))), Int64(0), Int64(7), PChar('kernel'#0), 3161)), elf64.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((srvArgs)[0]), PtrUInt(Length(srvArgs))), Int64(0), Int64(14), PChar('kernel'#0), 3162)));
+  if not ((srvTid > 0)) then DelSafePanic(PChar('Failed to spawn snc server'#0), PChar('kernel'#0), 3164);
+  startTick := PitGetTicks();
+  while ((PitGetTicks() - startTick) < UInt64(4)) do
+  begin
+    HaltCpu();
+  end;
+  SchedSetPreempt(false);
+  if not (RunElfExactHelper(PChar('portscan.elf'#0), PChar('127.0.0.1 8079 8081'#0), 1)) then DelSafePanic(PChar('portscan expected 1 open port'#0), PChar('kernel'#0), 3172);
+  if not (RunElfExactHelper(PChar('snc.elf'#0), PChar('127.0.0.1 8080 HELLO_NETCAT'#0), 0)) then DelSafePanic(PChar('snc client exchange failed'#0), PChar('kernel'#0), 3175);
+  SchedSetPreempt(true);
+  guard := 0;
+  while ((SchedGetTaskState(srvTid) <> TASK_FINISHED) and (guard < 800)) do
+  begin
+    HaltCpu();
+    guard := (guard + 1);
+  end;
+  SchedSetPreempt(false);
+  if not (((SchedGetTaskState(srvTid) = TASK_FINISHED) and (SchedGetTaskExitCode(srvTid) = 0))) then DelSafePanic(PChar('snc server exit failed'#0), PChar('kernel'#0), 3184);
+  if not (SchedReapTask(srvTid)) then DelSafePanic(PChar('Failed to reap snc server'#0), PChar('kernel'#0), 3185);
+  if not (RunElfExactHelper(PChar('pktcraft.elf'#0), PChar('10.0.2.2 64'#0), 0)) then DelSafePanic(PChar('pktcraft ICMP failed'#0), PChar('kernel'#0), 3188);
+  if not (RunElfExactHelper(PChar('sniffer.elf'#0), PChar('summary'#0), 0)) then DelSafePanic(PChar('sniffer summary failed'#0), PChar('kernel'#0), 3191);
+  if not ((SchedReapFinished() = 0)) then DelSafePanic(PChar('Unreaped task left after Phase 46'#0), PChar('kernel'#0), 3192);
+  VfsFillTestName(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), PChar('snc.elf'#0));
+  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(7), PChar('kernel'#0), 3195)))) then DelSafePanic(PChar('rm snc.elf'#0), PChar('kernel'#0), 3195);
+  VfsFillTestName(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), PChar('sniffer.elf'#0));
+  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(11), PChar('kernel'#0), 3196)))) then DelSafePanic(PChar('rm sniffer.elf'#0), PChar('kernel'#0), 3196);
+  VfsFillTestName(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), PChar('portscan.elf'#0));
+  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(12), PChar('kernel'#0), 3197)))) then DelSafePanic(PChar('rm portscan.elf'#0), PChar('kernel'#0), 3197);
+  VfsFillTestName(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), PChar('pktcraft.elf'#0));
+  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(12), PChar('kernel'#0), 3198)))) then DelSafePanic(PChar('rm pktcraft.elf'#0), PChar('kernel'#0), 3198);
+  if not ((PmmGetFreeFrames() = freeBefore)) then DelSafePanic(PChar('PMM leak after Phase 46 self-test'#0), PChar('kernel'#0), 3200);
+end;
+
+procedure RunPhase47SelfTests();
+var
+  pBuf: array[0..31] of UInt8;
+  freeBefore: PtrUInt;
+begin
+  FillChar(pBuf, SizeOf(pBuf), 0);
+  freeBefore := PmmGetFreeFrames();
+  if not (CompileOnlyExactHelper(PChar('shash.dels'#0), PChar('shash.elf'#0))) then DelSafePanic(PChar('compile shash.dels failed'#0), PChar('kernel'#0), 3211);
+  if not (CompileOnlyExactHelper(PChar('safira_db.dels'#0), PChar('safira_db.elf'#0))) then DelSafePanic(PChar('compile safira_db.dels failed'#0), PChar('kernel'#0), 3212);
+  if not (RunElfExactHelper(PChar('shash.elf'#0), PChar('sha256 abc'#0), 0)) then DelSafePanic(PChar('shash sha256 abc failed'#0), PChar('kernel'#0), 3215);
+  if not (RunElfExactHelper(PChar('shash.elf'#0), PChar('file version.txt'#0), 0)) then DelSafePanic(PChar('shash file version.txt failed'#0), PChar('kernel'#0), 3216);
+  if not (RunElfExactHelper(PChar('shash.elf'#0), PChar('salt s4f1r4 secret123'#0), 0)) then DelSafePanic(PChar('shash salt failed'#0), PChar('kernel'#0), 3217);
+  if not (RunElfExactHelper(PChar('shash.elf'#0), PChar('xor K47 SAFIRA_XOR'#0), 0)) then DelSafePanic(PChar('shash xor failed'#0), PChar('kernel'#0), 3218);
+  if not (RunElfExactHelper(PChar('shash.elf'#0), PChar('chacha20 SAFIRA_KEY47 NONCE47 HELLO_CRYPTO'#0), 0)) then DelSafePanic(PChar('shash chacha20 failed'#0), PChar('kernel'#0), 3219);
+  if not (RunElfExactHelper(PChar('safira_db.elf'#0), PChar('init plain'#0), 0)) then DelSafePanic(PChar('db init plain failed'#0), PChar('kernel'#0), 3222);
+  if not (RunElfExactHelper(PChar('safira_db.elf'#0), PChar('useradd alice secret123'#0), 0)) then DelSafePanic(PChar('db useradd alice failed'#0), PChar('kernel'#0), 3223);
+  if not (RunElfExactHelper(PChar('safira_db.elf'#0), PChar('mode sha256'#0), 0)) then DelSafePanic(PChar('db mode sha256 failed'#0), PChar('kernel'#0), 3224);
+  if not (RunElfExactHelper(PChar('safira_db.elf'#0), PChar('useradd bob secret123 s4f1r4'#0), 0)) then DelSafePanic(PChar('db useradd bob failed'#0), PChar('kernel'#0), 3225);
+  if not (RunElfExactHelper(PChar('safira_db.elf'#0), PChar('auth alice secret123'#0), 0)) then DelSafePanic(PChar('db auth alice ok failed'#0), PChar('kernel'#0), 3226);
+  if not (RunElfExactHelper(PChar('safira_db.elf'#0), PChar('auth alice wrong'#0), 1)) then DelSafePanic(PChar('db auth alice fail expected'#0), PChar('kernel'#0), 3227);
+  if not (RunElfExactHelper(PChar('safira_db.elf'#0), PChar('auth bob secret123'#0), 0)) then DelSafePanic(PChar('db auth bob ok failed'#0), PChar('kernel'#0), 3228);
+  if not (RunElfExactHelper(PChar('safira_db.elf'#0), PChar('auth bob wrong'#0), 1)) then DelSafePanic(PChar('db auth bob fail expected'#0), PChar('kernel'#0), 3229);
+  if not (RunElfExactHelper(PChar('safira_db.elf'#0), PChar('query alice'#0), 0)) then DelSafePanic(PChar('db query alice failed'#0), PChar('kernel'#0), 3230);
+  if not (RunElfExactHelper(PChar('safira_db.elf'#0), PChar('query bob'#0), 0)) then DelSafePanic(PChar('db query bob failed'#0), PChar('kernel'#0), 3231);
+  if not (RunElfExactHelper(PChar('safira_db.elf'#0), PChar('msgadd alice bob Welcome Hello_Safira_DB'#0), 0)) then DelSafePanic(PChar('db msgadd failed'#0), PChar('kernel'#0), 3232);
+  if not (RunElfExactHelper(PChar('safira_db.elf'#0), PChar('msgs bob'#0), 0)) then DelSafePanic(PChar('db msgs bob failed'#0), PChar('kernel'#0), 3233);
+  if not ((SchedReapFinished() = 0)) then DelSafePanic(PChar('Unreaped task left after Phase 47'#0), PChar('kernel'#0), 3234);
+  VfsFillTestName(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), PChar('sys/db/mode.cfg'#0));
+  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(15), PChar('kernel'#0), 3237)))) then DelSafePanic(PChar('rm mode.cfg'#0), PChar('kernel'#0), 3237);
+  VfsFillTestName(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), PChar('sys/db/users.db'#0));
+  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(15), PChar('kernel'#0), 3238)))) then DelSafePanic(PChar('rm users.db'#0), PChar('kernel'#0), 3238);
+  VfsFillTestName(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), PChar('sys/db/messages.db'#0));
+  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(18), PChar('kernel'#0), 3239)))) then DelSafePanic(PChar('rm messages.db'#0), PChar('kernel'#0), 3239);
+  VfsFillTestName(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), PChar('sys/db'#0));
+  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(6), PChar('kernel'#0), 3240)))) then DelSafePanic(PChar('rm sys/db'#0), PChar('kernel'#0), 3240);
+  VfsFillTestName(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), PChar('sys'#0));
+  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(3), PChar('kernel'#0), 3241)))) then DelSafePanic(PChar('rm sys'#0), PChar('kernel'#0), 3241);
+  VfsFillTestName(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), PChar('shash.elf'#0));
+  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(9), PChar('kernel'#0), 3242)))) then DelSafePanic(PChar('rm shash.elf'#0), PChar('kernel'#0), 3242);
+  VfsFillTestName(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), PChar('safira_db.elf'#0));
+  if not (VfsRemoveBySpan(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(13), PChar('kernel'#0), 3243)))) then DelSafePanic(PChar('rm safira_db.elf'#0), PChar('kernel'#0), 3243);
+  if not ((PmmGetFreeFrames() = freeBefore)) then DelSafePanic(PChar('PMM leak after Phase 47 self-test'#0), PChar('kernel'#0), 3245);
 end;
 
 end.

@@ -171,9 +171,11 @@ bool NetParseIpv4(DelSafeSpan_UInt8 sp, DelSafeSpan_UInt8 outIp);
 bool NetResolveArp(uint8_t ip0, uint8_t ip1, uint8_t ip2, uint8_t ip3, DelSafeSpan_UInt8 outMac);
 bool NetResolveNextHopMac(uint8_t ip0, uint8_t ip1, uint8_t ip2, uint8_t ip3, DelSafeSpan_UInt8 outMac);
 bool NetSendIpv4(uint8_t dst0, uint8_t dst1, uint8_t dst2, uint8_t dst3, uint8_t proto, uintptr_t payloadAddr, int32_t payloadLen);
+bool NetSendIpv4Ttl(uint8_t dst0, uint8_t dst1, uint8_t dst2, uint8_t dst3, uint8_t proto, uint8_t ttl, uintptr_t payloadAddr, int32_t payloadLen);
 bool NetPollIpv4(uint8_t expectedProto, DelSafeSpan_UInt8 outSrcIp, uintptr_t dstPayloadAddr, int32_t maxLen, int32_t* outLen);
 bool NetSendUdp(uint8_t dst0, uint8_t dst1, uint8_t dst2, uint8_t dst3, uint16_t srcPort, uint16_t dstPort, uintptr_t dataAddr, int32_t dataLen);
 bool NetPollUdp(uint16_t listenPort, DelSafeSpan_UInt8 outSrcIp, uint16_t* outSrcPort, uintptr_t dstDataAddr, int32_t maxLen, int32_t* outLen);
 bool NetPing(uint8_t ip0, uint8_t ip1, uint8_t ip2, uint8_t ip3, uint16_t seq, uint64_t* outRttTicks);
+bool NetPingTtl(uint8_t ip0, uint8_t ip1, uint8_t ip2, uint8_t ip3, uint16_t seq, uint8_t ttl, uint64_t* outRttTicks);
 
 #endif // DELSAFE_NET_H

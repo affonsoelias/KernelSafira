@@ -6,6 +6,35 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [5.4.0] — Phase 47 (Applied Cryptography `shash.elf` & Structured Database `safira_db.elf`)
+
+### Added
+- **Applied Cryptography (`initrd/shash.dels`):** native Ring 3 utility compiled by `delscc.elf` implementing FIPS 180-4 SHA-256 (`sha256`, `file`), salted SHA-256 (`salt`), repeating-key `xor`, and RFC 8439 `chacha20` stream cipher round-trips.
+- **Structured Database (`initrd/safira_db.dels`):** `SafiraFS v2`-backed `users` (`sys/db/users.db`) and `messages` (`sys/db/messages.db`) database supporting selectable `plain` vs. `sha256` (salted) modes (`init`, `mode`, `useradd`, `auth`, `users`, `query`, `msgadd`, `msgs`).
+- **Shell, `spkg` & Self-Tests (`src/shell/shell.dels`, `initrd/repo.db`, `src/kernel.dels`):** added `shash` and `db` shell commands (`51` total), registered both in `repo.db` (`18` packages), widened `RunElfExactHelper` `runArgs` (`48 -> 64`), added `RunPhase47SelfTests` (zero PMM leaks), and bumped version banners/manifest to `v5.4.0`.
+
+## [5.3.0] — Phase 46 (Passive TCP Sockets `41..44`, Sniffer, Netcat `snc`, Port Scanner & Packet Crafter)
+
+### Added
+- **Packet Capture Ring & Custom-TTL IPv4 (`src/net/firewall.dels`, `src/net/net.dels`):** added 32-entry `FwPktCapture` (`48 B`, L3/L4 metadata + 24 B payload preview) hooked into TX/RX paths, plus `NetSendIpv4Ttl` and `NetPingTtl`.
+- **8-Slot TCP Socket Table (`src/net/tcp.dels`):** added SMP-safe `TcpInit`, `TcpSockPumpWire`, `TcpSockListen`, `TcpSockAccept`, `TcpSockConnect`, `TcpSockSend`, `TcpSockRecv`, `TcpSockClose`, and `TcpProbePort` supporting both `127.0.0.1` loopback and real E1000 wire connections.
+- **Syscalls `41..44` & Userland Builtins (`src/sched/syscall.dels`, `user/crt0.s`, `user/libuser.dels`, `user/delscc.dels`):** added `SYS_TCP_LISTEN`, `SYS_TCP_SOCK`, `SYS_NET_SNIFF`, `SYS_NET_CRAFT` and `TcpListen`/`TcpSock`/`NetSniff`/`NetCraft` in `delscc.elf`.
+- **Native Tools, Shell & Self-Tests (`initrd/sniffer.dels`, `portscan.dels`, `snc.dels`, `pktcraft.dels`, `repo.db`, `src/shell/shell.dels`, `src/kernel.dels`):** added 4 Ring 3 networking tools, `ShellRunNativeElf` helper (`49` shell commands), `16` `repo.db` packages, `RunPhase46SelfTests` (zero PMM leaks), and `v5.3.0` banners/manifest.
+
+## [5.2.0] — Phase 45 (Mini Debugger `safira_dbg.elf`, `INT 3`/`RFLAGS.TF` & `SYS_DEBUG = 40`)
+
+### Added
+- **Kernel Debug Trap & Breakpoint Engine (`src/arch/idt.dels`, `src/sched/sched.dels`):** enabled Ring 3 `#BP` (`INT 3` / `0xCC`, vector `3`, `DPL = 3`) and `#DB` (`RFLAGS.TF` single-step, vector `1`), added `TASK_STOPPED`, 4 per-task software breakpoints (`bpUsed`/`bpAddr`/`bpOrig`), automatic original-opcode restore on `#BP` hit, `SchedTaskVirtToPhys`, `SchedDebugAttachStopped`, `SchedOnDebugTrap`, `SchedDebugGetRegs`, `SchedDebugSetBp`/`ClearBp`, `SchedDebugResume`, `SchedDebugPeekByte`.
+- **`SYS_DEBUG (40)` & Wrappers (`src/sched/syscall.dels`, `user/crt0.s`, `user/libuser.dels`, `user/delscc.dels`):** implemented `DBG_OP_SPAWN_STOPPED`..`DBG_OP_PEEK_BYTE` and exposed `SysDebug` / `DebugCtl` in `delscc.elf`.
+- **Native Ring 3 Debugger & Shell Integration (`initrd/safira_dbg.dels`, `initrd/repo.db`, `src/shell/shell.dels`, `src/kernel.dels`):** interactive `dbg>` prompt (`regs`/`step`/`cont`/`bp`/`peek`/`quit`), automated `--demo` mode, `dbg` shell command (`45` total), `dbg` added to `repo.db` (`12` packages), `RunPhase45SelfTests` (zero PMM leaks), and `v5.2.0` banners/manifest.
+
+## [5.1.0] — Phase 44 (Mini Cutter `cutter.elf`, CrackMe Lab & `v5.1 -> v6.0` Cyber Range Roadmap)
+
+### Added
+- **Mini Cutter (`initrd/cutter.dels`, `src/shell/shell.dels`):** native Ring 3 reverse-engineering tool using `SYS_SBRK` (`28 KB` dynamic buffer + entropy table) with ELF64 header inspection (`e_entry`, `PT_LOAD`, FNV-1a), hex dump + ASCII, printable strings extraction, integer Shannon entropy (`bits/byte`), x86_64 disassembler with control-flow/syscall highlighting, binary hex patcher (`patch`), interactive `--gui` / `--gui-demo` (with smooth cursor movement redraw), and the **`cutter`** shell command (`44` total).
+- **CrackMe Lab & `spkg` Integration (`initrd/crackme1.dels`, `initrd/crackme2.dels`, `initrd/repo.db`):** added `crackme1` (plaintext key `"SAFIRA_KEY_44"`), `crackme2` (XOR `0x5A`-encoded `"REX44"`), and registered `cutter` and `ctf_pack` in `repo.db` (`11` packages).
+- **Roadmap & Self-Tests (`ROADMAP.md`, `src/kernel.dels`, `delsafe.json`):** added the full `v5.1 -> v6.0` Cyber Range roadmap (Phases `44–50`), added `RunPhase44SelfTests` (zero PMM leaks), and bumped version banners/manifest to `v5.1.0`.
+
 ## [5.0.0] — Phase 43 (`systemd`-Style Service Manager `safirad.elf` & `svcctl.elf`)
 
 ### Added

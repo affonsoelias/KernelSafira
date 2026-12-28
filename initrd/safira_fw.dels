@@ -29,6 +29,8 @@ var
     i: Int64;
     mx: Int64;
     my: Int64;
+    prevMx: Int64;
+    prevMy: Int64;
     mb: Int64;
     prevBtn: Int64;
     ch: Int64;
@@ -202,10 +204,17 @@ begin
         RenderFwGui();
         running := 1;
         prevBtn := 0;
+        prevMx := -1;
+        prevMy := -1;
         while running = 1 do
             mx := MouseX();
             my := MouseY();
             mb := MouseBtns();
+            if (mx <> prevMx) or (my <> prevMy) then
+                prevMx := mx;
+                prevMy := my;
+                RenderFwGui();
+            end if;
             if (BitAnd(mb, 1) <> 0) and (BitAnd(prevBtn, 1) = 0) then
                 if (my >= 62) and (my < 86) then
                     if (mx >= 36) and (mx < 92) then FwCtl(FW_OP_SET_ENABLED, 1, 0); RenderFwGui();

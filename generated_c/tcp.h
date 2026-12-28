@@ -8,6 +8,8 @@
 #include <stddef.h>
 #include "ports.h"
 #include "pit.h"
+#include "spinlock.h"
+#include "firewall.h"
 #include "net.h"
 #include "dns.h"
 
@@ -26,9 +28,17 @@ static const int32_t TCP_SYN = 0x02;
 static const int32_t TCP_RST = 0x04;
 static const int32_t TCP_PSH = 0x08;
 static const int32_t TCP_ACK = 0x10;
+static const int32_t TCP_MAX_SOCKS = 8;
+static const int32_t TCP_RX_CAP = 1024;
+static const int32_t SOCK_FREE = 0;
+static const int32_t SOCK_LISTEN = 1;
+static const int32_t SOCK_ESTABLISHED = 2;
+static const int32_t SOCK_CLOSED = 3;
 
 typedef struct TTcpHeader TTcpHeader;
 typedef TTcpHeader* PTTcpHeader;
+typedef struct TTcpSocket TTcpSocket;
+typedef TTcpSocket* PTTcpSocket;
 struct __attribute__((packed)) TTcpHeader {
     uint16_t srcPort;
     uint16_t dstPort;
@@ -43,12 +53,60 @@ struct __attribute__((packed)) TTcpHeader {
 
 static inline TTcpHeader TcpHeader(uint16_t a_srcPort, uint16_t a_dstPort, uint32_t a_seqNum, uint32_t a_ackNum, uint8_t a_dataOff, uint8_t a_flags, uint16_t a_window, uint16_t a_checksum, uint16_t a_urgentPtr) { return (TTcpHeader){ .srcPort = a_srcPort, .dstPort = a_dstPort, .seqNum = a_seqNum, .ackNum = a_ackNum, .dataOff = a_dataOff, .flags = a_flags, .window = a_window, .checksum = a_checksum, .urgentPtr = a_urgentPtr }; }
 
+struct __attribute__((packed)) TTcpSocket {
+    uint8_t state;
+    uint8_t isLoopback;
+    int32_t peerSock;
+    int32_t pendingChild;
+    uint16_t localPort;
+    uint16_t remotePort;
+    uint8_t remoteIp[4];
+    uint32_t sndSeq;
+    uint32_t rcvNext;
+    int32_t rxHead;
+    int32_t rxTail;
+    int32_t rxCount;
+    uint8_t rxBuf[1024];
+};
+
+static inline TTcpSocket TcpSocket(uint8_t a_state, uint8_t a_isLoopback, int32_t a_peerSock, int32_t a_pendingChild, uint16_t a_localPort, uint16_t a_remotePort, const void* a_remoteIp, uint32_t a_sndSeq, uint32_t a_rcvNext, int32_t a_rxHead, int32_t a_rxTail, int32_t a_rxCount, const void* a_rxBuf) {
+    TTcpSocket _r = {0};
+    _r.state = a_state;
+    _r.isLoopback = a_isLoopback;
+    _r.peerSock = a_peerSock;
+    _r.pendingChild = a_pendingChild;
+    _r.localPort = a_localPort;
+    _r.remotePort = a_remotePort;
+    if (a_remoteIp) {
+        size_t _n = sizeof(_r.remoteIp);
+        for (size_t _fi = 0; _fi < _n; _fi++) ((uint8_t*)&_r.remoteIp)[_fi] = ((const uint8_t*)a_remoteIp)[_fi];
+    }
+    _r.sndSeq = a_sndSeq;
+    _r.rcvNext = a_rcvNext;
+    _r.rxHead = a_rxHead;
+    _r.rxTail = a_rxTail;
+    _r.rxCount = a_rxCount;
+    if (a_rxBuf) {
+        size_t _n = sizeof(_r.rxBuf);
+        for (size_t _fi = 0; _fi < _n; _fi++) ((uint8_t*)&_r.rxBuf)[_fi] = ((const uint8_t*)a_rxBuf)[_fi];
+    }
+    return _r;
+}
+
 #ifndef DELSAFE_SPAN_UInt8_DEFINED
 #define DELSAFE_SPAN_UInt8_DEFINED
 typedef struct { uint8_t* ptr; size_t len; } DelSafeSpan_UInt8;
 #endif
+void TcpInit(void);
 bool TcpVerifyLayout(void);
 bool TcpSendSegment(uint8_t dst0, uint8_t dst1, uint8_t dst2, uint8_t dst3, uint16_t srcPort, uint16_t dstPort, uint32_t seqNum, uint32_t ackNum, uint8_t flags, uintptr_t dataAddr, int32_t dataLen);
 bool TcpHttpGet(DelSafeSpan_UInt8 host, DelSafeSpan_UInt8 path, uint16_t port, DelSafeSpan_UInt8 dstBuf, int32_t* outLen);
+int32_t TcpSockListen(uint16_t port);
+int32_t TcpSockAccept(int32_t listenId);
+int32_t TcpSockConnect(uint8_t ip0, uint8_t ip1, uint8_t ip2, uint8_t ip3, uint16_t port, uint64_t timeoutTicks);
+int32_t TcpSockSend(int32_t sockId, uintptr_t srcAddr, int32_t len);
+int32_t TcpSockRecv(int32_t sockId, uintptr_t dstAddr, int32_t maxLen);
+bool TcpSockClose(int32_t sockId);
+int32_t TcpProbePort(uint8_t ip0, uint8_t ip1, uint8_t ip2, uint8_t ip3, uint16_t port);
 
 #endif // DELSAFE_TCP_H

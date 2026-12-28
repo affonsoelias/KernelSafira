@@ -74,6 +74,9 @@ type
   PDelSafeSpanElem_UInt8 = sched.PDelSafeSpanElem_UInt8;
   TDelSafeSpan_UInt8 = sched.TDelSafeSpan_UInt8;
 
+  PDelSafeSpanElem_UInt64 = sched.PDelSafeSpanElem_UInt64;
+  TDelSafeSpan_UInt64 = sched.TDelSafeSpan_UInt64;
+
 
 function IdtEntry(const A_offsetLow: UInt16; const A_selector: UInt16; const A_ist: UInt8; const A_typeAttr: UInt8; const A_offsetMid: UInt16; const A_offsetHigh: UInt32; const A_zero: UInt32): TIdtEntry;
 function IdtPointer(const A_limit: UInt16; const A_base: UInt64): TIdtPointer;
@@ -191,6 +194,30 @@ begin
   Result.len := PtrUInt(subLen);
 end;
 
+function DelSafeMakeSpan_UInt64(const p: PDelSafeSpanElem_UInt64; const n: PtrUInt): TDelSafeSpan_UInt64;
+begin
+  Result.ptr := p;
+  Result.len := n;
+end;
+
+function DelSafeSpanAt_UInt64(const s: TDelSafeSpan_UInt64; const idx: PtrUInt; const f: PChar; const ln: Int32): PDelSafeSpanElem_UInt64;
+begin
+  if idx >= s.len then
+    DelSafePanic(PChar('Span index out of bounds'#0), f, ln);
+  Result := PDelSafeSpanElem_UInt64(PtrUInt(s.ptr) + idx * SizeOf(UInt64));
+end;
+
+function DelSafeSubSpan_UInt64(const s: TDelSafeSpan_UInt64; const startIdx: Int64; const subLen: Int64; const f: PChar; const ln: Int32): TDelSafeSpan_UInt64;
+begin
+  if (startIdx < 0) or (subLen < 0) or (PtrUInt(startIdx) > s.len) or (PtrUInt(subLen) > (s.len - PtrUInt(startIdx))) then
+    DelSafePanic(PChar('SubSpan out of bounds'#0), f, ln);
+  if subLen > 0 then
+    Result.ptr := PDelSafeSpanElem_UInt64(PtrUInt(s.ptr) + PtrUInt(startIdx) * SizeOf(UInt64))
+  else
+    Result.ptr := nil;
+  Result.len := PtrUInt(subLen);
+end;
+
 procedure IdtInit();
 var
   i: Int32;
@@ -205,6 +232,7 @@ begin
     stubAddr := IsrGetStub(UInt32(i));
     IdtSetGate(UInt8(i), stubAddr, $0008, $8E);
   end;
+  IdtSetGate(3, IsrGetStub(3), $0008, $EE);
   IdtSetGate(64, IsrGetApicTimerStub(), $0008, $8E);
   IdtSetGate(65, IsrGetIpiStub(), $0008, $8E);
   IdtSetGate(255, IsrGetSpuriousStub(), $0008, $8E);
@@ -276,107 +304,114 @@ begin
   end
   else
   begin
-    if (vec < UInt64(32)) then
+    if (((vec = UInt64(1)) or (vec = UInt64(3))) and SchedIsTaskUser(SchedGetCurrentId())) then
     begin
-      SerialWriteStr(PChar('[EXCEPTION] Vector #'#0));
-      SerialWriteDec(vec);
-      SerialWriteStr(PChar(' | err='#0));
-      SerialWriteHex(err);
-      SerialWriteStr(PChar(' | RIP='#0));
-      SerialWriteHex(ripAddr);
-      SerialWriteLn(PChar(#0));
-      ConsoleSetColor(COLOR_WHITE, COLOR_RED);
-      ConsoleWriteStr(PChar(' [EXCEPTION] Vector #'#0));
-      ConsoleWriteDec(vec);
-      ConsoleWriteStr(PChar(' | RIP='#0));
-      ConsoleWriteHex(ripAddr);
-      ConsoleWriteLn(PChar(#0));
-      HaltForever();
+      Exit(SchedOnDebugTrap(nextRsp, UInt32(vec)));
     end
     else
     begin
-      if (vec = UInt64(32)) then
+      if (vec < UInt64(32)) then
       begin
-        PitOnTick();
-        SpeakerOnTick();
-        if ApicIsIoApicActive() then
-        begin
-          ApicSendEoi();
-        end
-        else
-        begin
-          PicSendEoi(0);
-        end;
-        nextRsp := SchedOnTimerTick(nextRsp);
+        SerialWriteStr(PChar('[EXCEPTION] Vector #'#0));
+        SerialWriteDec(vec);
+        SerialWriteStr(PChar(' | err='#0));
+        SerialWriteHex(err);
+        SerialWriteStr(PChar(' | RIP='#0));
+        SerialWriteHex(ripAddr);
+        SerialWriteLn(PChar(#0));
+        ConsoleSetColor(COLOR_WHITE, COLOR_RED);
+        ConsoleWriteStr(PChar(' [EXCEPTION] Vector #'#0));
+        ConsoleWriteDec(vec);
+        ConsoleWriteStr(PChar(' | RIP='#0));
+        ConsoleWriteHex(ripAddr);
+        ConsoleWriteLn(PChar(#0));
+        HaltForever();
       end
       else
       begin
-        if (vec = UInt64(33)) then
+        if (vec = UInt64(32)) then
         begin
-          KeyboardOnIrq();
+          PitOnTick();
+          SpeakerOnTick();
           if ApicIsIoApicActive() then
           begin
             ApicSendEoi();
           end
           else
           begin
-            PicSendEoi(1);
+            PicSendEoi(0);
           end;
+          nextRsp := SchedOnTimerTick(nextRsp);
         end
         else
         begin
-          if (vec = UInt64(44)) then
+          if (vec = UInt64(33)) then
           begin
-            MouseOnIrq();
+            KeyboardOnIrq();
             if ApicIsIoApicActive() then
             begin
               ApicSendEoi();
             end
             else
             begin
-              PicSendEoi(12);
+              PicSendEoi(1);
             end;
           end
           else
           begin
-            if (vec < UInt64(48)) then
+            if (vec = UInt64(44)) then
             begin
-              PicSendEoi(UInt8((vec - 32)));
-            end
-            else
-            begin
-              if (vec = UInt64(48)) then
+              MouseOnIrq();
+              if ApicIsIoApicActive() then
               begin
-                nextRsp := SchedOnYield(nextRsp);
+                ApicSendEoi();
               end
               else
               begin
-                if (vec = UInt64(64)) then
+                PicSendEoi(12);
+              end;
+            end
+            else
+            begin
+              if (vec < UInt64(48)) then
+              begin
+                PicSendEoi(UInt8((vec - 32)));
+              end
+              else
+              begin
+                if (vec = UInt64(48)) then
                 begin
-                  cpuIdx := ApicGetCurrentCpuIdx();
-                  ApicOnTimerTick(cpuIdx);
-                  ApicSendEoi();
-                  nextRsp := SchedOnApicTimerTick(cpuIdx, nextRsp);
+                  nextRsp := SchedOnYield(nextRsp);
                 end
                 else
                 begin
-                  if (vec = UInt64(65)) then
+                  if (vec = UInt64(64)) then
                   begin
                     cpuIdx := ApicGetCurrentCpuIdx();
-                    ApicOnIpi(cpuIdx);
+                    ApicOnTimerTick(cpuIdx);
                     ApicSendEoi();
-                    nextRsp := SchedOnIpi(cpuIdx, nextRsp);
+                    nextRsp := SchedOnApicTimerTick(cpuIdx, nextRsp);
                   end
                   else
                   begin
-                    if (vec = UInt64(128)) then
+                    if (vec = UInt64(65)) then
                     begin
-                      nextRsp := SyscallDispatch(nextRsp);
+                      cpuIdx := ApicGetCurrentCpuIdx();
+                      ApicOnIpi(cpuIdx);
+                      ApicSendEoi();
+                      nextRsp := SchedOnIpi(cpuIdx, nextRsp);
                     end
                     else
                     begin
-                      if (vec = UInt64(255)) then
+                      if (vec = UInt64(128)) then
                       begin
+                        nextRsp := SyscallDispatch(nextRsp);
+                      end
+                      else
+                      begin
+                        if (vec = UInt64(255)) then
+                        begin
+                        end;
                       end;
                     end;
                   end;

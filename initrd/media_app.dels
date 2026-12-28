@@ -26,6 +26,8 @@ var
     p: Int64;
     mx: Int64;
     my: Int64;
+    prevMx: Int64;
+    prevMy: Int64;
     mb: Int64;
     prevBtn: Int64;
     ch: Int64;
@@ -102,9 +104,12 @@ begin
     end if;
 
     RenderUi();
-    running := 1; prevBtn := 0;
+    running := 1; prevBtn := 0; prevMx := -1; prevMy := -1;
     while running = 1 do
         mx := MouseX(); my := MouseY(); mb := MouseBtns();
+        if (mx <> prevMx) or (my <> prevMy) then
+            prevMx := mx; prevMy := my; RenderUi();
+        end if;
         if (BitAnd(mb, 1) <> 0) and (BitAnd(prevBtn, 1) = 0) then
             if (my >= 86) and (my < 110) then
                 if (mx >= 76) and (mx < 184) then AudioPlay(StrPtr("chime.wav"));

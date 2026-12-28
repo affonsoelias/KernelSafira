@@ -102,10 +102,12 @@ function NetParseIpv4(const sp: TDelSafeSpan_UInt8; const outIp: TDelSafeSpan_UI
 function NetResolveArp(const ip0: UInt8; const ip1: UInt8; const ip2: UInt8; const ip3: UInt8; const outMac: TDelSafeSpan_UInt8): Boolean;
 function NetResolveNextHopMac(const ip0: UInt8; const ip1: UInt8; const ip2: UInt8; const ip3: UInt8; const outMac: TDelSafeSpan_UInt8): Boolean;
 function NetSendIpv4(const dst0: UInt8; const dst1: UInt8; const dst2: UInt8; const dst3: UInt8; const proto: UInt8; const payloadAddr: PtrUInt; const payloadLen: Int32): Boolean;
+function NetSendIpv4Ttl(const dst0: UInt8; const dst1: UInt8; const dst2: UInt8; const dst3: UInt8; const proto: UInt8; const ttl: UInt8; const payloadAddr: PtrUInt; const payloadLen: Int32): Boolean;
 function NetPollIpv4(const expectedProto: UInt8; const outSrcIp: TDelSafeSpan_UInt8; const dstPayloadAddr: PtrUInt; const maxLen: Int32; const outLen: PInt32): Boolean;
 function NetSendUdp(const dst0: UInt8; const dst1: UInt8; const dst2: UInt8; const dst3: UInt8; const srcPort: UInt16; const dstPort: UInt16; const dataAddr: PtrUInt; const dataLen: Int32): Boolean;
 function NetPollUdp(const listenPort: UInt16; const outSrcIp: TDelSafeSpan_UInt8; const outSrcPort: PUInt16; const dstDataAddr: PtrUInt; const maxLen: Int32; const outLen: PInt32): Boolean;
 function NetPing(const ip0: UInt8; const ip1: UInt8; const ip2: UInt8; const ip3: UInt8; const seq: UInt16; const outRttTicks: PUInt64): Boolean;
+function NetPingTtl(const ip0: UInt8; const ip1: UInt8; const ip2: UInt8; const ip3: UInt8; const seq: UInt16; const ttl: UInt8; const outRttTicks: PUInt64): Boolean;
 
 implementation
 
@@ -325,7 +327,7 @@ begin
   end;
   for i := 0 to 3 do
   begin
-    DelSafeSpanAt_UInt8(outIp, PtrUInt(i), PChar('net'#0), 277)^ := LocalIp[i];
+    DelSafeSpanAt_UInt8(outIp, PtrUInt(i), PChar('net'#0), 279)^ := LocalIp[i];
   end;
 end;
 
@@ -339,7 +341,7 @@ begin
   end;
   for i := 0 to 3 do
   begin
-    DelSafeSpanAt_UInt8(outGw, PtrUInt(i), PChar('net'#0), 289)^ := GatewayIp[i];
+    DelSafeSpanAt_UInt8(outGw, PtrUInt(i), PChar('net'#0), 291)^ := GatewayIp[i];
   end;
 end;
 
@@ -353,7 +355,7 @@ begin
   end;
   for i := 0 to 3 do
   begin
-    DelSafeSpanAt_UInt8(outDns, PtrUInt(i), PChar('net'#0), 301)^ := DnsServerIp[i];
+    DelSafeSpanAt_UInt8(outDns, PtrUInt(i), PChar('net'#0), 303)^ := DnsServerIp[i];
   end;
 end;
 
@@ -384,7 +386,7 @@ begin
   hasDigit := false;
   for i := 0 to (len - 1) do
   begin
-    b := DelSafeSpanAt_UInt8(sp, PtrUInt(i), PChar('net'#0), 331)^;
+    b := DelSafeSpanAt_UInt8(sp, PtrUInt(i), PChar('net'#0), 333)^;
     if ((b >= 48) and (b <= 57)) then
     begin
       val := ((val * 10) + Int32((b - 48)));
@@ -402,7 +404,7 @@ begin
         begin
           Exit(false);
         end;
-        DelSafeSpanAt_UInt8(outIp, PtrUInt(part), PChar('net'#0), 342)^ := UInt8(val);
+        DelSafeSpanAt_UInt8(outIp, PtrUInt(part), PChar('net'#0), 344)^ := UInt8(val);
         part := (part + 1);
         val := 0;
         hasDigit := false;
@@ -417,7 +419,7 @@ begin
   begin
     Exit(false);
   end;
-  DelSafeSpanAt_UInt8(outIp, PtrUInt(3), PChar('net'#0), 354)^ := UInt8(val);
+  DelSafeSpanAt_UInt8(outIp, PtrUInt(3), PChar('net'#0), 356)^ := UInt8(val);
   Exit(true);
 end;
 
@@ -508,6 +510,11 @@ begin
 end;
 
 function NetSendIpv4(const dst0: UInt8; const dst1: UInt8; const dst2: UInt8; const dst3: UInt8; const proto: UInt8; const payloadAddr: PtrUInt; const payloadLen: Int32): Boolean;
+begin
+  Exit(NetSendIpv4Ttl(dst0, dst1, dst2, dst3, proto, 64, payloadAddr, payloadLen));
+end;
+
+function NetSendIpv4Ttl(const dst0: UInt8; const dst1: UInt8; const dst2: UInt8; const dst3: UInt8; const proto: UInt8; const ttl: UInt8; const payloadAddr: PtrUInt; const payloadLen: Int32): Boolean;
 var
   dstMac: array[0..5] of UInt8;
   eth: PTEthHeader;
@@ -516,8 +523,12 @@ var
   sPtr: PUInt8;
   pHi: UInt16;
   pLo: UInt16;
+  srcPort: UInt16;
   dstPort: UInt16;
+  capFlags: UInt8;
+  capPayOff: Int32;
   ident: UInt16;
+  effTtl: UInt8;
 begin
   FillChar(dstMac, SizeOf(dstMac), 0);
   eth := nil;
@@ -527,19 +538,42 @@ begin
   begin
     Exit(false);
   end;
+  srcPort := 0;
   dstPort := 0;
+  capFlags := 0;
+  capPayOff := 0;
   if (((proto = IP_PROTO_UDP) or (proto = IP_PROTO_TCP)) and (payloadLen >= 4)) then
   begin
     // unsafe block
     begin
+      pHi := UInt16(PUInt8(PtrUInt((payloadAddr + 0)))^);
+      pLo := UInt16(PUInt8(PtrUInt((payloadAddr + 1)))^);
+      srcPort := ((pHi shl 8) or pLo);
       pHi := UInt16(PUInt8(PtrUInt((payloadAddr + 2)))^);
       pLo := UInt16(PUInt8(PtrUInt((payloadAddr + 3)))^);
+      dstPort := ((pHi shl 8) or pLo);
+      if ((proto = IP_PROTO_TCP) and (payloadLen >= 20)) then
+      begin
+        capFlags := PUInt8(PtrUInt((payloadAddr + 13)))^;
+        capPayOff := 20;
+      end
+      else
+      begin
+        if ((proto = IP_PROTO_UDP) and (payloadLen >= 8)) then
+        begin
+          capPayOff := 8;
+        end;
+      end;
     end;
-    dstPort := ((pHi shl 8) or pLo);
   end;
   if (not FwCheckPacket(FW_DIR_OUT, proto, dst0, dst1, dst2, dst3, dstPort)) then
   begin
     Exit(false);
+  end;
+  effTtl := ttl;
+  if (effTtl = 0) then
+  begin
+    effTtl := 64;
   end;
   if (not NetResolveNextHopMac(dst0, dst1, dst2, dst3, DelSafeMakeSpan_UInt8(@((dstMac)[0]), PtrUInt(Length(dstMac))))) then
   begin
@@ -562,7 +596,7 @@ begin
     ip^.totalLen := Htons(UInt16((20 + payloadLen)));
     ip^.ident := Htons(ident);
     ip^.flagsFrag := 0;
-    ip^.ttl := 64;
+    ip^.ttl := effTtl;
     ip^.proto := proto;
     ip^.checksum := 0;
     for i := 0 to 3 do
@@ -581,6 +615,7 @@ begin
       TxFrameBuf[(34 + i)] := sPtr^;
       i := (i + 1);
     end;
+    FwRecordCapture(FW_DIR_OUT, proto, capFlags, effTtl, LocalIp[0], LocalIp[1], LocalIp[2], LocalIp[3], dst0, dst1, dst2, dst3, srcPort, dstPort, (payloadAddr + PtrUInt(capPayOff)), (payloadLen - capPayOff));
     Exit(E1000SendPacket(PtrUInt((@TxFrameBuf[0])), PtrUInt((34 + payloadLen))));
   end;
 end;
@@ -658,11 +693,12 @@ begin
     begin
       Exit(false);
     end;
+    FwRecordCapture(FW_DIR_IN, expectedProto, 0, rxIp^.ttl, rxIp^.srcIp[0], rxIp^.srcIp[1], rxIp^.srcIp[2], rxIp^.srcIp[3], rxIp^.dstIp[0], rxIp^.dstIp[1], rxIp^.dstIp[2], rxIp^.dstIp[3], srcPort, 0, PtrUInt((@RxFrameBuf[(14 + ihlBytes)])), payLen);
     if (Int32(outSrcIp.len) >= 4) then
     begin
       for i := 0 to 3 do
       begin
-        DelSafeSpanAt_UInt8(outSrcIp, PtrUInt(i), PChar('net'#0), 680)^ := rxIp^.srcIp[i];
+        DelSafeSpanAt_UInt8(outSrcIp, PtrUInt(i), PChar('net'#0), 717)^ := rxIp^.srcIp[i];
       end;
     end;
     i := 0;
@@ -776,6 +812,11 @@ begin
 end;
 
 function NetPing(const ip0: UInt8; const ip1: UInt8; const ip2: UInt8; const ip3: UInt8; const seq: UInt16; const outRttTicks: PUInt64): Boolean;
+begin
+  Exit(NetPingTtl(ip0, ip1, ip2, ip3, seq, 64, outRttTicks));
+end;
+
+function NetPingTtl(const ip0: UInt8; const ip1: UInt8; const ip2: UInt8; const ip3: UInt8; const seq: UInt16; const ttl: UInt8; const outRttTicks: PUInt64): Boolean;
 var
   dstMac: array[0..5] of UInt8;
   eth: PTEthHeader;
@@ -783,6 +824,7 @@ var
   icmp: PTIcmpHeader;
   payload: PChar;
   i: Int32;
+  effTtl: UInt8;
   startTick: UInt64;
   rxLen: PtrUInt;
   rxEth: PTEthHeader;
@@ -806,6 +848,11 @@ begin
   begin
     Exit(false);
   end;
+  effTtl := ttl;
+  if (effTtl = 0) then
+  begin
+    effTtl := 64;
+  end;
   if (not NetResolveNextHopMac(ip0, ip1, ip2, ip3, DelSafeMakeSpan_UInt8(@((dstMac)[0]), PtrUInt(Length(dstMac))))) then
   begin
     Exit(false);
@@ -827,7 +874,7 @@ begin
     ip^.totalLen := Htons(44);
     ip^.ident := Htons(seq);
     ip^.flagsFrag := 0;
-    ip^.ttl := 64;
+    ip^.ttl := effTtl;
     ip^.proto := IP_PROTO_ICMP;
     ip^.checksum := 0;
     for i := 0 to 3 do
@@ -849,6 +896,7 @@ begin
       TxFrameBuf[(42 + i)] := UInt8(Ord(payload[i]));
     end;
     icmp^.checksum := NetChecksum16(PtrUInt((@TxFrameBuf[34])), 24);
+    FwRecordCapture(FW_DIR_OUT, IP_PROTO_ICMP, ICMP_ECHO_REQ, effTtl, LocalIp[0], LocalIp[1], LocalIp[2], LocalIp[3], ip0, ip1, ip2, ip3, 0, 0, PtrUInt((@TxFrameBuf[42])), 16);
     startTick := PitGetTicks();
     if (not E1000SendPacket(PtrUInt((@TxFrameBuf[0])), 58)) then
     begin
@@ -882,6 +930,7 @@ begin
                 begin
                   Exit(false);
                 end;
+                FwRecordCapture(FW_DIR_IN, IP_PROTO_ICMP, ICMP_ECHO_REP, rxIp^.ttl, rxIp^.srcIp[0], rxIp^.srcIp[1], rxIp^.srcIp[2], rxIp^.srcIp[3], LocalIp[0], LocalIp[1], LocalIp[2], LocalIp[3], 0, 0, PtrUInt((@RxFrameBuf[((14 + ihlBytes) + 8)])), 16);
                 if (outRttTicks <> nil) then
                 begin
                   outRttTicks^ := (PitGetTicks() - startTick);
@@ -924,7 +973,7 @@ begin
       begin
         for j := 0 to 5 do
         begin
-          DelSafeSpanAt_UInt8(outMac, PtrUInt(j), PChar('net'#0), 371)^ := ArpCache[i].mac[j];
+          DelSafeSpanAt_UInt8(outMac, PtrUInt(j), PChar('net'#0), 373)^ := ArpCache[i].mac[j];
         end;
       end;
       Exit(true);

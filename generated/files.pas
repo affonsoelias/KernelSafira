@@ -47,6 +47,7 @@ procedure TrashHandleClick(const wx: Int32; const wy: Int32; const ww: Int32; co
 procedure TrashHandleKey(const ch: Char);
 function FilesGetCwd(const outBuf: TDelSafeSpan_UInt8): Int32;
 function FilesGetEntryCount(): Int32;
+function FilesGetScroll(): Int32;
 function FilesGetMode(): Int32;
 function FilesGetPendingCmd(const outBuf: TDelSafeSpan_UInt8): Int32;
 function TrashGetEntryCount(): Int32;
@@ -70,15 +71,17 @@ const
   FM_AMBER = $00F59E0B;
   FM_RED = $00EF4444;
   FM_ROW_H = 16;
-  FM_MAX_ENTRIES = 32;
+  FM_MAX_ENTRIES = 96;
+  FM_SB_W = 14;
 
 var
   FilesCwd: array[0..47] of UInt8;
   FilesCwdLen: Int32;
-  FilesEntryIdx: array[0..31] of Int32;
+  FilesEntryIdx: array[0..95] of Int32;
   FilesEntryCount: Int32;
   FilesSelected: Int32;
   FilesScroll: Int32;
+  FilesLastVisRows: Int32;
   FilesMode: Int32;
   FilesInput: array[0..31] of UInt8;
   FilesInputLen: Int32;
@@ -86,10 +89,11 @@ var
   FilesStatusLen: Int32;
   FilesPendingCmd: array[0..79] of UInt8;
   FilesPendingCmdLen: Int32;
-  TrashEntryIdx: array[0..31] of Int32;
+  TrashEntryIdx: array[0..95] of Int32;
   TrashEntryCount: Int32;
   TrashSelected: Int32;
   TrashScroll: Int32;
+  TrashLastVisRows: Int32;
   TrashStatus: array[0..47] of UInt8;
   TrashStatusLen: Int32;
 
@@ -99,6 +103,11 @@ procedure FilesSetStatus(const msg: PChar); forward;
 procedure TrashSetStatus(const msg: PChar); forward;
 procedure FilesDrawSpanText(const px: Int32; const py: Int32; const bufAddr: PtrUInt; const len: Int32; const fg: UInt32; const bg: UInt32); forward;
 procedure FilesDrawDec(const px: Int32; const py: Int32; const val: UInt64; const fg: UInt32; const bg: UInt32); forward;
+procedure FilesClampScroll(const visRows: Int32); forward;
+procedure FilesEnsureSelectedVisible(); forward;
+procedure TrashClampScroll(const visRows: Int32); forward;
+procedure TrashEnsureSelectedVisible(); forward;
+procedure FilesDrawScrollbar(const sbX: Int32; const sbTop: Int32; const sbBot: Int32; const scrollPos: Int32; const totalItems: Int32; const visRows: Int32); forward;
 procedure FilesDrawBtn(const bx: Int32; const by: Int32; const bw: Int32; const &label: PChar; const borderCol: UInt32; const fgCol: UInt32); forward;
 function FilesIsTrashRoot(const nameBuf: TDelSafeSpan_UInt8; const nLen: Int32): Boolean; forward;
 function FilesIsDirectChild(const nameBuf: TDelSafeSpan_UInt8; const nLen: Int32): Boolean; forward;
@@ -143,12 +152,14 @@ begin
   FilesEntryCount := 0;
   FilesSelected := 0;
   FilesScroll := 0;
+  FilesLastVisRows := 13;
   FilesMode := FILES_MODE_BROWSE;
   FilesInputLen := 0;
   FilesPendingCmdLen := 0;
   TrashEntryCount := 0;
   TrashSelected := 0;
   TrashScroll := 0;
+  TrashLastVisRows := 10;
   FilesSetStatus(PChar('Ready.'#0));
   TrashSetStatus(PChar('Ready.'#0));
   FilesRefresh();
@@ -198,6 +209,7 @@ begin
     begin
       FilesSelected := (FilesEntryCount - 1);
     end;
+    FilesEnsureSelectedVisible();
   end;
 end;
 
@@ -233,6 +245,7 @@ begin
     begin
       TrashSelected := (TrashEntryCount - 1);
     end;
+    TrashEnsureSelectedVisible();
   end;
 end;
 
@@ -302,6 +315,8 @@ begin
   begin
     visRows := 1;
   end;
+  FilesLastVisRows := visRows;
+  FilesClampScroll(visRows);
   if (FilesEntryCount = 0) then
   begin
     FbDrawText((wx + 12), (listTop + 8), PChar('(Empty folder)'#0), FM_TEXT_DIM, FM_BG);
@@ -322,7 +337,7 @@ begin
       begin
         rowBg := FM_BG;
       end;
-      FbFillRect((wx + 2), rowY, (ww - 4), FM_ROW_H, rowBg);
+      FbFillRect((wx + 2), rowY, ((ww - FM_SB_W) - 6), FM_ROW_H, rowBg);
       if VfsIsDir(nodeIdx) then
       begin
         tagCol := FM_AMBER;
@@ -351,9 +366,9 @@ begin
         dispStart := 0;
       end;
       dispLen := (nLen - dispStart);
-      if (dispLen > 34) then
+      if (dispLen > 30) then
       begin
-        dispLen := 34;
+        dispLen := 30;
       end;
       if (dispLen > 0) then
       begin
@@ -365,12 +380,13 @@ begin
       if (not VfsIsDir(nodeIdx)) then
       begin
         sz := UInt64(VfsGetNodeSize(nodeIdx));
-        FilesDrawDec(((wx + ww) - 68), rowY, sz, FM_TEXT_DIM, rowBg);
-        FbDrawText(((wx + ww) - 18), rowY, PChar('B'#0), FM_TEXT_DIM, rowBg);
+        FilesDrawDec(((wx + ww) - 84), rowY, sz, FM_TEXT_DIM, rowBg);
+        FbDrawText(((wx + ww) - 34), rowY, PChar('B'#0), FM_TEXT_DIM, rowBg);
       end;
       row := (row + 1);
     end;
   end;
+  FilesDrawScrollbar((((wx + ww) - FM_SB_W) - 2), listTop, listBot, FilesScroll, FilesEntryCount, visRows);
   FbFillRect((wx + 2), ((wy + wh) - 20), (ww - 4), 18, FM_BAR_BG);
   // unsafe block
   begin
@@ -414,6 +430,8 @@ begin
   begin
     visRows := 1;
   end;
+  TrashLastVisRows := visRows;
+  TrashClampScroll(visRows);
   if (TrashEntryCount = 0) then
   begin
     FbDrawText((wx + 12), (listTop + 8), PChar('(Trash is empty)'#0), FM_TEXT_DIM, FM_BG);
@@ -434,7 +452,7 @@ begin
       begin
         rowBg := FM_BG;
       end;
-      FbFillRect((wx + 2), rowY, (ww - 4), FM_ROW_H, rowBg);
+      FbFillRect((wx + 2), rowY, ((ww - FM_SB_W) - 6), FM_ROW_H, rowBg);
       if VfsIsDir(nodeIdx) then
       begin
         FbDrawText((wx + 8), rowY, PChar('[DIR]'#0), FM_AMBER, rowBg);
@@ -450,7 +468,7 @@ begin
         dispBuf[0] := 47;
         dispLen := 1;
         i := 6;
-        while ((i < nLen) and (dispLen < 34)) do
+        while ((i < nLen) and (dispLen < 32)) do
         begin
           b := nameBuf[i];
           if (b = 126) then
@@ -469,6 +487,7 @@ begin
       row := (row + 1);
     end;
   end;
+  FilesDrawScrollbar((((wx + ww) - FM_SB_W) - 2), listTop, listBot, TrashScroll, TrashEntryCount, visRows);
   FbFillRect((wx + 2), ((wy + wh) - 20), (ww - 4), 18, FM_BAR_BG);
   // unsafe block
   begin
@@ -485,6 +504,11 @@ var
   ty: Int32;
   listTop: Int32;
   listBot: Int32;
+  visRows: Int32;
+  sbX: Int32;
+  trackTop: Int32;
+  trackH: Int32;
+  maxScroll: Int32;
   clickedIdx: Int32;
   nodeIdx: Int32;
 begin
@@ -552,7 +576,42 @@ begin
   end;
   listTop := (wy + 66);
   listBot := ((wy + wh) - 22);
-  if ((((my >= listTop) and (my < listBot)) and (mx >= (wx + 2))) and (mx < ((wx + ww) - 2))) then
+  visRows := ((listBot - listTop) div FM_ROW_H);
+  if (visRows < 1) then
+  begin
+    visRows := 1;
+  end;
+  FilesLastVisRows := visRows;
+  sbX := (((wx + ww) - FM_SB_W) - 2);
+  if ((((my >= listTop) and (my < listBot)) and (mx >= sbX)) and (mx < ((wx + ww) - 2))) then
+  begin
+    if (my < (listTop + 16)) then
+    begin
+      FilesScroll := (FilesScroll - 3);
+      FilesClampScroll(visRows);
+    end
+    else
+    begin
+      if (my >= (listBot - 16)) then
+      begin
+        FilesScroll := (FilesScroll + 3);
+        FilesClampScroll(visRows);
+      end
+      else
+      begin
+        maxScroll := (FilesEntryCount - visRows);
+        trackTop := (listTop + 17);
+        trackH := ((listBot - 17) - trackTop);
+        if ((maxScroll > 0) and (trackH > 0)) then
+        begin
+          FilesScroll := (((my - trackTop) * maxScroll) div trackH);
+          FilesClampScroll(visRows);
+        end;
+      end;
+    end;
+    Exit(FILES_ACT_NONE);
+  end;
+  if ((((my >= listTop) and (my < listBot)) and (mx >= (wx + 2))) and (mx < sbX)) then
   begin
     clickedIdx := (FilesScroll + ((my - listTop) div FM_ROW_H));
     if ((clickedIdx >= 0) and (clickedIdx < FilesEntryCount)) then
@@ -577,6 +636,7 @@ end;
 function FilesHandleKey(const ch: Char): Int32;
 var
   code: UInt8;
+  step: Int32;
 begin
   code := UInt8(Ord(ch));
   if (FilesMode <> FILES_MODE_BROWSE) then
@@ -617,11 +677,17 @@ begin
     end;
     Exit(FILES_ACT_NONE);
   end;
+  step := FilesLastVisRows;
+  if (step < 1) then
+  begin
+    step := 13;
+  end;
   if (code = KEY_UP) then
   begin
     if (FilesSelected > 0) then
     begin
       FilesSelected := (FilesSelected - 1);
+      FilesEnsureSelectedVisible();
     end;
   end
   else
@@ -631,31 +697,84 @@ begin
       if ((FilesSelected + 1) < FilesEntryCount) then
       begin
         FilesSelected := (FilesSelected + 1);
+        FilesEnsureSelectedVisible();
       end;
     end
     else
     begin
-      if ((ch = #10) or (ch = #13)) then
+      if (code = KEY_PGUP) then
       begin
-        Exit(FilesEnterOrOpenSelected());
+        if (FilesEntryCount > 0) then
+        begin
+          FilesSelected := (FilesSelected - step);
+          if (FilesSelected < 0) then
+          begin
+            FilesSelected := 0;
+          end;
+          FilesEnsureSelectedVisible();
+        end;
       end
       else
       begin
-        if (code = 3) then
+        if (code = KEY_PGDN) then
         begin
-          FilesCopySelectedPath();
+          if (FilesEntryCount > 0) then
+          begin
+            FilesSelected := (FilesSelected + step);
+            if (FilesSelected >= FilesEntryCount) then
+            begin
+              FilesSelected := (FilesEntryCount - 1);
+            end;
+            FilesEnsureSelectedVisible();
+          end;
         end
         else
         begin
-          if (code = 127) then
+          if (code = KEY_HOME) then
           begin
-            FilesDeleteSelected();
+            if (FilesEntryCount > 0) then
+            begin
+              FilesSelected := 0;
+              FilesEnsureSelectedVisible();
+            end;
           end
           else
           begin
-            if (ch = #8) then
+            if (code = KEY_END) then
             begin
-              FilesGoUp();
+              if (FilesEntryCount > 0) then
+              begin
+                FilesSelected := (FilesEntryCount - 1);
+                FilesEnsureSelectedVisible();
+              end;
+            end
+            else
+            begin
+              if ((ch = #10) or (ch = #13)) then
+              begin
+                Exit(FilesEnterOrOpenSelected());
+              end
+              else
+              begin
+                if (code = 3) then
+                begin
+                  FilesCopySelectedPath();
+                end
+                else
+                begin
+                  if (code = 127) then
+                  begin
+                    FilesDeleteSelected();
+                  end
+                  else
+                  begin
+                    if (ch = #8) then
+                    begin
+                      FilesGoUp();
+                    end;
+                  end;
+                end;
+              end;
             end;
           end;
         end;
@@ -670,6 +789,11 @@ var
   ty: Int32;
   listTop: Int32;
   listBot: Int32;
+  visRows: Int32;
+  sbX: Int32;
+  trackTop: Int32;
+  trackH: Int32;
+  maxScroll: Int32;
   clickedIdx: Int32;
 begin
   ty := (wy + 24);
@@ -700,7 +824,42 @@ begin
   end;
   listTop := (wy + 48);
   listBot := ((wy + wh) - 22);
-  if ((((my >= listTop) and (my < listBot)) and (mx >= (wx + 2))) and (mx < ((wx + ww) - 2))) then
+  visRows := ((listBot - listTop) div FM_ROW_H);
+  if (visRows < 1) then
+  begin
+    visRows := 1;
+  end;
+  TrashLastVisRows := visRows;
+  sbX := (((wx + ww) - FM_SB_W) - 2);
+  if ((((my >= listTop) and (my < listBot)) and (mx >= sbX)) and (mx < ((wx + ww) - 2))) then
+  begin
+    if (my < (listTop + 16)) then
+    begin
+      TrashScroll := (TrashScroll - 3);
+      TrashClampScroll(visRows);
+    end
+    else
+    begin
+      if (my >= (listBot - 16)) then
+      begin
+        TrashScroll := (TrashScroll + 3);
+        TrashClampScroll(visRows);
+      end
+      else
+      begin
+        maxScroll := (TrashEntryCount - visRows);
+        trackTop := (listTop + 17);
+        trackH := ((listBot - 17) - trackTop);
+        if ((maxScroll > 0) and (trackH > 0)) then
+        begin
+          TrashScroll := (((my - trackTop) * maxScroll) div trackH);
+          TrashClampScroll(visRows);
+        end;
+      end;
+    end;
+    Exit;
+  end;
+  if ((((my >= listTop) and (my < listBot)) and (mx >= (wx + 2))) and (mx < sbX)) then
   begin
     clickedIdx := (TrashScroll + ((my - listTop) div FM_ROW_H));
     if ((clickedIdx >= 0) and (clickedIdx < TrashEntryCount)) then
@@ -713,13 +872,20 @@ end;
 procedure TrashHandleKey(const ch: Char);
 var
   code: UInt8;
+  step: Int32;
 begin
   code := UInt8(Ord(ch));
+  step := TrashLastVisRows;
+  if (step < 1) then
+  begin
+    step := 10;
+  end;
   if (code = KEY_UP) then
   begin
     if (TrashSelected > 0) then
     begin
       TrashSelected := (TrashSelected - 1);
+      TrashEnsureSelectedVisible();
     end;
   end
   else
@@ -729,13 +895,66 @@ begin
       if ((TrashSelected + 1) < TrashEntryCount) then
       begin
         TrashSelected := (TrashSelected + 1);
+        TrashEnsureSelectedVisible();
       end;
     end
     else
     begin
-      if ((ch = #10) or (ch = #13)) then
+      if (code = KEY_PGUP) then
       begin
-        TrashRestoreSelected();
+        if (TrashEntryCount > 0) then
+        begin
+          TrashSelected := (TrashSelected - step);
+          if (TrashSelected < 0) then
+          begin
+            TrashSelected := 0;
+          end;
+          TrashEnsureSelectedVisible();
+        end;
+      end
+      else
+      begin
+        if (code = KEY_PGDN) then
+        begin
+          if (TrashEntryCount > 0) then
+          begin
+            TrashSelected := (TrashSelected + step);
+            if (TrashSelected >= TrashEntryCount) then
+            begin
+              TrashSelected := (TrashEntryCount - 1);
+            end;
+            TrashEnsureSelectedVisible();
+          end;
+        end
+        else
+        begin
+          if (code = KEY_HOME) then
+          begin
+            if (TrashEntryCount > 0) then
+            begin
+              TrashSelected := 0;
+              TrashEnsureSelectedVisible();
+            end;
+          end
+          else
+          begin
+            if (code = KEY_END) then
+            begin
+              if (TrashEntryCount > 0) then
+              begin
+                TrashSelected := (TrashEntryCount - 1);
+                TrashEnsureSelectedVisible();
+              end;
+            end
+            else
+            begin
+              if ((ch = #10) or (ch = #13)) then
+              begin
+                TrashRestoreSelected();
+              end;
+            end;
+          end;
+        end;
       end;
     end;
   end;
@@ -753,7 +972,7 @@ begin
   end;
   for i := 0 to (n - 1) do
   begin
-    DelSafeSpanAt_UInt8(outBuf, PtrUInt(i), PChar('files'#0), 314)^ := FilesCwd[i];
+    DelSafeSpanAt_UInt8(outBuf, PtrUInt(i), PChar('files'#0), 449)^ := FilesCwd[i];
   end;
   Exit(n);
 end;
@@ -761,6 +980,11 @@ end;
 function FilesGetEntryCount(): Int32;
 begin
   Exit(FilesEntryCount);
+end;
+
+function FilesGetScroll(): Int32;
+begin
+  Exit(FilesScroll);
 end;
 
 function FilesGetMode(): Int32;
@@ -780,7 +1004,7 @@ begin
   end;
   for i := 0 to (n - 1) do
   begin
-    DelSafeSpanAt_UInt8(outBuf, PtrUInt(i), PChar('files'#0), 339)^ := FilesPendingCmd[i];
+    DelSafeSpanAt_UInt8(outBuf, PtrUInt(i), PChar('files'#0), 479)^ := FilesPendingCmd[i];
   end;
   Exit(n);
 end;
@@ -898,7 +1122,7 @@ begin
     FilesSetStatus(PChar('Read-only (TarFS).'#0));
     Exit;
   end;
-  if VfsMoveToTrash(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((nameBuf)[0]), PtrUInt(Length(nameBuf))), Int64(0), Int64(nLen), PChar('files'#0), 625)) then
+  if VfsMoveToTrash(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((nameBuf)[0]), PtrUInt(Length(nameBuf))), Int64(0), Int64(nLen), PChar('files'#0), 766)) then
   begin
     FilesRefresh();
     TrashRefresh();
@@ -991,6 +1215,182 @@ begin
   end;
 end;
 
+procedure FilesClampScroll(const visRows: Int32);
+var
+  v: Int32;
+  maxScroll: Int32;
+begin
+  v := visRows;
+  if (v < 1) then
+  begin
+    v := 1;
+  end;
+  maxScroll := (FilesEntryCount - v);
+  if (maxScroll < 0) then
+  begin
+    maxScroll := 0;
+  end;
+  if (FilesScroll < 0) then
+  begin
+    FilesScroll := 0;
+  end
+  else
+  begin
+    if (FilesScroll > maxScroll) then
+    begin
+      FilesScroll := maxScroll;
+    end;
+  end;
+end;
+
+procedure FilesEnsureSelectedVisible();
+var
+  visRows: Int32;
+begin
+  visRows := FilesLastVisRows;
+  if (visRows < 1) then
+  begin
+    visRows := 13;
+  end;
+  if (FilesSelected < FilesScroll) then
+  begin
+    FilesScroll := FilesSelected;
+  end
+  else
+  begin
+    if (FilesSelected >= (FilesScroll + visRows)) then
+    begin
+      FilesScroll := ((FilesSelected - visRows) + 1);
+    end;
+  end;
+  FilesClampScroll(visRows);
+end;
+
+procedure TrashClampScroll(const visRows: Int32);
+var
+  v: Int32;
+  maxScroll: Int32;
+begin
+  v := visRows;
+  if (v < 1) then
+  begin
+    v := 1;
+  end;
+  maxScroll := (TrashEntryCount - v);
+  if (maxScroll < 0) then
+  begin
+    maxScroll := 0;
+  end;
+  if (TrashScroll < 0) then
+  begin
+    TrashScroll := 0;
+  end
+  else
+  begin
+    if (TrashScroll > maxScroll) then
+    begin
+      TrashScroll := maxScroll;
+    end;
+  end;
+end;
+
+procedure TrashEnsureSelectedVisible();
+var
+  visRows: Int32;
+begin
+  visRows := TrashLastVisRows;
+  if (visRows < 1) then
+  begin
+    visRows := 10;
+  end;
+  if (TrashSelected < TrashScroll) then
+  begin
+    TrashScroll := TrashSelected;
+  end
+  else
+  begin
+    if (TrashSelected >= (TrashScroll + visRows)) then
+    begin
+      TrashScroll := ((TrashSelected - visRows) + 1);
+    end;
+  end;
+  TrashClampScroll(visRows);
+end;
+
+procedure FilesDrawScrollbar(const sbX: Int32; const sbTop: Int32; const sbBot: Int32; const scrollPos: Int32; const totalItems: Int32; const visRows: Int32);
+var
+  sbH: Int32;
+  trackTop: Int32;
+  trackBot: Int32;
+  trackH: Int32;
+  maxScroll: Int32;
+  thumbH: Int32;
+  thumbY: Int32;
+  upCol: UInt32;
+  dnCol: UInt32;
+begin
+  sbH := (sbBot - sbTop);
+  if (sbH < 36) then
+  begin
+    Exit;
+  end;
+  FbFillRect(sbX, sbTop, FM_SB_W, sbH, FM_BAR_BG);
+  FbDrawRectBorder(sbX, sbTop, FM_SB_W, sbH, FM_BORDER);
+  if (scrollPos > 0) then
+  begin
+    upCol := FM_CYAN;
+  end
+  else
+  begin
+    upCol := FM_TEXT_DIM;
+  end;
+  FbFillRect((sbX + 1), (sbTop + 1), (FM_SB_W - 2), 15, FM_BTN_BG);
+  FbDrawRectBorder(sbX, sbTop, FM_SB_W, 16, FM_BORDER);
+  FbDrawChar((sbX + 3), sbTop, '^', upCol, FM_BTN_BG);
+  maxScroll := (totalItems - visRows);
+  if (maxScroll < 0) then
+  begin
+    maxScroll := 0;
+  end;
+  if (scrollPos < maxScroll) then
+  begin
+    dnCol := FM_CYAN;
+  end
+  else
+  begin
+    dnCol := FM_TEXT_DIM;
+  end;
+  FbFillRect((sbX + 1), (sbBot - 15), (FM_SB_W - 2), 14, FM_BTN_BG);
+  FbDrawRectBorder(sbX, (sbBot - 16), FM_SB_W, 16, FM_BORDER);
+  FbDrawChar((sbX + 3), (sbBot - 16), 'v', dnCol, FM_BTN_BG);
+  trackTop := (sbTop + 17);
+  trackBot := (sbBot - 17);
+  trackH := (trackBot - trackTop);
+  if (trackH < 6) then
+  begin
+    Exit;
+  end;
+  if (maxScroll > 0) then
+  begin
+    thumbH := ((trackH * visRows) div totalItems);
+    if (thumbH < 12) then
+    begin
+      thumbH := 12;
+    end;
+    if (thumbH > trackH) then
+    begin
+      thumbH := trackH;
+    end;
+    thumbY := (trackTop + ((scrollPos * (trackH - thumbH)) div maxScroll));
+    FbFillRect((sbX + 2), thumbY, (FM_SB_W - 4), thumbH, FM_BTN_ACCENT);
+    FbDrawRectBorder((sbX + 2), thumbY, (FM_SB_W - 4), thumbH, FM_CYAN);
+  end
+  else
+  begin
+    FbFillRect((sbX + 2), (trackTop + 1), (FM_SB_W - 4), (trackH - 2), FM_BTN_BG);
+  end;
+end;
+
 procedure FilesDrawBtn(const bx: Int32; const by: Int32; const bw: Int32; const &label: PChar; const borderCol: UInt32; const fgCol: UInt32);
 var
   len: Int32;
@@ -1009,11 +1409,11 @@ end;
 
 function FilesIsTrashRoot(const nameBuf: TDelSafeSpan_UInt8; const nLen: Int32): Boolean;
 begin
-  if ((((((nLen = 5) and (DelSafeSpanAt_UInt8(nameBuf, PtrUInt(0), PChar('files'#0), 169)^ = 116)) and (DelSafeSpanAt_UInt8(nameBuf, PtrUInt(1), PChar('files'#0), 169)^ = 114)) and (DelSafeSpanAt_UInt8(nameBuf, PtrUInt(2), PChar('files'#0), 170)^ = 97)) and (DelSafeSpanAt_UInt8(nameBuf, PtrUInt(3), PChar('files'#0), 170)^ = 115)) and (DelSafeSpanAt_UInt8(nameBuf, PtrUInt(4), PChar('files'#0), 170)^ = 104)) then
+  if ((((((nLen = 5) and (DelSafeSpanAt_UInt8(nameBuf, PtrUInt(0), PChar('files'#0), 296)^ = 116)) and (DelSafeSpanAt_UInt8(nameBuf, PtrUInt(1), PChar('files'#0), 296)^ = 114)) and (DelSafeSpanAt_UInt8(nameBuf, PtrUInt(2), PChar('files'#0), 297)^ = 97)) and (DelSafeSpanAt_UInt8(nameBuf, PtrUInt(3), PChar('files'#0), 297)^ = 115)) and (DelSafeSpanAt_UInt8(nameBuf, PtrUInt(4), PChar('files'#0), 297)^ = 104)) then
   begin
     Exit(true);
   end;
-  if (((((((nLen >= 6) and (DelSafeSpanAt_UInt8(nameBuf, PtrUInt(0), PChar('files'#0), 173)^ = 116)) and (DelSafeSpanAt_UInt8(nameBuf, PtrUInt(1), PChar('files'#0), 173)^ = 114)) and (DelSafeSpanAt_UInt8(nameBuf, PtrUInt(2), PChar('files'#0), 174)^ = 97)) and (DelSafeSpanAt_UInt8(nameBuf, PtrUInt(3), PChar('files'#0), 174)^ = 115)) and (DelSafeSpanAt_UInt8(nameBuf, PtrUInt(4), PChar('files'#0), 174)^ = 104)) and (DelSafeSpanAt_UInt8(nameBuf, PtrUInt(5), PChar('files'#0), 174)^ = 47)) then
+  if (((((((nLen >= 6) and (DelSafeSpanAt_UInt8(nameBuf, PtrUInt(0), PChar('files'#0), 300)^ = 116)) and (DelSafeSpanAt_UInt8(nameBuf, PtrUInt(1), PChar('files'#0), 300)^ = 114)) and (DelSafeSpanAt_UInt8(nameBuf, PtrUInt(2), PChar('files'#0), 301)^ = 97)) and (DelSafeSpanAt_UInt8(nameBuf, PtrUInt(3), PChar('files'#0), 301)^ = 115)) and (DelSafeSpanAt_UInt8(nameBuf, PtrUInt(4), PChar('files'#0), 301)^ = 104)) and (DelSafeSpanAt_UInt8(nameBuf, PtrUInt(5), PChar('files'#0), 301)^ = 47)) then
   begin
     Exit(true);
   end;
@@ -1037,7 +1437,7 @@ begin
     end;
     for i := 0 to (nLen - 1) do
     begin
-      if (DelSafeSpanAt_UInt8(nameBuf, PtrUInt(i), PChar('files'#0), 193)^ = 47) then
+      if (DelSafeSpanAt_UInt8(nameBuf, PtrUInt(i), PChar('files'#0), 320)^ = 47) then
       begin
         Exit(false);
       end;
@@ -1050,19 +1450,19 @@ begin
   end;
   for i := 0 to (FilesCwdLen - 1) do
   begin
-    if (DelSafeSpanAt_UInt8(nameBuf, PtrUInt(i), PChar('files'#0), 204)^ <> FilesCwd[i]) then
+    if (DelSafeSpanAt_UInt8(nameBuf, PtrUInt(i), PChar('files'#0), 331)^ <> FilesCwd[i]) then
     begin
       Exit(false);
     end;
   end;
-  if (DelSafeSpanAt_UInt8(nameBuf, PtrUInt(FilesCwdLen), PChar('files'#0), 208)^ <> 47) then
+  if (DelSafeSpanAt_UInt8(nameBuf, PtrUInt(FilesCwdLen), PChar('files'#0), 335)^ <> 47) then
   begin
     Exit(false);
   end;
   startIdx := (FilesCwdLen + 1);
   for i := startIdx to (nLen - 1) do
   begin
-    if (DelSafeSpanAt_UInt8(nameBuf, PtrUInt(i), PChar('files'#0), 213)^ = 47) then
+    if (DelSafeSpanAt_UInt8(nameBuf, PtrUInt(i), PChar('files'#0), 340)^ = 47) then
     begin
       Exit(false);
     end;
@@ -1082,13 +1482,13 @@ begin
     begin
       if (pos < Int32(outBuf.len)) then
       begin
-        DelSafeSpanAt_UInt8(outBuf, PtrUInt(pos), PChar('files'#0), 358)^ := FilesCwd[i];
+        DelSafeSpanAt_UInt8(outBuf, PtrUInt(pos), PChar('files'#0), 498)^ := FilesCwd[i];
         pos := (pos + 1);
       end;
     end;
     if (pos < Int32(outBuf.len)) then
     begin
-      DelSafeSpanAt_UInt8(outBuf, PtrUInt(pos), PChar('files'#0), 363)^ := 47;
+      DelSafeSpanAt_UInt8(outBuf, PtrUInt(pos), PChar('files'#0), 503)^ := 47;
       pos := (pos + 1);
     end;
   end;
@@ -1096,7 +1496,7 @@ begin
   begin
     if (pos < Int32(outBuf.len)) then
     begin
-      DelSafeSpanAt_UInt8(outBuf, PtrUInt(pos), PChar('files'#0), 369)^ := DelSafeSpanAt_UInt8(nameBuf, PtrUInt(i), PChar('files'#0), 369)^;
+      DelSafeSpanAt_UInt8(outBuf, PtrUInt(pos), PChar('files'#0), 509)^ := DelSafeSpanAt_UInt8(nameBuf, PtrUInt(i), PChar('files'#0), 509)^;
       pos := (pos + 1);
     end;
   end;
@@ -1120,7 +1520,7 @@ begin
       same := true;
       for j := 0 to (nLen - 1) do
       begin
-        if (nameBuf[j] <> DelSafeSpanAt_UInt8(pathSpan, PtrUInt(j), PChar('files'#0), 389)^) then
+        if (nameBuf[j] <> DelSafeSpanAt_UInt8(pathSpan, PtrUInt(j), PChar('files'#0), 529)^) then
         begin
           same := false;
           break;
@@ -1129,6 +1529,7 @@ begin
       if same then
       begin
         FilesSelected := i;
+        FilesEnsureSelectedVisible();
         Exit;
       end;
     end;
@@ -1168,7 +1569,7 @@ end;
 
 function FilesEndsWithElf(const nameBuf: TDelSafeSpan_UInt8; const nLen: Int32): Boolean;
 begin
-  Exit((((((nLen >= 4) and (DelSafeSpanAt_UInt8(nameBuf, PtrUInt((nLen - 4)), PChar('files'#0), 430)^ = 46)) and (DelSafeSpanAt_UInt8(nameBuf, PtrUInt((nLen - 3)), PChar('files'#0), 431)^ = 101)) and (DelSafeSpanAt_UInt8(nameBuf, PtrUInt((nLen - 2)), PChar('files'#0), 432)^ = 108)) and (DelSafeSpanAt_UInt8(nameBuf, PtrUInt((nLen - 1)), PChar('files'#0), 433)^ = 102)));
+  Exit((((((nLen >= 4) and (DelSafeSpanAt_UInt8(nameBuf, PtrUInt((nLen - 4)), PChar('files'#0), 571)^ = 46)) and (DelSafeSpanAt_UInt8(nameBuf, PtrUInt((nLen - 3)), PChar('files'#0), 572)^ = 101)) and (DelSafeSpanAt_UInt8(nameBuf, PtrUInt((nLen - 2)), PChar('files'#0), 573)^ = 108)) and (DelSafeSpanAt_UInt8(nameBuf, PtrUInt((nLen - 1)), PChar('files'#0), 574)^ = 102)));
 end;
 
 function FilesEndsWithImg(const nameBuf: TDelSafeSpan_UInt8; const nLen: Int32): Boolean;
@@ -1177,11 +1578,11 @@ begin
   begin
     Exit(false);
   end;
-  if ((((DelSafeSpanAt_UInt8(nameBuf, PtrUInt((nLen - 4)), PChar('files'#0), 439)^ = 46) and (DelSafeSpanAt_UInt8(nameBuf, PtrUInt((nLen - 3)), PChar('files'#0), 439)^ = 98)) and (DelSafeSpanAt_UInt8(nameBuf, PtrUInt((nLen - 2)), PChar('files'#0), 439)^ = 109)) and (DelSafeSpanAt_UInt8(nameBuf, PtrUInt((nLen - 1)), PChar('files'#0), 439)^ = 112)) then
+  if ((((DelSafeSpanAt_UInt8(nameBuf, PtrUInt((nLen - 4)), PChar('files'#0), 580)^ = 46) and (DelSafeSpanAt_UInt8(nameBuf, PtrUInt((nLen - 3)), PChar('files'#0), 580)^ = 98)) and (DelSafeSpanAt_UInt8(nameBuf, PtrUInt((nLen - 2)), PChar('files'#0), 580)^ = 109)) and (DelSafeSpanAt_UInt8(nameBuf, PtrUInt((nLen - 1)), PChar('files'#0), 580)^ = 112)) then
   begin
     Exit(true);
   end;
-  if ((((DelSafeSpanAt_UInt8(nameBuf, PtrUInt((nLen - 4)), PChar('files'#0), 442)^ = 46) and (DelSafeSpanAt_UInt8(nameBuf, PtrUInt((nLen - 3)), PChar('files'#0), 442)^ = 112)) and (DelSafeSpanAt_UInt8(nameBuf, PtrUInt((nLen - 2)), PChar('files'#0), 442)^ = 112)) and (DelSafeSpanAt_UInt8(nameBuf, PtrUInt((nLen - 1)), PChar('files'#0), 442)^ = 109)) then
+  if ((((DelSafeSpanAt_UInt8(nameBuf, PtrUInt((nLen - 4)), PChar('files'#0), 583)^ = 46) and (DelSafeSpanAt_UInt8(nameBuf, PtrUInt((nLen - 3)), PChar('files'#0), 583)^ = 112)) and (DelSafeSpanAt_UInt8(nameBuf, PtrUInt((nLen - 2)), PChar('files'#0), 583)^ = 112)) and (DelSafeSpanAt_UInt8(nameBuf, PtrUInt((nLen - 1)), PChar('files'#0), 583)^ = 109)) then
   begin
     Exit(true);
   end;
@@ -1198,13 +1599,13 @@ begin
   begin
     Exit(false);
   end;
-  if (DelSafeSpanAt_UInt8(nameBuf, PtrUInt((nLen - 4)), PChar('files'#0), 455)^ <> 46) then
+  if (DelSafeSpanAt_UInt8(nameBuf, PtrUInt((nLen - 4)), PChar('files'#0), 596)^ <> 46) then
   begin
     Exit(false);
   end;
-  c1 := DelSafeSpanAt_UInt8(nameBuf, PtrUInt((nLen - 3)), PChar('files'#0), 456)^;
-  c2 := DelSafeSpanAt_UInt8(nameBuf, PtrUInt((nLen - 2)), PChar('files'#0), 457)^;
-  c3 := DelSafeSpanAt_UInt8(nameBuf, PtrUInt((nLen - 1)), PChar('files'#0), 458)^;
+  c1 := DelSafeSpanAt_UInt8(nameBuf, PtrUInt((nLen - 3)), PChar('files'#0), 597)^;
+  c2 := DelSafeSpanAt_UInt8(nameBuf, PtrUInt((nLen - 2)), PChar('files'#0), 598)^;
+  c3 := DelSafeSpanAt_UInt8(nameBuf, PtrUInt((nLen - 1)), PChar('files'#0), 599)^;
   if ((c1 >= 97) and (c1 <= 122)) then
   begin
     c1 := UInt8((c1 - 32));
@@ -1234,7 +1635,7 @@ begin
   i := 0;
   while ((i < pathLen) and (pos < 79)) do
   begin
-    FilesPendingCmd[pos] := DelSafeSpanAt_UInt8(pathBuf, PtrUInt(i), PChar('files'#0), 479)^;
+    FilesPendingCmd[pos] := DelSafeSpanAt_UInt8(pathBuf, PtrUInt(i), PChar('files'#0), 620)^;
     pos := (pos + 1);
     i := (i + 1);
   end;
@@ -1265,11 +1666,11 @@ begin
   end;
   if (FilesMode = FILES_MODE_NEWDIR) then
   begin
-    res := VfsCreateDir(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pathBuf)[0]), PtrUInt(Length(pathBuf))), Int64(0), Int64(pathLen), PChar('files'#0), 556));
+    res := VfsCreateDir(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pathBuf)[0]), PtrUInt(Length(pathBuf))), Int64(0), Int64(pathLen), PChar('files'#0), 697));
     if (res >= 0) then
     begin
       FilesRefresh();
-      FilesSelectFullPath(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pathBuf)[0]), PtrUInt(Length(pathBuf))), Int64(0), Int64(pathLen), PChar('files'#0), 559));
+      FilesSelectFullPath(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pathBuf)[0]), PtrUInt(Length(pathBuf))), Int64(0), Int64(pathLen), PChar('files'#0), 700));
       FilesSetStatus(PChar('Folder created.'#0));
     end
     else
@@ -1284,12 +1685,12 @@ begin
       emptyByte := 0;
       // unsafe block
       begin
-        res := VfsCreateAndWrite(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pathBuf)[0]), PtrUInt(Length(pathBuf))), Int64(0), Int64(pathLen), PChar('files'#0), 568), PUInt8(PtrUInt(PtrUInt((@emptyByte)))), 0);
+        res := VfsCreateAndWrite(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pathBuf)[0]), PtrUInt(Length(pathBuf))), Int64(0), Int64(pathLen), PChar('files'#0), 709), PUInt8(PtrUInt(PtrUInt((@emptyByte)))), 0);
       end;
       if (res >= 0) then
       begin
         FilesRefresh();
-        FilesSelectFullPath(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pathBuf)[0]), PtrUInt(Length(pathBuf))), Int64(0), Int64(pathLen), PChar('files'#0), 575));
+        FilesSelectFullPath(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pathBuf)[0]), PtrUInt(Length(pathBuf))), Int64(0), Int64(pathLen), PChar('files'#0), 716));
         FilesSetStatus(PChar('File created.'#0));
       end
       else
@@ -1315,7 +1716,7 @@ begin
   end;
   nodeIdx := TrashEntryIdx[TrashSelected];
   nLen := VfsGetNodeName(nodeIdx, DelSafeMakeSpan_UInt8(@((nameBuf)[0]), PtrUInt(Length(nameBuf))));
-  if ((nLen > 6) and VfsRestoreFromTrash(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((nameBuf)[0]), PtrUInt(Length(nameBuf))), Int64(0), Int64(nLen), PChar('files'#0), 645))) then
+  if ((nLen > 6) and VfsRestoreFromTrash(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((nameBuf)[0]), PtrUInt(Length(nameBuf))), Int64(0), Int64(nLen), PChar('files'#0), 786))) then
   begin
     TrashRefresh();
     FilesRefresh();

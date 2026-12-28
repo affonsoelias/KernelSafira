@@ -1,0 +1,299 @@
+module safira_dbg;
+
+// Native Ring 3 Mini Debugger (INT 3 / #BP, RFLAGS.TF / #DB single-step).
+// Uses SYS_DEBUG (40) via DebugCtl(op, a1, a2, a3).
+// Modes:
+//   --demo <elf> [args] : automated entry/step/breakpoint/resume verification
+//   <elf> [args]        : interactive dbg> prompt (regs/step/cont/bp/peek/quit)
+
+const
+    DBG_SPAWN = 0;
+    DBG_REGS  = 1;
+    DBG_SETBP = 2;
+    DBG_CLRBP = 3;
+    DBG_STEP  = 4;
+    DBG_CONT  = 5;
+    DBG_WAIT  = 6;
+    DBG_PEEK  = 7;
+
+var
+    argsBuf: array[96] of UInt8;
+    elfBuf: array[48] of UInt8;
+    childArgs: array[64] of UInt8;
+    regsBuf: array[128] of UInt8;
+    inBuf: array[64] of UInt8;
+    tokBuf: array[32] of UInt8;
+    argLen: Int64;
+    elfLen: Int64;
+    cArgLen: Int64;
+    tid: Int64;
+    exitCode: Int64;
+    entryRip: Int64;
+    stepRip: Int64;
+    bpAddr: Int64;
+    st: Int64;
+    bVal: Int64;
+    p: Int64;
+
+function MemEq(a: Int64; aLen: Int64; b: Int64; bLen: Int64) return Int64 is
+var k: Int64;
+begin
+    if aLen <> bLen then return 0; end if;
+    for k := 0 to aLen - 1 do
+        if Peek8(a + k) <> Peek8(b + k) then return 0; end if;
+    end for;
+    return 1;
+end MemEq;
+
+function ParseHex(addr: Int64; len: Int64) return Int64 is
+var
+    v: Int64;
+    k: Int64;
+    b: Int64;
+begin
+    v := 0;
+    k := 0;
+    if (len >= 2) and (Peek8(addr) = '0') and ((Peek8(addr + 1) = 'x') or (Peek8(addr + 1) = 'X')) then
+        k := 2;
+    end if;
+    while k < len do
+        b := Peek8(addr + k);
+        if (b >= '0') and (b <= '9') then v := (v shl 4) + (b - '0');
+        else if (b >= 'a') and (b <= 'f') then v := (v shl 4) + (b - 'a' + 10);
+        else if (b >= 'A') and (b <= 'F') then v := (v shl 4) + (b - 'A' + 10);
+        else break;
+        end if;
+        k := k + 1;
+    end while;
+    return v;
+end ParseHex;
+
+function WaitStop return Int64 is
+var
+    guard: Int64;
+    r: Int64;
+begin
+    guard := 0;
+    while guard < 400 do
+        r := DebugCtl(DBG_WAIT, tid, AddrOf(exitCode), 0);
+        if r <> 0 then return r; end if;
+        Sleep(10);
+        guard := guard + 1;
+    end while;
+    return -1;
+end WaitStop;
+
+procedure PrintRegs is
+begin
+    DebugCtl(DBG_REGS, tid, AddrOf(regsBuf), 0);
+    Print("RIP="); PrintHex(Peek64(AddrOf(regsBuf) + 0));
+    Print(" RSP="); PrintHex(Peek64(AddrOf(regsBuf) + 8));
+    Print(" RBP="); PrintHex(Peek64(AddrOf(regsBuf) + 16));
+    PrintLn("");
+    Print("RAX="); PrintHex(Peek64(AddrOf(regsBuf) + 32));
+    Print(" RBX="); PrintHex(Peek64(AddrOf(regsBuf) + 40));
+    Print(" RFLAGS="); PrintHex(Peek64(AddrOf(regsBuf) + 24));
+    PrintLn("");
+end PrintRegs;
+
+function ReadArgTok(posAddr: Int64; dstAddr: Int64; maxLen: Int64) return Int64 is
+var
+    i: Int64;
+    n: Int64;
+begin
+    i := Peek64(posAddr);
+    while (i < argLen) and (argsBuf[i] = ' ') do i := i + 1; end while;
+    n := 0;
+    while (i < argLen) and (argsBuf[i] <> ' ') and (n < (maxLen - 1)) do
+        Poke8(dstAddr + n, argsBuf[i]);
+        n := n + 1; i := i + 1;
+    end while;
+    Poke8(dstAddr + n, 0);
+    Poke64(posAddr, i);
+    return n;
+end ReadArgTok;
+
+procedure RunDemo is
+var
+    okEntry: Int64;
+    okStep: Int64;
+    okBpCc: Int64;
+    okBpHit: Int64;
+    ex: Int64;
+    cPtr: Int64;
+begin
+    cPtr := 0;
+    if cArgLen > 0 then cPtr := AddrOf(childArgs); end if;
+    tid := DebugCtl(DBG_SPAWN, AddrOf(elfBuf), elfLen, cPtr);
+    if tid <= 0 then PrintLn("[SAFIRA-DBG] spawn failed."); Exit(1); end if;
+
+    DebugCtl(DBG_REGS, tid, AddrOf(regsBuf), 0);
+    entryRip := Peek64(AddrOf(regsBuf));
+    okEntry := 0;
+    if (entryRip = $40000078) and (DebugCtl(DBG_PEEK, tid, entryRip, 0) = $E9) then
+        okEntry := 1;
+    end if;
+
+    // 1. Single-step jmp main via RFLAGS.TF (#DB vector 1)
+    DebugCtl(DBG_STEP, tid, 0, 0);
+    st := WaitStop();
+    okStep := 0;
+    stepRip := 0;
+    if st = 1 then
+        DebugCtl(DBG_REGS, tid, AddrOf(regsBuf), 0);
+        stepRip := Peek64(AddrOf(regsBuf));
+        if stepRip > entryRip then okStep := 1; end if;
+    end if;
+
+    // 2. Patch INT 3 (0xCC) at stepRip + 4 (mov r12, rbp)
+    bpAddr := stepRip + 4;
+    okBpCc := 0;
+    if (DebugCtl(DBG_SETBP, tid, bpAddr, 0) >= 0) and (DebugCtl(DBG_PEEK, tid, bpAddr, 0) = $CC) then
+        okBpCc := 1;
+    end if;
+
+    // 3. Continue until #BP (vector 3) fires and original opcode is restored
+    DebugCtl(DBG_CONT, tid, 0, 0);
+    st := WaitStop();
+    okBpHit := 0;
+    if st = 3 then
+        DebugCtl(DBG_REGS, tid, AddrOf(regsBuf), 0);
+        if (Peek64(AddrOf(regsBuf)) = bpAddr) and (DebugCtl(DBG_PEEK, tid, bpAddr, 0) <> $CC) then
+            okBpHit := 1;
+        end if;
+    end if;
+
+    // 4. Continue to clean exit and reap
+    exitCode := -1;
+    DebugCtl(DBG_CONT, tid, 0, 0);
+    st := WaitStop();
+    ex := Peek32(AddrOf(exitCode));
+
+    Print("[SAFIRA-DBG] entry="); PrintHex(entryRip);
+    Print(" step_db="); PrintDec(okStep);
+    Print(" bp_cc="); PrintDec(okBpCc);
+    Print(" bp_hit="); PrintDec(okBpHit);
+    Print(" exit="); PrintDec(ex);
+    PrintLn("");
+
+    if (okEntry = 1) and (okStep = 1) and (okBpCc = 1) and (okBpHit = 1) and (st = 2) and (ex = 0) then
+        Exit(45);
+    end if;
+    Exit(1);
+end RunDemo;
+
+procedure RunInteractive is
+var
+    cPtr: Int64;
+    n: Int64;
+    lLen: Int64;
+    ch: Int64;
+    tLen: Int64;
+    i: Int64;
+    aAddr: Int64;
+begin
+    cPtr := 0;
+    if cArgLen > 0 then cPtr := AddrOf(childArgs); end if;
+    tid := DebugCtl(DBG_SPAWN, AddrOf(elfBuf), elfLen, cPtr);
+    if tid <= 0 then PrintLn("[SAFIRA-DBG] spawn failed."); Exit(1); end if;
+
+    PrintLn("[SAFIRA-DBG] Attached. Cmds: regs | step | cont | bp <hex> | peek <hex> | quit");
+    PrintRegs();
+
+    while true do
+        Print("dbg> ");
+        lLen := 0;
+        while true do
+            n := Syscall(6, AddrOf(tokBuf), 1);
+            if n > 0 then
+                ch := tokBuf[0];
+                if (ch = 10) or (ch = 13) then PrintLn(""); break;
+                else if (ch = 8) or (ch = 127) then
+                    if lLen > 0 then lLen := lLen - 1; end if;
+                else if (ch >= 32) and (ch < 127) and (lLen < 62) then
+                    inBuf[lLen] := ch; lLen := lLen + 1;
+                    PrintBuf(AddrOf(tokBuf), 1);
+                end if;
+            else
+                Sleep(15);
+            end if;
+        end while;
+        inBuf[lLen] := 0;
+
+        i := 0; tLen := 0;
+        while (i < lLen) and (inBuf[i] <> ' ') and (tLen < 15) do
+            tokBuf[tLen] := inBuf[i]; tLen := tLen + 1; i := i + 1;
+        end while;
+        while (i < lLen) and (inBuf[i] = ' ') do i := i + 1; end while;
+        aAddr := ParseHex(AddrOf(inBuf) + i, lLen - i);
+
+        if MemEq(AddrOf(tokBuf), tLen, StrPtr("regs"), 4) = 1 then
+            PrintRegs();
+        else if MemEq(AddrOf(tokBuf), tLen, StrPtr("step"), 4) = 1 then
+            DebugCtl(DBG_STEP, tid, 0, 0);
+            st := WaitStop();
+            if st = 2 then PrintLn("[SAFIRA-DBG] Child exited."); Exit(0); end if;
+            PrintRegs();
+        else if MemEq(AddrOf(tokBuf), tLen, StrPtr("cont"), 4) = 1 then
+            DebugCtl(DBG_CONT, tid, 0, 0);
+            st := WaitStop();
+            if st = 2 then
+                Print("[SAFIRA-DBG] Child exited (code=");
+                PrintDec(Peek32(AddrOf(exitCode))); PrintLn(").");
+                Exit(0);
+            end if;
+            Print("[SAFIRA-DBG] Stopped vec="); PrintDec(st); PrintLn("");
+            PrintRegs();
+        else if MemEq(AddrOf(tokBuf), tLen, StrPtr("bp"), 2) = 1 then
+            if DebugCtl(DBG_SETBP, tid, aAddr, 0) >= 0 then
+                PrintLn("[SAFIRA-DBG] Breakpoint set (0xCC).");
+            else
+                PrintLn("[SAFIRA-DBG] Breakpoint failed.");
+            end if;
+        else if MemEq(AddrOf(tokBuf), tLen, StrPtr("peek"), 4) = 1 then
+            bVal := DebugCtl(DBG_PEEK, tid, aAddr, 0);
+            Print("byte="); PrintHex(bVal); PrintLn("");
+        else if MemEq(AddrOf(tokBuf), tLen, StrPtr("quit"), 4) = 1 then
+            ProcKill(tid);
+            WaitPid(tid, AddrOf(exitCode));
+            Exit(0);
+        end if;
+    end while;
+end RunInteractive;
+
+program Main;
+var
+    pos: Int64;
+    demoMode: Int64;
+    firstLen: Int64;
+begin
+    argLen := GetArgs(AddrOf(argsBuf), 96);
+    if argLen < 0 then argLen := 0; end if;
+    pos := 0;
+    demoMode := 0;
+    firstLen := ReadArgTok(AddrOf(pos), AddrOf(elfBuf), 48);
+    if firstLen = 0 then
+        PrintLn("Usage: dbg [--demo] <file.elf> [args]");
+        Exit(1);
+    end if;
+    if MemEq(AddrOf(elfBuf), firstLen, StrPtr("--demo"), 6) = 1 then
+        demoMode := 1;
+        elfLen := ReadArgTok(AddrOf(pos), AddrOf(elfBuf), 48);
+    else
+        elfLen := firstLen;
+    end if;
+    if elfLen = 0 then
+        PrintLn("Usage: dbg [--demo] <file.elf> [args]");
+        Exit(1);
+    end if;
+
+    while (pos < argLen) and (argsBuf[pos] = ' ') do pos := pos + 1; end while;
+    cArgLen := 0;
+    while (pos < argLen) and (cArgLen < 63) do
+        childArgs[cArgLen] := argsBuf[pos];
+        cArgLen := cArgLen + 1; pos := pos + 1;
+    end while;
+    childArgs[cArgLen] := 0;
+
+    if demoMode = 1 then RunDemo(); else RunInteractive(); end if;
+end safira_dbg.

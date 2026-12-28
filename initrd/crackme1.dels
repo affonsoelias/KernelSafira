@@ -1,0 +1,35 @@
+module crackme1;
+
+// Reverse Engineering Lab #1 (plaintext key check).
+// Goal: discover the secret with `cutter strings crackme1.elf` or patch the jump.
+
+var
+    argsBuf: array[64] of UInt8;
+    argLen: Int64;
+    i: Int64;
+    ok: Int64;
+    secretPtr: Int64;
+
+program Main;
+begin
+    argLen := GetArgs(AddrOf(argsBuf), 64);
+    secretPtr := StrPtr("SAFIRA_KEY_44");
+    ok := 1;
+    if argLen <> 13 then
+        ok := 0;
+    else
+        for i := 0 to 12 do
+            if argsBuf[i] <> Peek8(secretPtr + i) then
+                ok := 0;
+                break;
+            end if;
+        end for;
+    end if;
+
+    if ok = 1 then
+        PrintLn("[CRACKME1] ACCESS GRANTED!");
+        Exit(0);
+    end if;
+    PrintLn("[CRACKME1] ACCESS DENIED.");
+    Exit(1);
+end crackme1.

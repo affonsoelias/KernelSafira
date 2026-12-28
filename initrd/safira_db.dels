@@ -1,0 +1,499 @@
+module safira_db;
+
+// Structured SafiraFS v2 database (users & messages) compiled by delscc.elf v3.
+// Supports selectable 'plain' vs 'sha256' (salted FIPS 180-4) password storage.
+// Storage: sys/db/mode.cfg, sys/db/users.db, sys/db/messages.db
+
+const
+    DB_CAP = 2048;
+
+var
+    argsBuf: array[128] of UInt8;
+    t1: array[16] of UInt8;
+    t2: array[32] of UInt8;
+    t3: array[32] of UInt8;
+    t4: array[32] of UInt8;
+    t5: array[64] of UInt8;
+    dbBuf: array[2048] of UInt8;
+    modeBuf: array[16] of UInt8;
+    shaIn: array[192] of UInt8;
+    hexOut: array[72] of UInt8;
+    numBuf: array[16] of UInt8;
+    kTbl: array[64] of Int64;
+    w: array[64] of Int64;
+    hSt: array[8] of Int64;
+    argLen: Int64;
+    t1Len: Int64;
+    t2Len: Int64;
+    t3Len: Int64;
+    t4Len: Int64;
+    t5Len: Int64;
+    dbLen: Int64;
+    modeLen: Int64;
+    lnStart: Int64;
+    lnEnd: Int64;
+    fldStart: Int64;
+    fldLen: Int64;
+
+function MemEq(a: Int64; aLen: Int64; b: Int64; bLen: Int64) return Int64 is
+var j: Int64;
+begin
+    if aLen <> bLen then return 0; end if;
+    for j := 0 to bLen - 1 do
+        if Peek8(a + j) <> Peek8(b + j) then return 0; end if;
+    end for;
+    return 1;
+end MemEq;
+
+function ReadTok(posAddr: Int64; dstAddr: Int64; maxLen: Int64) return Int64 is
+var
+    p: Int64;
+    n: Int64;
+begin
+    p := Peek64(posAddr);
+    while (p < argLen) and (argsBuf[p] = ' ') do p := p + 1; end while;
+    n := 0;
+    while (p < argLen) and (argsBuf[p] <> ' ') and (n < (maxLen - 1)) do
+        Poke8(dstAddr + n, argsBuf[p]);
+        n := n + 1; p := p + 1;
+    end while;
+    Poke8(dstAddr + n, 0);
+    Poke64(posAddr, p);
+    return n;
+end ReadTok;
+
+function RotR32(x: Int64; n: Int64) return Int64 is
+var v: Int64;
+begin
+    v := BitAnd(x, $FFFFFFFF);
+    return BitAnd(BitOr(v shr n, v shl (32 - n)), $FFFFFFFF);
+end RotR32;
+
+function HexNib(n: Int64) return Int64 is
+var v: Int64;
+begin
+    v := BitAnd(n, 15);
+    if v < 10 then return '0' + v; end if;
+    return 'a' + (v - 10);
+end HexNib;
+
+procedure InitShaK is
+begin
+    kTbl[0] := $428A2F98;  kTbl[1] := $71374491;  kTbl[2] := $B5C0FBCF;  kTbl[3] := $E9B5DBA5;
+    kTbl[4] := $3956C25B;  kTbl[5] := $59F111F1;  kTbl[6] := $923F82A4;  kTbl[7] := $AB1C5ED5;
+    kTbl[8] := $D807AA98;  kTbl[9] := $12835B01;  kTbl[10] := $243185BE; kTbl[11] := $550C7DC3;
+    kTbl[12] := $72BE5D74; kTbl[13] := $80DEB1FE; kTbl[14] := $9BDC06A7; kTbl[15] := $C19BF174;
+    kTbl[16] := $E49B69C1; kTbl[17] := $EFBE4786; kTbl[18] := $0FC19DC6; kTbl[19] := $240CA1CC;
+    kTbl[20] := $2DE92C6F; kTbl[21] := $4A7484AA; kTbl[22] := $5CB0A9DC; kTbl[23] := $76F988DA;
+    kTbl[24] := $983E5152; kTbl[25] := $A831C66D; kTbl[26] := $B00327C8; kTbl[27] := $BF597FC7;
+    kTbl[28] := $C6E00BF3; kTbl[29] := $D5A79147; kTbl[30] := $06CA6351; kTbl[31] := $14292967;
+    kTbl[32] := $27B70A85; kTbl[33] := $2E1B2138; kTbl[34] := $4D2C6DFC; kTbl[35] := $53380D13;
+    kTbl[36] := $650A7354; kTbl[37] := $766A0ABB; kTbl[38] := $81C2C92E; kTbl[39] := $92722C85;
+    kTbl[40] := $A2BFE8A1; kTbl[41] := $A81A664B; kTbl[42] := $C24B8B70; kTbl[43] := $C76C51A3;
+    kTbl[44] := $D192E819; kTbl[45] := $D6990624; kTbl[46] := $F40E3585; kTbl[47] := $106AA070;
+    kTbl[48] := $19A4C116; kTbl[49] := $1E376C08; kTbl[50] := $2748774C; kTbl[51] := $34B0BCB5;
+    kTbl[52] := $391C0CB3; kTbl[53] := $4ED8AA4A; kTbl[54] := $5B9CCA4F; kTbl[55] := $682E6FF3;
+    kTbl[56] := $748F82EE; kTbl[57] := $78A5636F; kTbl[58] := $84C87814; kTbl[59] := $8CC70208;
+    kTbl[60] := $90BEFFFA; kTbl[61] := $A4506CEB; kTbl[62] := $BEF9A3F7; kTbl[63] := $C67178F2;
+end InitShaK;
+
+procedure Sha256Block(blkAddr: Int64) is
+var
+    i: Int64;
+    a: Int64; b: Int64; c: Int64; d: Int64;
+    e: Int64; f: Int64; g: Int64; hh: Int64;
+    s0: Int64; s1: Int64; ch: Int64; maj: Int64;
+    tA: Int64; tB: Int64; x: Int64;
+begin
+    for i := 0 to 15 do
+        x := (Peek8(blkAddr + (i * 4)) shl 24) +
+             (Peek8(blkAddr + (i * 4) + 1) shl 16) +
+             (Peek8(blkAddr + (i * 4) + 2) shl 8) +
+             Peek8(blkAddr + (i * 4) + 3);
+        w[i] := BitAnd(x, $FFFFFFFF);
+    end for;
+    for i := 16 to 63 do
+        x := w[i - 15];
+        s0 := (RotR32(x, 7) xor RotR32(x, 18)) xor (x shr 3);
+        x := w[i - 2];
+        s1 := (RotR32(x, 17) xor RotR32(x, 19)) xor (x shr 10);
+        w[i] := BitAnd(w[i - 16] + s0 + w[i - 7] + s1, $FFFFFFFF);
+    end for;
+
+    a := hSt[0]; b := hSt[1]; c := hSt[2]; d := hSt[3];
+    e := hSt[4]; f := hSt[5]; g := hSt[6]; hh := hSt[7];
+
+    for i := 0 to 63 do
+        s1 := (RotR32(e, 6) xor RotR32(e, 11)) xor RotR32(e, 25);
+        ch := BitAnd(e, f) xor BitAnd(BitNot(e), g);
+        tA := BitAnd(hh + s1 + ch + kTbl[i] + w[i], $FFFFFFFF);
+        s0 := (RotR32(a, 2) xor RotR32(a, 13)) xor RotR32(a, 22);
+        maj := (BitAnd(a, b) xor BitAnd(a, c)) xor BitAnd(b, c);
+        tB := BitAnd(s0 + maj, $FFFFFFFF);
+        hh := g; g := f; f := e;
+        e := BitAnd(d + tA, $FFFFFFFF);
+        d := c; c := b; b := a;
+        a := BitAnd(tA + tB, $FFFFFFFF);
+    end for;
+
+    hSt[0] := BitAnd(hSt[0] + a, $FFFFFFFF);
+    hSt[1] := BitAnd(hSt[1] + b, $FFFFFFFF);
+    hSt[2] := BitAnd(hSt[2] + c, $FFFFFFFF);
+    hSt[3] := BitAnd(hSt[3] + d, $FFFFFFFF);
+    hSt[4] := BitAnd(hSt[4] + e, $FFFFFFFF);
+    hSt[5] := BitAnd(hSt[5] + f, $FFFFFFFF);
+    hSt[6] := BitAnd(hSt[6] + g, $FFFFFFFF);
+    hSt[7] := BitAnd(hSt[7] + hh, $FFFFFFFF);
+end Sha256Block;
+
+procedure Sha256Salted(saltAddr: Int64; saltLen: Int64; passAddr: Int64; passLen: Int64) is
+var
+    msgLen: Int64;
+    padLen: Int64;
+    bitLen: Int64;
+    i: Int64;
+    v: Int64;
+    off: Int64;
+begin
+    msgLen := 0;
+    for i := 0 to saltLen - 1 do shaIn[msgLen] := Peek8(saltAddr + i); msgLen := msgLen + 1; end for;
+    shaIn[msgLen] := ':'; msgLen := msgLen + 1;
+    for i := 0 to passLen - 1 do shaIn[msgLen] := Peek8(passAddr + i); msgLen := msgLen + 1; end for;
+
+    hSt[0] := $6A09E667; hSt[1] := $BB67AE85; hSt[2] := $3C6EF372; hSt[3] := $A54FF53A;
+    hSt[4] := $510E527F; hSt[5] := $9B05688C; hSt[6] := $1F83D9AB; hSt[7] := $5BE0CD19;
+
+    padLen := msgLen;
+    shaIn[padLen] := $80; padLen := padLen + 1;
+    while (padLen mod 64) <> 56 do shaIn[padLen] := 0; padLen := padLen + 1; end while;
+    bitLen := msgLen * 8;
+    for i := 0 to 7 do shaIn[padLen + i] := BitAnd(bitLen shr ((7 - i) * 8), $FF); end for;
+    padLen := padLen + 8;
+
+    off := 0;
+    while off < padLen do
+        Sha256Block(AddrOf(shaIn) + off);
+        off := off + 64;
+    end while;
+
+    for i := 0 to 7 do
+        v := hSt[i];
+        hexOut[(i * 8) + 0] := HexNib(v shr 28);
+        hexOut[(i * 8) + 1] := HexNib(v shr 24);
+        hexOut[(i * 8) + 2] := HexNib(v shr 20);
+        hexOut[(i * 8) + 3] := HexNib(v shr 16);
+        hexOut[(i * 8) + 4] := HexNib(v shr 12);
+        hexOut[(i * 8) + 5] := HexNib(v shr 8);
+        hexOut[(i * 8) + 6] := HexNib(v shr 4);
+        hexOut[(i * 8) + 7] := HexNib(v);
+    end for;
+    hexOut[64] := 0;
+end Sha256Salted;
+
+procedure AppendBytes(srcAddr: Int64; len: Int64) is
+var i: Int64;
+begin
+    for i := 0 to len - 1 do
+        if dbLen < (DB_CAP - 1) then
+            dbBuf[dbLen] := Peek8(srcAddr + i);
+            dbLen := dbLen + 1;
+        end if;
+    end for;
+end AppendBytes;
+
+procedure AppendByte(b: Int64) is
+begin
+    if dbLen < (DB_CAP - 1) then
+        dbBuf[dbLen] := BitAnd(b, $FF);
+        dbLen := dbLen + 1;
+    end if;
+end AppendByte;
+
+procedure AppendDec(val: Int64) is
+var
+    v: Int64;
+    n: Int64;
+    i: Int64;
+begin
+    v := val;
+    if v = 0 then AppendByte('0'); return; end if;
+    n := 0;
+    while v > 0 do
+        numBuf[n] := '0' + (v mod 10);
+        n := n + 1;
+        v := v div 10;
+    end while;
+    for i := n - 1 downto 0 do AppendByte(numBuf[i]); end for;
+end AppendDec;
+
+function FindLineEnd(startPos: Int64) return Int64 is
+var p: Int64;
+begin
+    p := startPos;
+    while (p < dbLen) and (dbBuf[p] <> 10) do p := p + 1; end while;
+    return p;
+end FindLineEnd;
+
+procedure GetField(fieldIdx: Int64) is
+var
+    p: Int64;
+    cur: Int64;
+begin
+    p := lnStart;
+    cur := 0;
+    fldStart := p;
+    while (p < lnEnd) and (cur < fieldIdx) do
+        if dbBuf[p] = '|' then
+            cur := cur + 1;
+            fldStart := p + 1;
+        end if;
+        p := p + 1;
+    end while;
+    if cur < fieldIdx then
+        fldStart := lnEnd;
+        fldLen := 0;
+        return;
+    end if;
+    p := fldStart;
+    while (p < lnEnd) and (dbBuf[p] <> '|') do p := p + 1; end while;
+    fldLen := p - fldStart;
+end GetField;
+
+procedure LoadMode is
+begin
+    modeLen := FileRead(StrPtr("sys/db/mode.cfg"), 15, AddrOf(modeBuf), 15);
+    if modeLen <= 0 then
+        modeBuf[0] := 's'; modeBuf[1] := 'h'; modeBuf[2] := 'a';
+        modeBuf[3] := '2'; modeBuf[4] := '5'; modeBuf[5] := '6';
+        modeLen := 6;
+    else
+        while (modeLen > 0) and ((modeBuf[modeLen - 1] = 10) or (modeBuf[modeLen - 1] = 13) or (modeBuf[modeLen - 1] = ' ')) do
+            modeLen := modeLen - 1;
+        end while;
+    end if;
+end LoadMode;
+
+function IsValidMode(addr: Int64; len: Int64) return Int64 is
+begin
+    if MemEq(addr, len, StrPtr("plain"), 5) = 1 then return 1; end if;
+    if MemEq(addr, len, StrPtr("sha256"), 6) = 1 then return 1; end if;
+    return 0;
+end IsValidMode;
+
+procedure LoadUsers is
+begin
+    dbLen := FileRead(StrPtr("sys/db/users.db"), 15, AddrOf(dbBuf), DB_CAP - 1);
+    if dbLen < 0 then dbLen := 0; end if;
+end LoadUsers;
+
+procedure LoadMsgs is
+begin
+    dbLen := FileRead(StrPtr("sys/db/messages.db"), 18, AddrOf(dbBuf), DB_CAP - 1);
+    if dbLen < 0 then dbLen := 0; end if;
+end LoadMsgs;
+
+function FindUserRow(nameAddr: Int64; nameLen: Int64) return Int64 is
+begin
+    lnStart := 0;
+    while lnStart < dbLen do
+        lnEnd := FindLineEnd(lnStart);
+        if lnEnd > lnStart then
+            GetField(0);
+            if MemEq(AddrOf(dbBuf) + fldStart, fldLen, nameAddr, nameLen) = 1 then
+                return 1;
+            end if;
+        end if;
+        lnStart := lnEnd + 1;
+    end while;
+    return 0;
+end FindUserRow;
+
+function CountRows return Int64 is
+var cnt: Int64;
+begin
+    cnt := 0;
+    lnStart := 0;
+    while lnStart < dbLen do
+        lnEnd := FindLineEnd(lnStart);
+        if lnEnd > lnStart then cnt := cnt + 1; end if;
+        lnStart := lnEnd + 1;
+    end while;
+    return cnt;
+end CountRows;
+
+program Main;
+var
+    pos: Int64;
+    cnt: Int64;
+    sAddr: Int64;
+    sLen: Int64;
+    rMode: Int64;
+    ok: Int64;
+begin
+    InitShaK();
+    argLen := GetArgs(AddrOf(argsBuf), 128);
+    if argLen < 0 then argLen := 0; end if;
+    pos := 0;
+    t1Len := ReadTok(AddrOf(pos), AddrOf(t1), 16);
+    t2Len := ReadTok(AddrOf(pos), AddrOf(t2), 32);
+    t3Len := ReadTok(AddrOf(pos), AddrOf(t3), 32);
+    t4Len := ReadTok(AddrOf(pos), AddrOf(t4), 32);
+    t5Len := ReadTok(AddrOf(pos), AddrOf(t5), 64);
+
+    if MemEq(AddrOf(t1), t1Len, StrPtr("init"), 4) = 1 then
+        MkDir(StrPtr("sys"), 3);
+        MkDir(StrPtr("sys/db"), 6);
+        if t2Len = 0 then
+            FileWrite(StrPtr("sys/db/mode.cfg"), 15, StrPtr("sha256"), 6);
+            PrintLn("[DB] Initialized mode=sha256");
+        else if IsValidMode(AddrOf(t2), t2Len) = 0 then
+            PrintLn("[DB] Invalid mode (plain|sha256).");
+            Exit(1);
+        else
+            FileWrite(StrPtr("sys/db/mode.cfg"), 15, AddrOf(t2), t2Len);
+            Print("[DB] Initialized mode="); PrintBuf(AddrOf(t2), t2Len); PrintLn("");
+        end if;
+        FileWrite(StrPtr("sys/db/users.db"), 15, AddrOf(dbBuf), 0);
+        FileWrite(StrPtr("sys/db/messages.db"), 18, AddrOf(dbBuf), 0);
+        Exit(0);
+    end if;
+
+    if (MemEq(AddrOf(t1), t1Len, StrPtr("mode"), 4) = 1) and (t2Len > 0) then
+        if IsValidMode(AddrOf(t2), t2Len) = 0 then
+            PrintLn("[DB] Invalid mode (plain|sha256).");
+            Exit(1);
+        end if;
+        FileWrite(StrPtr("sys/db/mode.cfg"), 15, AddrOf(t2), t2Len);
+        Print("[DB] Mode set to "); PrintBuf(AddrOf(t2), t2Len); PrintLn("");
+        Exit(0);
+    end if;
+
+    if (MemEq(AddrOf(t1), t1Len, StrPtr("useradd"), 7) = 1) and (t2Len > 0) and (t3Len > 0) then
+        LoadMode();
+        LoadUsers();
+        if FindUserRow(AddrOf(t2), t2Len) = 1 then
+            PrintLn("[DB] User already exists.");
+            Exit(1);
+        end if;
+        AppendBytes(AddrOf(t2), t2Len);
+        AppendByte('|');
+        if MemEq(AddrOf(modeBuf), modeLen, StrPtr("plain"), 5) = 1 then
+            AppendBytes(StrPtr("plain|-|"), 8);
+            AppendBytes(AddrOf(t3), t3Len);
+        else
+            sAddr := StrPtr("safira47"); sLen := 8;
+            if t4Len > 0 then sAddr := AddrOf(t4); sLen := t4Len; end if;
+            Sha256Salted(sAddr, sLen, AddrOf(t3), t3Len);
+            AppendBytes(StrPtr("sha256|"), 7);
+            AppendBytes(sAddr, sLen);
+            AppendByte('|');
+            AppendBytes(AddrOf(hexOut), 64);
+        end if;
+        AppendByte(10);
+        if FileWrite(StrPtr("sys/db/users.db"), 15, AddrOf(dbBuf), dbLen) < 0 then
+            PrintLn("[DB] Write failed.");
+            Exit(1);
+        end if;
+        Print("[DB] Added user="); PrintBuf(AddrOf(t2), t2Len);
+        Print(" mode="); PrintBuf(AddrOf(modeBuf), modeLen); PrintLn("");
+        Exit(0);
+    end if;
+
+    if (MemEq(AddrOf(t1), t1Len, StrPtr("auth"), 4) = 1) and (t2Len > 0) and (t3Len > 0) then
+        LoadUsers();
+        if FindUserRow(AddrOf(t2), t2Len) = 0 then
+            Print("[DB] Auth FAIL user="); PrintBuf(AddrOf(t2), t2Len); PrintLn("");
+            Exit(1);
+        end if;
+        GetField(1);
+        rMode := 0;
+        if MemEq(AddrOf(dbBuf) + fldStart, fldLen, StrPtr("plain"), 5) = 1 then
+            rMode := 1;
+            GetField(3);
+            ok := MemEq(AddrOf(dbBuf) + fldStart, fldLen, AddrOf(t3), t3Len);
+        else
+            GetField(2);
+            sAddr := AddrOf(dbBuf) + fldStart;
+            sLen := fldLen;
+            Sha256Salted(sAddr, sLen, AddrOf(t3), t3Len);
+            GetField(3);
+            ok := MemEq(AddrOf(dbBuf) + fldStart, fldLen, AddrOf(hexOut), 64);
+        end if;
+        if ok = 1 then
+            Print("[DB] Auth OK user="); PrintBuf(AddrOf(t2), t2Len);
+            if rMode = 1 then PrintLn(" mode=plain"); else PrintLn(" mode=sha256"); end if;
+            Exit(0);
+        end if;
+        Print("[DB] Auth FAIL user="); PrintBuf(AddrOf(t2), t2Len); PrintLn("");
+        Exit(1);
+    end if;
+
+    if MemEq(AddrOf(t1), t1Len, StrPtr("users"), 5) = 1 then
+        LoadUsers();
+        cnt := 0;
+        lnStart := 0;
+        while lnStart < dbLen do
+            lnEnd := FindLineEnd(lnStart);
+            if lnEnd > lnStart then
+                PrintBuf(AddrOf(dbBuf) + lnStart, lnEnd - lnStart); PrintLn("");
+                cnt := cnt + 1;
+            end if;
+            lnStart := lnEnd + 1;
+        end while;
+        Print("[DB] users="); PrintDec(cnt); PrintLn("");
+        Exit(0);
+    end if;
+
+    if (MemEq(AddrOf(t1), t1Len, StrPtr("query"), 5) = 1) and (t2Len > 0) then
+        LoadUsers();
+        if FindUserRow(AddrOf(t2), t2Len) = 1 then
+            Print("[DB] "); PrintBuf(AddrOf(dbBuf) + lnStart, lnEnd - lnStart); PrintLn("");
+            Exit(0);
+        end if;
+        PrintLn("[DB] Not found");
+        Exit(1);
+    end if;
+
+    if (MemEq(AddrOf(t1), t1Len, StrPtr("msgadd"), 6) = 1) and (t2Len > 0) and (t3Len > 0) and (t4Len > 0) and (t5Len > 0) then
+        LoadMsgs();
+        cnt := CountRows() + 1;
+        AppendDec(cnt); AppendByte('|');
+        AppendBytes(AddrOf(t2), t2Len); AppendByte('|');
+        AppendBytes(AddrOf(t3), t3Len); AppendByte('|');
+        AppendBytes(AddrOf(t4), t4Len); AppendByte('|');
+        AppendBytes(AddrOf(t5), t5Len); AppendByte(10);
+        if FileWrite(StrPtr("sys/db/messages.db"), 18, AddrOf(dbBuf), dbLen) < 0 then
+            PrintLn("[DB] Write failed.");
+            Exit(1);
+        end if;
+        Print("[DB] Added msg id="); PrintDec(cnt);
+        Print(" to="); PrintBuf(AddrOf(t3), t3Len); PrintLn("");
+        Exit(0);
+    end if;
+
+    if MemEq(AddrOf(t1), t1Len, StrPtr("msgs"), 4) = 1 then
+        LoadMsgs();
+        cnt := 0;
+        lnStart := 0;
+        while lnStart < dbLen do
+            lnEnd := FindLineEnd(lnStart);
+            if lnEnd > lnStart then
+                ok := 1;
+                if t2Len > 0 then
+                    GetField(2);
+                    ok := MemEq(AddrOf(dbBuf) + fldStart, fldLen, AddrOf(t2), t2Len);
+                end if;
+                if ok = 1 then
+                    PrintBuf(AddrOf(dbBuf) + lnStart, lnEnd - lnStart); PrintLn("");
+                    cnt := cnt + 1;
+                end if;
+            end if;
+            lnStart := lnEnd + 1;
+        end while;
+        Print("[DB] msgs="); PrintDec(cnt); PrintLn("");
+        Exit(0);
+    end if;
+
+    PrintLn("Usage: db init|mode|useradd|auth|users|query|msgadd|msgs ...");
+    Exit(1);
+end safira_db.

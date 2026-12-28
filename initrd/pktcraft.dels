@@ -1,0 +1,89 @@
+module pktcraft;
+
+// Native Ring 3 packet crafter (custom-TTL ICMP Echo) using SYS_NET_CRAFT (44).
+// Usage: pktcraft <ipv4> <ttl>
+
+var
+    argsBuf: array[64] of UInt8;
+    ipBuf: array[24] of UInt8;
+    ttlBuf: array[16] of UInt8;
+    argLen: Int64;
+    ipLen: Int64;
+    ttlLen: Int64;
+    ipPacked: Int64;
+    ttl: Int64;
+    ok: Int64;
+
+function ReadTok(posAddr: Int64; dstAddr: Int64; maxLen: Int64) return Int64 is
+var
+    p: Int64;
+    n: Int64;
+begin
+    p := Peek64(posAddr);
+    while (p < argLen) and (argsBuf[p] = ' ') do p := p + 1; end while;
+    n := 0;
+    while (p < argLen) and (argsBuf[p] <> ' ') and (n < (maxLen - 1)) do
+        Poke8(dstAddr + n, argsBuf[p]);
+        n := n + 1; p := p + 1;
+    end while;
+    Poke8(dstAddr + n, 0);
+    Poke64(posAddr, p);
+    return n;
+end ReadTok;
+
+function ParseDec(addr: Int64; len: Int64) return Int64 is
+var
+    v: Int64;
+    k: Int64;
+    b: Int64;
+begin
+    v := 0;
+    for k := 0 to len - 1 do
+        b := Peek8(addr + k);
+        if (b >= '0') and (b <= '9') then v := (v * 10) + (b - '0'); end if;
+    end for;
+    return v;
+end ParseDec;
+
+function ParseIpv4(addr: Int64; len: Int64) return Int64 is
+var
+    res: Int64;
+    oct: Int64;
+    k: Int64;
+    b: Int64;
+begin
+    res := 0; oct := 0;
+    for k := 0 to len - 1 do
+        b := Peek8(addr + k);
+        if b = '.' then
+            res := (res shl 8) + BitAnd(oct, $FF);
+            oct := 0;
+        else if (b >= '0') and (b <= '9') then
+            oct := (oct * 10) + (b - '0');
+        end if;
+    end for;
+    return (res shl 8) + BitAnd(oct, $FF);
+end ParseIpv4;
+
+program Main;
+var
+    pos: Int64;
+begin
+    argLen := GetArgs(AddrOf(argsBuf), 64);
+    if argLen < 0 then argLen := 0; end if;
+    pos := 0;
+    ipLen := ReadTok(AddrOf(pos), AddrOf(ipBuf), 24);
+    ttlLen := ReadTok(AddrOf(pos), AddrOf(ttlBuf), 16);
+    if ipLen = 0 then
+        PrintLn("Usage: pktcraft <ipv4> <ttl>");
+        Exit(1);
+    end if;
+    ipPacked := ParseIpv4(AddrOf(ipBuf), ipLen);
+    ttl := 64;
+    if ttlLen > 0 then ttl := ParseDec(AddrOf(ttlBuf), ttlLen); end if;
+    ok := NetCraft(1, ipPacked, ttl, 1);
+    Print("[PKTCRAFT] proto=ICMP ttl="); PrintDec(ttl);
+    Print(" ok="); PrintDec(ok); PrintLn("");
+    if ok = 1 then Exit(0); end if;
+    Exit(1);
+end pktcraft.

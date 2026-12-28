@@ -48,6 +48,8 @@ static const int32_t TASK_FINISHED = 3;
 static const int32_t TASK_SLEEPING = 4;
 static const int32_t TASK_BLOCKED = 5;
 static const int32_t TASK_EXITING = 6;
+static const int32_t TASK_STOPPED = 7;
+static const int32_t TASK_MAX_BPS = 4;
 
 typedef struct TTaskContextFrame TTaskContextFrame;
 typedef TTaskContextFrame* PTTaskContextFrame;
@@ -113,9 +115,14 @@ struct __attribute__((packed)) TTaskControlBlock {
     int32_t fdTarget[16];
     uint32_t fdOffset[16];
     uint8_t fdFlags[16];
+    bool debugAttached;
+    uint32_t debugStopVec;
+    bool bpUsed[4];
+    uintptr_t bpAddr[4];
+    uint8_t bpOrig[4];
 };
 
-static inline TTaskControlBlock TaskControlBlock(uint32_t a_id, uint32_t a_state, uintptr_t a_savedRsp, uintptr_t a_stackBase, uintptr_t a_stackSize, uint64_t a_ticksRun, DelSafeCFn_P1_2776E65A a_entry, uintptr_t a_arg, uintptr_t a_kernelStackTop, uintptr_t a_cr3, bool a_isUser, uint32_t a_userPageCount, const void* a_userVirtPages, const void* a_userPhysPages, int32_t a_exitCode, uint64_t a_wakeTick, uint32_t a_blockChannel, uint32_t a_argsLen, const void* a_argsBuf, bool a_allowSmp, uint32_t a_lastCpu, uint64_t a_exitIdleSeq, uintptr_t a_heapBreak, uintptr_t a_heapMappedEnd, const void* a_fdType, const void* a_fdTarget, const void* a_fdOffset, const void* a_fdFlags) {
+static inline TTaskControlBlock TaskControlBlock(uint32_t a_id, uint32_t a_state, uintptr_t a_savedRsp, uintptr_t a_stackBase, uintptr_t a_stackSize, uint64_t a_ticksRun, DelSafeCFn_P1_2776E65A a_entry, uintptr_t a_arg, uintptr_t a_kernelStackTop, uintptr_t a_cr3, bool a_isUser, uint32_t a_userPageCount, const void* a_userVirtPages, const void* a_userPhysPages, int32_t a_exitCode, uint64_t a_wakeTick, uint32_t a_blockChannel, uint32_t a_argsLen, const void* a_argsBuf, bool a_allowSmp, uint32_t a_lastCpu, uint64_t a_exitIdleSeq, uintptr_t a_heapBreak, uintptr_t a_heapMappedEnd, const void* a_fdType, const void* a_fdTarget, const void* a_fdOffset, const void* a_fdFlags, bool a_debugAttached, uint32_t a_debugStopVec, const void* a_bpUsed, const void* a_bpAddr, const void* a_bpOrig) {
     TTaskControlBlock _r = {0};
     _r.id = a_id;
     _r.state = a_state;
@@ -166,6 +173,20 @@ static inline TTaskControlBlock TaskControlBlock(uint32_t a_id, uint32_t a_state
         size_t _n = sizeof(_r.fdFlags);
         for (size_t _fi = 0; _fi < _n; _fi++) ((uint8_t*)&_r.fdFlags)[_fi] = ((const uint8_t*)a_fdFlags)[_fi];
     }
+    _r.debugAttached = a_debugAttached;
+    _r.debugStopVec = a_debugStopVec;
+    if (a_bpUsed) {
+        size_t _n = sizeof(_r.bpUsed);
+        for (size_t _fi = 0; _fi < _n; _fi++) ((uint8_t*)&_r.bpUsed)[_fi] = ((const uint8_t*)a_bpUsed)[_fi];
+    }
+    if (a_bpAddr) {
+        size_t _n = sizeof(_r.bpAddr);
+        for (size_t _fi = 0; _fi < _n; _fi++) ((uint8_t*)&_r.bpAddr)[_fi] = ((const uint8_t*)a_bpAddr)[_fi];
+    }
+    if (a_bpOrig) {
+        size_t _n = sizeof(_r.bpOrig);
+        for (size_t _fi = 0; _fi < _n; _fi++) ((uint8_t*)&_r.bpOrig)[_fi] = ((const uint8_t*)a_bpOrig)[_fi];
+    }
     return _r;
 }
 
@@ -176,6 +197,10 @@ typedef struct { uintptr_t* ptr; size_t len; } DelSafeSpan_USize;
 #ifndef DELSAFE_SPAN_UInt8_DEFINED
 #define DELSAFE_SPAN_UInt8_DEFINED
 typedef struct { uint8_t* ptr; size_t len; } DelSafeSpan_UInt8;
+#endif
+#ifndef DELSAFE_SPAN_UInt64_DEFINED
+#define DELSAFE_SPAN_UInt64_DEFINED
+typedef struct { uint64_t* ptr; size_t len; } DelSafeSpan_UInt64;
 #endif
 void SchedInit(void);
 void SchedSetPreempt(bool enabled);
@@ -222,5 +247,14 @@ bool SchedIsFpuReady(void);
 uint64_t SchedGetSleepCount(void);
 uint64_t SchedGetBlockCount(void);
 uintptr_t SchedGetContextFrameSize(void);
+uintptr_t SchedTaskVirtToPhys(int32_t taskId, uintptr_t vaddr);
+bool SchedDebugAttachStopped(int32_t taskId);
+uintptr_t SchedOnDebugTrap(uintptr_t currentRsp, uint32_t vec);
+bool SchedDebugGetRegs(int32_t taskId, DelSafeSpan_UInt64 outRegs);
+int32_t SchedDebugSetBp(int32_t taskId, uintptr_t vaddr);
+bool SchedDebugClearBp(int32_t taskId, uintptr_t vaddr);
+bool SchedDebugResume(int32_t taskId, bool singleStep);
+uint32_t SchedDebugGetStopVec(int32_t taskId);
+int32_t SchedDebugPeekByte(int32_t taskId, uintptr_t vaddr);
 
 #endif // DELSAFE_SCHED_H

@@ -1,0 +1,103 @@
+module portscan;
+
+// Native Ring 3 TCP port scanner using SYS_NET_CRAFT (44).
+// Usage: portscan <ipv4> <startPort> <endPort>
+
+var
+    argsBuf: array[64] of UInt8;
+    ipBuf: array[24] of UInt8;
+    tokBuf: array[16] of UInt8;
+    argLen: Int64;
+    ipLen: Int64;
+    ipPacked: Int64;
+    pStart: Int64;
+    pEnd: Int64;
+    port: Int64;
+    openCnt: Int64;
+    scanned: Int64;
+
+function ReadTok(posAddr: Int64; dstAddr: Int64; maxLen: Int64) return Int64 is
+var
+    p: Int64;
+    n: Int64;
+begin
+    p := Peek64(posAddr);
+    while (p < argLen) and (argsBuf[p] = ' ') do p := p + 1; end while;
+    n := 0;
+    while (p < argLen) and (argsBuf[p] <> ' ') and (n < (maxLen - 1)) do
+        Poke8(dstAddr + n, argsBuf[p]);
+        n := n + 1; p := p + 1;
+    end while;
+    Poke8(dstAddr + n, 0);
+    Poke64(posAddr, p);
+    return n;
+end ReadTok;
+
+function ParseDec(addr: Int64; len: Int64) return Int64 is
+var
+    v: Int64;
+    k: Int64;
+    b: Int64;
+begin
+    v := 0;
+    for k := 0 to len - 1 do
+        b := Peek8(addr + k);
+        if (b >= '0') and (b <= '9') then v := (v * 10) + (b - '0'); end if;
+    end for;
+    return v;
+end ParseDec;
+
+function ParseIpv4(addr: Int64; len: Int64) return Int64 is
+var
+    res: Int64;
+    oct: Int64;
+    k: Int64;
+    b: Int64;
+begin
+    res := 0; oct := 0;
+    for k := 0 to len - 1 do
+        b := Peek8(addr + k);
+        if b = '.' then
+            res := (res shl 8) + BitAnd(oct, $FF);
+            oct := 0;
+        else if (b >= '0') and (b <= '9') then
+            oct := (oct * 10) + (b - '0');
+        end if;
+    end for;
+    return (res shl 8) + BitAnd(oct, $FF);
+end ParseIpv4;
+
+program Main;
+var
+    pos: Int64;
+    tLen: Int64;
+begin
+    argLen := GetArgs(AddrOf(argsBuf), 64);
+    if argLen < 0 then argLen := 0; end if;
+    pos := 0;
+    ipLen := ReadTok(AddrOf(pos), AddrOf(ipBuf), 24);
+    tLen := ReadTok(AddrOf(pos), AddrOf(tokBuf), 16);
+    pStart := ParseDec(AddrOf(tokBuf), tLen);
+    tLen := ReadTok(AddrOf(pos), AddrOf(tokBuf), 16);
+    pEnd := ParseDec(AddrOf(tokBuf), tLen);
+
+    if (ipLen = 0) or (pStart <= 0) or (pEnd < pStart) then
+        PrintLn("Usage: portscan <ipv4> <startPort> <endPort>");
+        Exit(1);
+    end if;
+
+    ipPacked := ParseIpv4(AddrOf(ipBuf), ipLen);
+    openCnt := 0; scanned := 0;
+    for port := pStart to pEnd do
+        scanned := scanned + 1;
+        if NetCraft(6, ipPacked, port, 0) = 1 then
+            Print("OPEN "); PrintDec(port); PrintLn("/tcp");
+            openCnt := openCnt + 1;
+        end if;
+    end for;
+
+    Print("[PORTSCAN] scanned="); PrintDec(scanned);
+    Print(" open="); PrintDec(openCnt);
+    PrintLn("");
+    Exit(openCnt);
+end portscan.

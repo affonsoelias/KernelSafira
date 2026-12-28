@@ -73,7 +73,7 @@ function FbConsoleGetHistoryLines(): Int32;
 implementation
 
 const
-  FB_HEADER_TITLE: PChar = 'KERNEL SAFIRA v5.0 | x86_64 Services + spkg + Ring 3 Apps';
+  FB_HEADER_TITLE: PChar = 'KERNEL SAFIRA v5.4 | x86_64 Crypto + DB + NetTools';
 
 var
   FbActive: Boolean;

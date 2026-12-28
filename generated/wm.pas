@@ -101,6 +101,9 @@ type
   PDelSafeSpanElem_UInt8 = sched.PDelSafeSpanElem_UInt8;
   TDelSafeSpan_UInt8 = sched.TDelSafeSpan_UInt8;
 
+  PDelSafeSpanElem_UInt64 = sched.PDelSafeSpanElem_UInt64;
+  TDelSafeSpan_UInt64 = sched.TDelSafeSpan_UInt64;
+
 
 function WmShellHooks(const A_execFn: TDelSafeCFn_P4_E9C120DA): TWmShellHooks;
 
@@ -315,6 +318,30 @@ begin
     DelSafePanic(PChar('SubSpan out of bounds'#0), f, ln);
   if subLen > 0 then
     Result.ptr := PDelSafeSpanElem_UInt8(PtrUInt(s.ptr) + PtrUInt(startIdx) * SizeOf(UInt8))
+  else
+    Result.ptr := nil;
+  Result.len := PtrUInt(subLen);
+end;
+
+function DelSafeMakeSpan_UInt64(const p: PDelSafeSpanElem_UInt64; const n: PtrUInt): TDelSafeSpan_UInt64;
+begin
+  Result.ptr := p;
+  Result.len := n;
+end;
+
+function DelSafeSpanAt_UInt64(const s: TDelSafeSpan_UInt64; const idx: PtrUInt; const f: PChar; const ln: Int32): PDelSafeSpanElem_UInt64;
+begin
+  if idx >= s.len then
+    DelSafePanic(PChar('Span index out of bounds'#0), f, ln);
+  Result := PDelSafeSpanElem_UInt64(PtrUInt(s.ptr) + idx * SizeOf(UInt64));
+end;
+
+function DelSafeSubSpan_UInt64(const s: TDelSafeSpan_UInt64; const startIdx: Int64; const subLen: Int64; const f: PChar; const ln: Int32): TDelSafeSpan_UInt64;
+begin
+  if (startIdx < 0) or (subLen < 0) or (PtrUInt(startIdx) > s.len) or (PtrUInt(subLen) > (s.len - PtrUInt(startIdx))) then
+    DelSafePanic(PChar('SubSpan out of bounds'#0), f, ln);
+  if subLen > 0 then
+    Result.ptr := PDelSafeSpanElem_UInt64(PtrUInt(s.ptr) + PtrUInt(startIdx) * SizeOf(UInt64))
   else
     Result.ptr := nil;
   Result.len := PtrUInt(subLen);
@@ -680,7 +707,7 @@ begin
         if (slot >= 0) then
         begin
           WmWindows[slot].appKind := WM_APP_ABOUT;
-          WmSetWindowLine(slot, 0, PChar('Kernel Safira v5.0 (x86_64)'#0));
+          WmSetWindowLine(slot, 0, PChar('Kernel Safira v5.4 (x86_64)'#0));
           WmSetWindowLine(slot, 1, PChar('DelSafe v0.7.0 -> FPC / C99'#0));
           WmSetWindowLine(slot, 2, PChar('AC97 PCM Audio + ImgView'#0));
           WmSetWindowLine(slot, 3, PChar('Web Browser + Boot-GUI + Audio'#0));

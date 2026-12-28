@@ -79,13 +79,13 @@ user> exit
 [DELSCC] Compiled vfs_demo.dels -> vfs_demo.elf (2392 B ELF64).
 [VFS-DEMO] read=9 found=1 crc=575 data=SAFIRA_V3
 [INFO] Phase 37 (v4.3) delscc v3 (16 KB, UInt8 arrays, const, StrPtr, break/cont) & VFS syscalls (26..29) verified.
-[DELSCC] Compiled safira_fw.dels -> safira_fw.elf (9705 B ELF64).
+[DELSCC] Compiled safira_fw.dels -> safira_fw.elf (9873 B ELF64).
 [SAFIRA-FW] allow=1 dns=1 block_icmp=1 block_tcp=1 rules=2
 [INFO] Phase 38 (v4.4) Kernel Packet Firewall, Ring 3 net syscalls (30..33) & safira_fw verified.
-[DELSCC] Compiled safira_web.dels -> safira_web.elf (8186 B ELF64).
+[DELSCC] Compiled safira_web.dels -> safira_web.elf (8354 B ELF64).
 [SAFIRA-WEB] gui=1 mouse=1 key=1 audio=1 dns=1
 [INFO] Phase 39 (v4.5) Ring 3 GUI/Mouse/Audio SDK (34..37) & native safira_web browser verified.
-[DELSCC] Compiled safira_av.dels -> safira_av.elf (12806 B ELF64).
+[DELSCC] Compiled safira_av.dels -> safira_av.elf (12974 B ELF64).
 [SAFIRA-AV] baseline=2
 [DELSCC] Compiled sim_sample.dels -> sim_sample.elf (2999 B ELF64).
 [SIM-SAMPLE] marked=2 skipped_vac=0
@@ -96,25 +96,25 @@ user> exit
 [SIM-SAMPLE] marked=1 skipped_vac=2
 [SAFIRA-AV] quarantined=1
 [SAFIRA-AV] gui=1
-[DELSCC] Compiled safira_fw.dels -> safira_fw.elf (9705 B ELF64).
+[DELSCC] Compiled safira_fw.dels -> safira_fw.elf (9873 B ELF64).
 [SAFIRA-FW] gui=1
 [INFO] Phase 40 (v4.6) Security Lab (sim_sample, safira_av + vaccine/quarantine, fw --gui) verified.
-[DELSCC] Compiled notes_app.dels -> notes_app.elf (4798 B ELF64).
+[DELSCC] Compiled notes_app.dels -> notes_app.elf (4966 B ELF64).
 [NOTES-APP] gui=1 len=17
-[DELSCC] Compiled media_app.dels -> media_app.elf (4741 B ELF64).
+[DELSCC] Compiled media_app.dels -> media_app.elf (4909 B ELF64).
 [MEDIA-APP] gui=1 ppm=16x16 audio=1
-[DELSCC] Compiled taskmgr_app.dels -> taskmgr_app.elf (3454 B ELF64).
+[DELSCC] Compiled taskmgr_app.dels -> taskmgr_app.elf (3622 B ELF64).
 [TASKMGR-APP] gui=1 active=2 protect=1
-[DELSCC] Compiled calc_app.dels -> calc_app.elf (9623 B ELF64).
+[DELSCC] Compiled calc_app.dels -> calc_app.elf (9791 B ELF64).
 [CALC-APP] gui=1 res=84
 [INFO] Phase 41 (v4.7) Process syscalls (38..39), Ring 3 apps (calc/notes/media/taskmgr) & WM ELF launcher verified.
 [DELSCC] Compiled spkg.dels -> spkg.elf (16362 B ELF64).
-[SPKG] Synced 9 packages.
+[SPKG] Synced 18 packages.
 calc|1.0.0|calc_app.dels|bin/calc.elf|-|Graphical Ring 3 calculator
 demo|1.0.0|vfs_demo.dels|bin/demo.elf|calc|VFS demo package (depends on calc)
 [SPKG] matches=2
-[DELSCC] Compiled calc_app.dels -> bin/calc.elf (9623 B ELF64).
-[SPKG] Installed calc (fnv1a=908906145).
+[DELSCC] Compiled calc_app.dels -> bin/calc.elf (9791 B ELF64).
+[SPKG] Installed calc (fnv1a=2931900257).
 [DELSCC] Compiled vfs_demo.dels -> bin/demo.elf (2392 B ELF64).
 [SPKG] Installed demo (fnv1a=700997753).
 [SPKG] installed=2
@@ -144,5 +144,79 @@ crash_svc running restarts=1
 [SVCCTL] Stopped crash_svc.
 [SAFIRAD] Stopped 0 services.
 [INFO] Phase 43 (v5.0) systemd-style Service Manager (safirad, svcctl, WNOHANG, .svc, auto-restart) verified.
-[INFO] Phase 43 (v5.0) initialization complete. Interactive shell running in dedicated task.
+[DELSCC] Compiled cutter.dels -> cutter.elf (23412 B ELF64).
+[DELSCC] Compiled crackme1.dels -> crackme1.elf (819 B ELF64).
+[DELSCC] Compiled crackme2.dels -> crackme2.elf (932 B ELF64).
+[CRACKME1] ACCESS DENIED.
+[CRACKME1] ACCESS GRANTED!
+[CRACKME2] LOCKED.
+[CRACKME2] UNLOCKED!
+[CUTTER] ELF64 size=819 entry=0x40000078 ph=1 entropy=4.89 fnv1a=2281818636
+0000: 7F 45 4C 46 02 01 01 00 00 00 00 00 00 00 00 00 |.ELF............
+0010: 02 00 3E 00 01 00 00 00 78 00 00 40 00 00 00 00 |..>.....x..@....
+0020: 40 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 |@...............
+0030: 00 00 00 00 40 00 38 00 01 00 00 00 00 00 00 00 |....@.8.........
+[CUTTER] hex=64
+0x0084: t$ E1
+0x00B9: T$ H)
+0x00D8: t$ H
+0x0108: T$ H)
+0x015F: SAFIRA_KEY_44
+0x02A9: [CRACKME1] ACCESS GRANTED!
+0x02F0: [CRACKME1] ACCESS DENIED.
+[CUTTER] strings=7
+0x0078: jmp 0x000000A3
+0x007D: push rbx
+0x007E: sub rsp,0x20
+0x0082: lea r, [rsp+disp]
+0x0086: db 0x20
+0x0087: db 0x45
+0x0088: xor r, r
+0x008A: db 0x48
+0x008B: db 0x85
+0x008C: db 0xC0
+0x008D: jcc +0x06
+0x008F: db 0x48
+[CUTTER] disasm=12 flow=2
+[CUTTER] Patched 120: E9->90 patched.elf
+[CUTTER] gui=1 elf=1 disasm=12 strings=7
+[INFO] Phase 44 (v5.1) Mini Cutter (ELF64, hex, strings, entropy, x86_64 disasm, patcher) & CrackMe lab verified.
+[DELSCC] Compiled safira_dbg.dels -> safira_dbg.elf (9229 B ELF64).
+[DELSCC] Compiled crackme1.dels -> crackme1.elf (819 B ELF64).
+[CRACKME1] ACCESS GRANTED!
+[SAFIRA-DBG] entry=0x40000078 step_db=1 bp_cc=1 bp_hit=1 exit=0
+[INFO] Phase 45 (v5.2) Mini Debugger (INT 3 #BP, RFLAGS.TF #DB, SYS_DEBUG 40, safira_dbg) verified.
+[DELSCC] Compiled snc.dels -> snc.elf (4907 B ELF64).
+[DELSCC] Compiled sniffer.dels -> sniffer.elf (3463 B ELF64).
+[DELSCC] Compiled portscan.dels -> portscan.elf (2857 B ELF64).
+[DELSCC] Compiled pktcraft.dels -> pktcraft.elf (2516 B ELF64).
+[SNIFFER] Cleared.
+OPEN 8080/tcp
+[PORTSCAN] scanned=3 open=1
+[SNC-CLI] rx=7 data=SNC_ACK
+[PKTCRAFT] proto=ICMP ttl=64 ok=1
+[SNIFFER] tcp=1 icmp=1 preview=1
+[INFO] Phase 46 (v5.3) Passive TCP sockets (41..44), Sniffer, Netcat (snc), PortScan & PktCraft verified.
+[DELSCC] Compiled shash.dels -> shash.elf (14698 B ELF64).
+[DELSCC] Compiled safira_db.dels -> safira_db.elf (18301 B ELF64).
+[SHASH] sha256=ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+[SHASH] file=version.txt bytes=20 sha256=f0d2bb97e243210a92e9ac1c051af564a36d588024a8a04843d9cf1ca18d16a6
+[SHASH] salted=s4f1r4$f0117ded2518684b566ce0e972662a379bd59cf625ffb73a4fbba1c4ca3c6891
+[SHASH] xor_hex=187571026676146c7819 roundtrip=SAFIRA_XOR
+[SHASH] chacha20_hex=e3612ad82947108291758562 roundtrip=HELLO_CRYPTO
+[DB] Initialized mode=plain
+[DB] Added user=alice mode=plain
+[DB] Mode set to sha256
+[DB] Added user=bob mode=sha256
+[DB] Auth OK user=alice mode=plain
+[DB] Auth FAIL user=alice
+[DB] Auth OK user=bob mode=sha256
+[DB] Auth FAIL user=bob
+[DB] alice|plain|-|secret123
+[DB] bob|sha256|s4f1r4|f0117ded2518684b566ce0e972662a379bd59cf625ffb73a4fbba1c4ca3c6891
+[DB] Added msg id=1 to=bob
+1|alice|bob|Welcome|Hello_Safira_DB
+[DB] msgs=1
+[INFO] Phase 47 (v5.4) Applied Cryptography (SHA-256, salt, XOR, ChaCha20) & Structured DB (safira_db) verified.
+[INFO] Phase 47 (v5.4) initialization complete. Interactive shell running in dedicated task.
 safira>

@@ -1,0 +1,554 @@
+module cutter;
+
+// Native Ring 3 Mini Cutter: ELF64 inspector, hex dump, strings, entropy,
+// x86_64 disassembler, binary hex patcher, and interactive GUI (--gui).
+// Allocates 24 KB binary buffer + 2 KB entropy table dynamically via SYS_SBRK.
+
+const
+    BIN_CAP  = 24576;
+    FREQ_OFF = 24576;
+
+    COL_BG     = $000B1B34;
+    COL_PANEL  = $000F172A;
+    COL_BTN    = $001E3A5F;
+    COL_BORDER = $00334155;
+    COL_CYAN   = $0038BDF8;
+    COL_GREEN  = $004ADE80;
+    COL_AMBER  = $00F59E0B;
+    COL_RED    = $00EF4444;
+    COL_TEXT   = $00E2E8F0;
+    COL_DIM    = $0094A3B8;
+
+var
+    argsBuf: array[96] of UInt8;
+    cmdBuf: array[16] of UInt8;
+    fileBuf: array[48] of UInt8;
+    outBuf: array[48] of UInt8;
+    arg3Buf: array[16] of UInt8;
+    arg4Buf: array[16] of UInt8;
+    lineBuf: array[80] of UInt8;
+    numBuf: array[20] of UInt8;
+    argLen: Int64;
+    cmdLen: Int64;
+    fileLen: Int64;
+    arg3Len: Int64;
+    arg4Len: Int64;
+    outLen: Int64;
+    linePos: Int64;
+    bufPtr: Int64;
+    binLen: Int64;
+    isElf: Int64;
+    eEntry: Int64;
+    ePhOff: Int64;
+    ePhNum: Int64;
+    pOffset: Int64;
+    pVaddr: Int64;
+    pFileSz: Int64;
+    entryOff: Int64;
+    entropy100: Int64;
+    fnvHash: Int64;
+    insKind: Int64;
+    guiTab: Int64;
+    viewOff: Int64;
+    mx: Int64;
+    my: Int64;
+    prevMx: Int64;
+    prevMy: Int64;
+    mb: Int64;
+    prevBtn: Int64;
+    ch: Int64;
+    running: Int64;
+
+function MemEq(a: Int64; aLen: Int64; b: Int64; bLen: Int64) return Int64 is
+var k: Int64;
+begin
+    if aLen <> bLen then return 0; end if;
+    for k := 0 to aLen - 1 do
+        if Peek8(a + k) <> Peek8(b + k) then return 0; end if;
+    end for;
+    return 1;
+end MemEq;
+
+function ParseNum(addr: Int64; len: Int64; isHex: Int64) return Int64 is
+var
+    v: Int64;
+    k: Int64;
+    b: Int64;
+begin
+    v := 0;
+    for k := 0 to len - 1 do
+        b := Peek8(addr + k);
+        if (b >= '0') and (b <= '9') then
+            if isHex = 1 then v := (v shl 4) + (b - '0');
+            else v := (v * 10) + (b - '0');
+            end if;
+        else if (isHex = 1) and (b >= 'a') and (b <= 'f') then
+            v := (v shl 4) + (b - 'a' + 10);
+        else if (isHex = 1) and (b >= 'A') and (b <= 'F') then
+            v := (v shl 4) + (b - 'A' + 10);
+        end if;
+    end for;
+    return v;
+end ParseNum;
+
+procedure LnCh(c: Int64) is
+begin
+    if linePos < 78 then
+        lineBuf[linePos] := c;
+        linePos := linePos + 1;
+    end if;
+end LnCh;
+
+procedure LnStr(sAddr: Int64) is
+var
+    k: Int64;
+    b: Int64;
+begin
+    k := 0;
+    while true do
+        b := Peek8(sAddr + k);
+        if b = 0 then break; end if;
+        LnCh(b);
+        k := k + 1;
+    end while;
+end LnStr;
+
+procedure LnHex(v: Int64; nibs: Int64) is
+var
+    s: Int64;
+    d: Int64;
+begin
+    for s := nibs - 1 downto 0 do
+        d := BitAnd(v shr (s * 4), $F);
+        if d < 10 then LnCh('0' + d); else LnCh('A' + (d - 10)); end if;
+    end for;
+end LnHex;
+
+procedure LnDec(val: Int64) is
+var
+    v: Int64;
+    dLen: Int64;
+begin
+    v := val;
+    if v < 0 then LnCh('-'); v := -v; end if;
+    if v = 0 then LnCh('0'); return; end if;
+    dLen := 0;
+    while (v > 0) and (dLen < 18) do
+        numBuf[dLen] := '0' + (v mod 10);
+        v := v div 10;
+        dLen := dLen + 1;
+    end while;
+    while dLen > 0 do
+        dLen := dLen - 1;
+        LnCh(numBuf[dLen]);
+    end while;
+end LnDec;
+
+procedure LnFlush(x: Int64; y: Int64; fg: Int64; bg: Int64) is
+begin
+    lineBuf[linePos] := 0;
+    FbText(x, y, AddrOf(lineBuf), fg, bg);
+end LnFlush;
+
+function Log2x100(x: Int64) return Int64 is
+var
+    k: Int64;
+    v: Int64;
+    base: Int64;
+begin
+    if x <= 1 then return 0; end if;
+    k := 0; v := x;
+    while v >= 2 do v := v div 2; k := k + 1; end while;
+    base := 1 shl k;
+    return (k * 100) + (((x - base) * 100) div base);
+end Log2x100;
+
+procedure AnalyzeFile is
+var
+    k: Int64;
+    b: Int64;
+    c: Int64;
+    sumCL: Int64;
+    fBase: Int64;
+    pBase: Int64;
+begin
+    isElf := 0; eEntry := 0; ePhOff := 0; ePhNum := 0;
+    pOffset := 0; pVaddr := 0; pFileSz := 0; entryOff := 0;
+
+    if (binLen >= 64) and (Peek32(bufPtr) = $464C457F) then
+        isElf := 1;
+        eEntry := Peek64(bufPtr + 24);
+        ePhOff := Peek64(bufPtr + 32);
+        ePhNum := Peek16(bufPtr + 56);
+        if (ePhNum > 0) and (ePhOff + 56 <= binLen) then
+            pBase := bufPtr + ePhOff;
+            pOffset := Peek64(pBase + 8);
+            pVaddr := Peek64(pBase + 16);
+            pFileSz := Peek64(pBase + 32);
+            if (eEntry >= pVaddr) and ((eEntry - pVaddr + pOffset) < binLen) then
+                entryOff := eEntry - pVaddr + pOffset;
+            else
+                entryOff := pOffset;
+            end if;
+        end if;
+    end if;
+
+    fBase := bufPtr + FREQ_OFF;
+    for k := 0 to 255 do Poke64(fBase + (k * 8), 0); end for;
+    fnvHash := $811C9DC5;
+    for k := 0 to binLen - 1 do
+        b := Peek8(bufPtr + k);
+        Poke64(fBase + (b * 8), Peek64(fBase + (b * 8)) + 1);
+        fnvHash := BitAnd((fnvHash xor b) * 16777619, $FFFFFFFF);
+    end for;
+
+    sumCL := 0;
+    for k := 0 to 255 do
+        c := Peek64(fBase + (k * 8));
+        if c > 0 then sumCL := sumCL + (c * Log2x100(c)); end if;
+    end for;
+    entropy100 := 0;
+    if binLen > 0 then
+        entropy100 := Log2x100(binLen) - (sumCL div binLen);
+        if entropy100 < 0 then entropy100 := 0; end if;
+        if entropy100 > 800 then entropy100 := 800; end if;
+    end if;
+end AnalyzeFile;
+
+procedure LnReg(r: Int64) is
+var
+    tab: Int64;
+    i: Int64;
+begin
+    tab := StrPtr("raxrcxrdxrbxrsprbpsirdir");
+    i := BitAnd(r, 7) * 3;
+    LnCh(Peek8(tab + i));
+    LnCh(Peek8(tab + i + 1));
+    LnCh(Peek8(tab + i + 2));
+end LnReg;
+
+function DisasmOne(off: Int64) return Int64 is
+var
+    b0: Int64;
+    b1: Int64;
+    b2: Int64;
+begin
+    insKind := 0;
+    linePos := 0;
+    LnStr(StrPtr("0x")); LnHex(off, 4); LnStr(StrPtr(": "));
+    b0 := Peek8(bufPtr + off);
+    b1 := 0; b2 := 0;
+    if (off + 1) < binLen then b1 := Peek8(bufPtr + off + 1); end if;
+    if (off + 2) < binLen then b2 := Peek8(bufPtr + off + 2); end if;
+
+    if b0 = $90 then LnStr(StrPtr("nop")); return 1;
+    else if b0 = $C3 then LnStr(StrPtr("ret")); insKind := 1; return 1;
+    else if b0 = $CC then LnStr(StrPtr("int3")); insKind := 2; return 1;
+    else if b0 = $FA then LnStr(StrPtr("cli")); return 1;
+    else if b0 = $FB then LnStr(StrPtr("sti")); return 1;
+    else if b0 = $F4 then LnStr(StrPtr("hlt")); return 1;
+    else if b0 = $C9 then LnStr(StrPtr("leave")); return 1;
+    else if (b0 >= $50) and (b0 <= $57) then LnStr(StrPtr("push ")); LnReg(b0); return 1;
+    else if (b0 >= $58) and (b0 <= $5F) then LnStr(StrPtr("pop ")); LnReg(b0); return 1;
+    else if b0 = $CD then LnStr(StrPtr("int 0x")); LnHex(b1, 2); insKind := 2; return 2;
+    else if b0 = $E8 then LnStr(StrPtr("call 0x")); LnHex(Peek32(bufPtr + off + 1), 8); insKind := 1; return 5;
+    else if b0 = $E9 then LnStr(StrPtr("jmp 0x")); LnHex(Peek32(bufPtr + off + 1), 8); insKind := 1; return 5;
+    else if b0 = $EB then LnStr(StrPtr("jmp +0x")); LnHex(b1, 2); insKind := 1; return 2;
+    else if (b0 >= $74) and (b0 <= $7F) then LnStr(StrPtr("jcc +0x")); LnHex(b1, 2); insKind := 1; return 2;
+    else if b0 = $0F then
+        if b1 = $31 then LnStr(StrPtr("rdtsc")); return 2; end if;
+        if b1 = $A2 then LnStr(StrPtr("cpuid")); return 2; end if;
+        if (b1 >= $84) and (b1 <= $8F) then
+            LnStr(StrPtr("jcc 0x")); LnHex(Peek32(bufPtr + off + 2), 8); insKind := 1; return 6;
+        end if;
+    else if (b0 >= $B8) and (b0 <= $BF) then
+        LnStr(StrPtr("mov ")); LnReg(b0 - $B8); LnStr(StrPtr(", 0x")); LnHex(Peek32(bufPtr + off + 1), 8); return 5;
+    else if b0 = $31 then
+        LnStr(StrPtr("xor r, r")); return 2;
+    else if b0 = $48 then
+        if (b1 = $89) and (b2 = $E5) then LnStr(StrPtr("mov rbp,rsp")); return 3; end if;
+        if (b1 = $89) and (b2 = $EC) then LnStr(StrPtr("mov rsp,rbp")); return 3; end if;
+        if (b1 = $89) and (b2 = $45) then LnStr(StrPtr("mov [rbp+disp],rax")); return 4; end if;
+        if (b1 = $8B) and (b2 = $45) then LnStr(StrPtr("mov rax,[rbp+disp]")); return 4; end if;
+        if (b1 = $89) and (b2 = $85) then LnStr(StrPtr("mov [rbp+d32],rax")); return 7; end if;
+        if (b1 = $8B) and (b2 = $85) then LnStr(StrPtr("mov rax,[rbp+d32]")); return 7; end if;
+        if (b1 = $81) and (b2 = $EC) then LnStr(StrPtr("sub rsp,0x")); LnHex(Peek32(bufPtr + off + 3), 8); return 7; end if;
+        if (b1 = $83) and (b2 = $EC) then LnStr(StrPtr("sub rsp,0x")); LnHex(Peek8(bufPtr + off + 3), 2); return 4; end if;
+        if (b1 = $83) and (b2 = $C4) then LnStr(StrPtr("add rsp,0x")); LnHex(Peek8(bufPtr + off + 3), 2); return 4; end if;
+        if b1 = $8D then LnStr(StrPtr("lea r, [rsp+disp]")); return 4; end if;
+        if b1 = $B8 then LnStr(StrPtr("mov rax,imm64")); return 10; end if;
+        if (b1 = $39) and (b2 = $D8) then LnStr(StrPtr("cmp rax,rbx")); return 3; end if;
+        if (b1 = $01) and (b2 = $D8) then LnStr(StrPtr("add rax,rbx")); return 3; end if;
+        if (b1 = $29) and (b2 = $D8) then LnStr(StrPtr("sub rax,rbx")); return 3; end if;
+    else if (b0 = $49) and (b1 = $89) and (b2 = $EC) then
+        LnStr(StrPtr("mov r12,rbp")); return 3;
+    end if;
+
+    insKind := 3;
+    LnStr(StrPtr("db 0x")); LnHex(b0, 2);
+    return 1;
+end DisasmOne;
+
+procedure FormatHexRow(off: Int64) is
+var
+    k: Int64;
+    b: Int64;
+begin
+    linePos := 0;
+    LnHex(off, 4); LnStr(StrPtr(": "));
+    for k := 0 to 15 do
+        if (off + k) < binLen then LnHex(Peek8(bufPtr + off + k), 2); LnCh(' ');
+        else LnStr(StrPtr("   "));
+        end if;
+    end for;
+    LnCh('|');
+    for k := 0 to 15 do
+        if (off + k) < binLen then
+            b := Peek8(bufPtr + off + k);
+            if (b >= 32) and (b <= 126) then LnCh(b); else LnCh('.'); end if;
+        end if;
+    end for;
+end FormatHexRow;
+
+function ScanStrings(mode: Int64; maxItems: Int64) return Int64 is
+var
+    p: Int64;
+    sStart: Int64;
+    sLen: Int64;
+    found: Int64;
+    k: Int64;
+begin
+    // mode: 0=count only, 1=Print, 2=GUI FbText
+    found := 0; p := 0;
+    while (p < binLen) and (found < maxItems) do
+        if (Peek8(bufPtr + p) >= 32) and (Peek8(bufPtr + p) <= 126) then
+            sStart := p;
+            while (p < binLen) and (Peek8(bufPtr + p) >= 32) and (Peek8(bufPtr + p) <= 126) do
+                p := p + 1;
+            end while;
+            sLen := p - sStart;
+            if sLen >= 4 then
+                if mode > 0 then
+                    linePos := 0;
+                    LnStr(StrPtr("0x")); LnHex(sStart, 4); LnStr(StrPtr(": "));
+                    if sLen > 52 then sLen := 52; end if;
+                    for k := 0 to sLen - 1 do LnCh(Peek8(bufPtr + sStart + k)); end for;
+                    if mode = 1 then PrintBuf(AddrOf(lineBuf), linePos); PrintLn("");
+                    else LnFlush(36, 94 + (found * 18), COL_GREEN, COL_BG);
+                    end if;
+                end if;
+                found := found + 1;
+            end if;
+        else
+            p := p + 1;
+        end if;
+    end while;
+    return found;
+end ScanStrings;
+
+procedure DrawBtn(x: Int64; bw: Int64; label: Int64; col: Int64) is
+begin
+    FbRect(x, 52, bw, 22, COL_BTN);
+    FbBorder(x, 52, bw, 22, col);
+    FbText(x + 10, 55, label, col, COL_BTN);
+end DrawBtn;
+
+procedure RenderGui is
+var
+    row: Int64;
+    off: Int64;
+    step: Int64;
+    col: Int64;
+begin
+    FbClear(COL_BG);
+    FbRect(16, 16, 608, 448, COL_PANEL);
+    FbBorder(16, 16, 608, 448, COL_CYAN);
+    FbRect(17, 17, 606, 26, COL_BTN);
+    FbText(28, 22, StrPtr("Mini Cutter (ELF64 / Disasm / Entropy)"), COL_TEXT, COL_BTN);
+
+    DrawBtn(28, 56, StrPtr("ELF"), COL_CYAN);
+    DrawBtn(90, 56, StrPtr("Hex"), COL_TEXT);
+    DrawBtn(152, 72, StrPtr("Disasm"), COL_AMBER);
+    DrawBtn(230, 76, StrPtr("Strings"), COL_GREEN);
+    DrawBtn(398, 58, StrPtr("Prev"), COL_DIM);
+    DrawBtn(462, 58, StrPtr("Next"), COL_DIM);
+    DrawBtn(536, 72, StrPtr("Exit"), COL_RED);
+
+    FbRect(28, 82, 580, 366, COL_BG);
+    FbBorder(28, 82, 580, 366, COL_BORDER);
+
+    if guiTab = 0 then
+        linePos := 0; LnStr(StrPtr("Size=")); LnDec(binLen); LnStr(StrPtr("B ELF=")); LnDec(isElf); LnFlush(40, 98, COL_GREEN, COL_BG);
+        linePos := 0; LnStr(StrPtr("Entry=0x")); LnHex(eEntry, 8); LnStr(StrPtr(" Off=0x")); LnHex(entryOff, 4); LnFlush(40, 122, COL_CYAN, COL_BG);
+        linePos := 0; LnStr(StrPtr("PH=")); LnDec(ePhNum); LnStr(StrPtr(" FNV=")); LnDec(fnvHash); LnFlush(40, 146, COL_TEXT, COL_BG);
+        linePos := 0; LnStr(StrPtr("Entropy=")); LnDec(entropy100 div 100); LnCh('.');
+        if (entropy100 mod 100) < 10 then LnCh('0'); end if;
+        LnDec(entropy100 mod 100); LnStr(StrPtr(" / 8.00")); LnFlush(40, 174, COL_AMBER, COL_BG);
+        FbRect(40, 200, 400, 16, COL_PANEL);
+        FbRect(40, 200, (entropy100 * 400) div 800, 16, COL_AMBER);
+        FbBorder(40, 200, 400, 16, COL_BORDER);
+    else if guiTab = 1 then
+        off := viewOff;
+        for row := 0 to 18 do
+            if off >= binLen then break; end if;
+            FormatHexRow(off); LnFlush(36, 94 + (row * 18), COL_TEXT, COL_BG);
+            off := off + 16;
+        end for;
+    else if guiTab = 2 then
+        off := viewOff;
+        for row := 0 to 18 do
+            if off >= binLen then break; end if;
+            step := DisasmOne(off);
+            col := COL_TEXT;
+            if insKind = 1 then col := COL_AMBER;
+            else if insKind = 2 then col := COL_RED;
+            else if insKind = 3 then col := COL_DIM;
+            end if;
+            LnFlush(36, 94 + (row * 18), col, COL_BG);
+            off := off + step;
+        end for;
+    else
+        ScanStrings(2, 18);
+    end if;
+    FbPresent(1);
+end RenderGui;
+
+function ReadTok(posAddr: Int64; dstAddr: Int64; maxLen: Int64) return Int64 is
+var
+    p: Int64;
+    n: Int64;
+begin
+    p := Peek64(posAddr);
+    while (p < argLen) and (argsBuf[p] = ' ') do p := p + 1; end while;
+    n := 0;
+    while (p < argLen) and (argsBuf[p] <> ' ') and (n < (maxLen - 1)) do
+        Poke8(dstAddr + n, argsBuf[p]);
+        n := n + 1; p := p + 1;
+    end while;
+    Poke8(dstAddr + n, 0);
+    Poke64(posAddr, p);
+    return n;
+end ReadTok;
+
+program Main;
+var
+    p: Int64;
+    off: Int64;
+    r: Int64;
+    cnt: Int64;
+    flow: Int64;
+    oldB: Int64;
+    newB: Int64;
+begin
+    bufPtr := Syscall(22, 28672);
+    if bufPtr <= 0 then PrintLn("[CUTTER] sbrk failed."); Exit(1); end if;
+
+    argLen := GetArgs(AddrOf(argsBuf), 96);
+    if argLen < 0 then argLen := 0; end if;
+    p := 0;
+    cmdLen := ReadTok(AddrOf(p), AddrOf(cmdBuf), 16);
+    fileLen := ReadTok(AddrOf(p), AddrOf(fileBuf), 48);
+    arg3Len := ReadTok(AddrOf(p), AddrOf(arg3Buf), 16);
+    arg4Len := ReadTok(AddrOf(p), AddrOf(arg4Buf), 16);
+    outLen := ReadTok(AddrOf(p), AddrOf(outBuf), 48);
+    if (cmdLen = 0) or (fileLen = 0) then
+        PrintLn("Usage: cutter <info|hex|strings|disasm|patch|--gui> <file> [args]");
+        Exit(1);
+    end if;
+
+    binLen := FileRead(AddrOf(fileBuf), fileLen, bufPtr, BIN_CAP);
+    if binLen <= 0 then PrintLn("[CUTTER] Read failed."); Exit(1); end if;
+    AnalyzeFile();
+
+    if MemEq(AddrOf(cmdBuf), cmdLen, StrPtr("info"), 4) = 1 then
+        Print("[CUTTER] ");
+        if isElf = 1 then Print("ELF64"); else Print("RAW"); end if;
+        Print(" size="); PrintDec(binLen);
+        Print(" entry="); PrintHex(eEntry);
+        Print(" ph="); PrintDec(ePhNum);
+        Print(" entropy="); PrintDec(entropy100 div 100); Print(".");
+        if (entropy100 mod 100) < 10 then Print("0"); end if;
+        PrintDec(entropy100 mod 100);
+        Print(" fnv1a="); PrintDec(fnvHash); PrintLn("");
+        Exit(0);
+    else if MemEq(AddrOf(cmdBuf), cmdLen, StrPtr("hex"), 3) = 1 then
+        off := 0;
+        if arg3Len > 0 then off := ParseNum(AddrOf(arg3Buf), arg3Len, 0); end if;
+        if off >= binLen then off := 0; end if;
+        for r := 0 to 3 do
+            if (off + (r * 16)) < binLen then
+                FormatHexRow(off + (r * 16)); PrintBuf(AddrOf(lineBuf), linePos); PrintLn("");
+            end if;
+        end for;
+        PrintLn("[CUTTER] hex=64"); Exit(0);
+    else if MemEq(AddrOf(cmdBuf), cmdLen, StrPtr("strings"), 7) = 1 then
+        cnt := ScanStrings(1, 16);
+        Print("[CUTTER] strings="); PrintDec(cnt); PrintLn(""); Exit(0);
+    else if MemEq(AddrOf(cmdBuf), cmdLen, StrPtr("disasm"), 6) = 1 then
+        off := entryOff;
+        if arg3Len > 0 then off := ParseNum(AddrOf(arg3Buf), arg3Len, 0); end if;
+        if (off < 0) or (off >= binLen) then off := 0; end if;
+        cnt := 0; flow := 0;
+        while (cnt < 12) and (off < binLen) do
+            r := DisasmOne(off); PrintBuf(AddrOf(lineBuf), linePos); PrintLn("");
+            if insKind = 1 then flow := flow + 1; end if;
+            off := off + r; cnt := cnt + 1;
+        end while;
+        Print("[CUTTER] disasm="); PrintDec(cnt); Print(" flow="); PrintDec(flow); PrintLn("");
+        Exit(0);
+    else if MemEq(AddrOf(cmdBuf), cmdLen, StrPtr("patch"), 5) = 1 then
+        if (arg3Len = 0) or (arg4Len = 0) or (outLen = 0) then Exit(1); end if;
+        off := ParseNum(AddrOf(arg3Buf), arg3Len, 0);
+        newB := BitAnd(ParseNum(AddrOf(arg4Buf), arg4Len, 1), $FF);
+        if (off < 0) or (off >= binLen) then Exit(1); end if;
+        oldB := Peek8(bufPtr + off); Poke8(bufPtr + off, newB);
+        FileWrite(AddrOf(outBuf), outLen, bufPtr, binLen);
+        linePos := 0; LnStr(StrPtr("[CUTTER] Patched ")); LnDec(off); LnStr(StrPtr(": "));
+        LnHex(oldB, 2); LnStr(StrPtr("->")); LnHex(newB, 2); LnCh(' ');
+        PrintBuf(AddrOf(lineBuf), linePos); PrintBuf(AddrOf(outBuf), outLen); PrintLn("");
+        Exit(0);
+    else if MemEq(AddrOf(cmdBuf), cmdLen, StrPtr("--gui-demo"), 10) = 1 then
+        guiTab := 2; viewOff := entryOff; RenderGui(); FbEndGfx();
+        cnt := 0; off := entryOff;
+        while (cnt < 12) and (off < binLen) do off := off + DisasmOne(off); cnt := cnt + 1; end while;
+        Print("[CUTTER] gui=1 elf="); PrintDec(isElf);
+        Print(" disasm="); PrintDec(cnt);
+        Print(" strings="); PrintDec(ScanStrings(0, 64)); PrintLn("");
+        Exit(44);
+    else if MemEq(AddrOf(cmdBuf), cmdLen, StrPtr("--gui"), 5) = 1 then
+        guiTab := 0; viewOff := entryOff;
+        running := 1; prevBtn := 0; prevMx := -1; prevMy := -1;
+        RenderGui();
+        while running = 1 do
+            mx := MouseX(); my := MouseY(); mb := MouseBtns();
+            if (mx <> prevMx) or (my <> prevMy) then
+                prevMx := mx; prevMy := my; RenderGui();
+            end if;
+            if (BitAnd(mb, 1) <> 0) and (BitAnd(prevBtn, 1) = 0) then
+                if (my >= 52) and (my < 74) then
+                    if (mx >= 28) and (mx < 84) then guiTab := 0; RenderGui();
+                    else if (mx >= 90) and (mx < 146) then guiTab := 1; viewOff := 0; RenderGui();
+                    else if (mx >= 152) and (mx < 224) then guiTab := 2; viewOff := entryOff; RenderGui();
+                    else if (mx >= 230) and (mx < 306) then guiTab := 3; RenderGui();
+                    else if (mx >= 398) and (mx < 456) then
+                        if viewOff >= 64 then viewOff := viewOff - 64; else viewOff := 0; end if;
+                        RenderGui();
+                    else if (mx >= 462) and (mx < 520) then
+                        if (viewOff + 64) < binLen then viewOff := viewOff + 64; end if;
+                        RenderGui();
+                    else if (mx >= 536) and (mx < 608) then running := 0;
+                    end if;
+                end if;
+            end if;
+            prevBtn := mb;
+            ch := KeyPoll();
+            if ch = 27 then running := 0; end if;
+            Sleep(20);
+        end while;
+        FbEndGfx();
+        Exit(0);
+    end if;
+
+    PrintLn("Usage: cutter <info|hex|strings|disasm|patch|--gui> <file> [args]");
+    Exit(1);
+end cutter.

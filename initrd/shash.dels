@@ -1,0 +1,336 @@
+module shash;
+
+// Applied Cryptography utility compiled natively by delscc.elf v3.
+// Supports FIPS 180-4 SHA-256, salted SHA-256, XOR, and RFC 8439 ChaCha20.
+// Usage:
+//   shash sha256 <text>
+//   shash file <path>
+//   shash salt <salt> <pass>
+//   shash xor <key> <text>
+//   shash chacha20 <key> <nonce> <text>
+
+var
+    argsBuf: array[128] of UInt8;
+    t1: array[24] of UInt8;
+    t2: array[48] of UInt8;
+    t3: array[48] of UInt8;
+    t4: array[64] of UInt8;
+    dataBuf: array[1600] of UInt8;
+    hexOut: array[136] of UInt8;
+    ctBuf: array[64] of UInt8;
+    ptBuf: array[64] of UInt8;
+    ksBuf: array[64] of UInt8;
+    kTbl: array[64] of Int64;
+    w: array[64] of Int64;
+    hSt: array[8] of Int64;
+    ccS: array[16] of Int64;
+    ccW: array[16] of Int64;
+    argLen: Int64;
+    t1Len: Int64;
+    t2Len: Int64;
+    t3Len: Int64;
+    t4Len: Int64;
+
+function MemEq(a: Int64; aLen: Int64; b: Int64; bLen: Int64) return Int64 is
+var j: Int64;
+begin
+    if aLen <> bLen then return 0; end if;
+    for j := 0 to bLen - 1 do
+        if Peek8(a + j) <> Peek8(b + j) then return 0; end if;
+    end for;
+    return 1;
+end MemEq;
+
+function ReadTok(posAddr: Int64; dstAddr: Int64; maxLen: Int64) return Int64 is
+var
+    p: Int64;
+    n: Int64;
+begin
+    p := Peek64(posAddr);
+    while (p < argLen) and (argsBuf[p] = ' ') do p := p + 1; end while;
+    n := 0;
+    while (p < argLen) and (argsBuf[p] <> ' ') and (n < (maxLen - 1)) do
+        Poke8(dstAddr + n, argsBuf[p]);
+        n := n + 1; p := p + 1;
+    end while;
+    Poke8(dstAddr + n, 0);
+    Poke64(posAddr, p);
+    return n;
+end ReadTok;
+
+function RotR32(x: Int64; n: Int64) return Int64 is
+var v: Int64;
+begin
+    v := BitAnd(x, $FFFFFFFF);
+    return BitAnd(BitOr(v shr n, v shl (32 - n)), $FFFFFFFF);
+end RotR32;
+
+function RotL32(x: Int64; n: Int64) return Int64 is
+var v: Int64;
+begin
+    v := BitAnd(x, $FFFFFFFF);
+    return BitAnd(BitOr(v shl n, v shr (32 - n)), $FFFFFFFF);
+end RotL32;
+
+function HexNib(n: Int64) return Int64 is
+var v: Int64;
+begin
+    v := BitAnd(n, 15);
+    if v < 10 then return '0' + v; end if;
+    return 'a' + (v - 10);
+end HexNib;
+
+procedure BytesToHex(srcAddr: Int64; len: Int64; dstAddr: Int64) is
+var
+    i: Int64;
+    b: Int64;
+begin
+    for i := 0 to len - 1 do
+        b := Peek8(srcAddr + i);
+        Poke8(dstAddr + (i * 2), HexNib(b shr 4));
+        Poke8(dstAddr + (i * 2) + 1, HexNib(b));
+    end for;
+    Poke8(dstAddr + (len * 2), 0);
+end BytesToHex;
+
+procedure InitShaK is
+begin
+    kTbl[0] := $428A2F98;  kTbl[1] := $71374491;  kTbl[2] := $B5C0FBCF;  kTbl[3] := $E9B5DBA5;
+    kTbl[4] := $3956C25B;  kTbl[5] := $59F111F1;  kTbl[6] := $923F82A4;  kTbl[7] := $AB1C5ED5;
+    kTbl[8] := $D807AA98;  kTbl[9] := $12835B01;  kTbl[10] := $243185BE; kTbl[11] := $550C7DC3;
+    kTbl[12] := $72BE5D74; kTbl[13] := $80DEB1FE; kTbl[14] := $9BDC06A7; kTbl[15] := $C19BF174;
+    kTbl[16] := $E49B69C1; kTbl[17] := $EFBE4786; kTbl[18] := $0FC19DC6; kTbl[19] := $240CA1CC;
+    kTbl[20] := $2DE92C6F; kTbl[21] := $4A7484AA; kTbl[22] := $5CB0A9DC; kTbl[23] := $76F988DA;
+    kTbl[24] := $983E5152; kTbl[25] := $A831C66D; kTbl[26] := $B00327C8; kTbl[27] := $BF597FC7;
+    kTbl[28] := $C6E00BF3; kTbl[29] := $D5A79147; kTbl[30] := $06CA6351; kTbl[31] := $14292967;
+    kTbl[32] := $27B70A85; kTbl[33] := $2E1B2138; kTbl[34] := $4D2C6DFC; kTbl[35] := $53380D13;
+    kTbl[36] := $650A7354; kTbl[37] := $766A0ABB; kTbl[38] := $81C2C92E; kTbl[39] := $92722C85;
+    kTbl[40] := $A2BFE8A1; kTbl[41] := $A81A664B; kTbl[42] := $C24B8B70; kTbl[43] := $C76C51A3;
+    kTbl[44] := $D192E819; kTbl[45] := $D6990624; kTbl[46] := $F40E3585; kTbl[47] := $106AA070;
+    kTbl[48] := $19A4C116; kTbl[49] := $1E376C08; kTbl[50] := $2748774C; kTbl[51] := $34B0BCB5;
+    kTbl[52] := $391C0CB3; kTbl[53] := $4ED8AA4A; kTbl[54] := $5B9CCA4F; kTbl[55] := $682E6FF3;
+    kTbl[56] := $748F82EE; kTbl[57] := $78A5636F; kTbl[58] := $84C87814; kTbl[59] := $8CC70208;
+    kTbl[60] := $90BEFFFA; kTbl[61] := $A4506CEB; kTbl[62] := $BEF9A3F7; kTbl[63] := $C67178F2;
+end InitShaK;
+
+procedure Sha256Block(blkAddr: Int64) is
+var
+    i: Int64;
+    a: Int64; b: Int64; c: Int64; d: Int64;
+    e: Int64; f: Int64; g: Int64; hh: Int64;
+    s0: Int64; s1: Int64; ch: Int64; maj: Int64;
+    tA: Int64; tB: Int64; x: Int64;
+begin
+    for i := 0 to 15 do
+        x := (Peek8(blkAddr + (i * 4)) shl 24) +
+             (Peek8(blkAddr + (i * 4) + 1) shl 16) +
+             (Peek8(blkAddr + (i * 4) + 2) shl 8) +
+             Peek8(blkAddr + (i * 4) + 3);
+        w[i] := BitAnd(x, $FFFFFFFF);
+    end for;
+    for i := 16 to 63 do
+        x := w[i - 15];
+        s0 := (RotR32(x, 7) xor RotR32(x, 18)) xor (x shr 3);
+        x := w[i - 2];
+        s1 := (RotR32(x, 17) xor RotR32(x, 19)) xor (x shr 10);
+        w[i] := BitAnd(w[i - 16] + s0 + w[i - 7] + s1, $FFFFFFFF);
+    end for;
+
+    a := hSt[0]; b := hSt[1]; c := hSt[2]; d := hSt[3];
+    e := hSt[4]; f := hSt[5]; g := hSt[6]; hh := hSt[7];
+
+    for i := 0 to 63 do
+        s1 := (RotR32(e, 6) xor RotR32(e, 11)) xor RotR32(e, 25);
+        ch := BitAnd(e, f) xor BitAnd(BitNot(e), g);
+        tA := BitAnd(hh + s1 + ch + kTbl[i] + w[i], $FFFFFFFF);
+        s0 := (RotR32(a, 2) xor RotR32(a, 13)) xor RotR32(a, 22);
+        maj := (BitAnd(a, b) xor BitAnd(a, c)) xor BitAnd(b, c);
+        tB := BitAnd(s0 + maj, $FFFFFFFF);
+        hh := g; g := f; f := e;
+        e := BitAnd(d + tA, $FFFFFFFF);
+        d := c; c := b; b := a;
+        a := BitAnd(tA + tB, $FFFFFFFF);
+    end for;
+
+    hSt[0] := BitAnd(hSt[0] + a, $FFFFFFFF);
+    hSt[1] := BitAnd(hSt[1] + b, $FFFFFFFF);
+    hSt[2] := BitAnd(hSt[2] + c, $FFFFFFFF);
+    hSt[3] := BitAnd(hSt[3] + d, $FFFFFFFF);
+    hSt[4] := BitAnd(hSt[4] + e, $FFFFFFFF);
+    hSt[5] := BitAnd(hSt[5] + f, $FFFFFFFF);
+    hSt[6] := BitAnd(hSt[6] + g, $FFFFFFFF);
+    hSt[7] := BitAnd(hSt[7] + hh, $FFFFFFFF);
+end Sha256Block;
+
+procedure Sha256Compute(msgLen: Int64) is
+var
+    padLen: Int64;
+    bitLen: Int64;
+    i: Int64;
+    v: Int64;
+    sh: Int64;
+    off: Int64;
+begin
+    hSt[0] := $6A09E667; hSt[1] := $BB67AE85; hSt[2] := $3C6EF372; hSt[3] := $A54FF53A;
+    hSt[4] := $510E527F; hSt[5] := $9B05688C; hSt[6] := $1F83D9AB; hSt[7] := $5BE0CD19;
+
+    padLen := msgLen;
+    dataBuf[padLen] := $80;
+    padLen := padLen + 1;
+    while (padLen mod 64) <> 56 do
+        dataBuf[padLen] := 0;
+        padLen := padLen + 1;
+    end while;
+
+    bitLen := msgLen * 8;
+    for i := 0 to 7 do
+        sh := (7 - i) * 8;
+        dataBuf[padLen + i] := BitAnd(bitLen shr sh, $FF);
+    end for;
+    padLen := padLen + 8;
+
+    off := 0;
+    while off < padLen do
+        Sha256Block(AddrOf(dataBuf) + off);
+        off := off + 64;
+    end while;
+
+    for i := 0 to 7 do
+        v := hSt[i];
+        hexOut[(i * 8) + 0] := HexNib(v shr 28);
+        hexOut[(i * 8) + 1] := HexNib(v shr 24);
+        hexOut[(i * 8) + 2] := HexNib(v shr 20);
+        hexOut[(i * 8) + 3] := HexNib(v shr 16);
+        hexOut[(i * 8) + 4] := HexNib(v shr 12);
+        hexOut[(i * 8) + 5] := HexNib(v shr 8);
+        hexOut[(i * 8) + 6] := HexNib(v shr 4);
+        hexOut[(i * 8) + 7] := HexNib(v);
+    end for;
+    hexOut[64] := 0;
+end Sha256Compute;
+
+procedure CcQr(ia: Int64; ib: Int64; ic: Int64; id: Int64) is
+begin
+    ccW[ia] := BitAnd(ccW[ia] + ccW[ib], $FFFFFFFF); ccW[id] := RotL32(ccW[id] xor ccW[ia], 16);
+    ccW[ic] := BitAnd(ccW[ic] + ccW[id], $FFFFFFFF); ccW[ib] := RotL32(ccW[ib] xor ccW[ic], 12);
+    ccW[ia] := BitAnd(ccW[ia] + ccW[ib], $FFFFFFFF); ccW[id] := RotL32(ccW[id] xor ccW[ia], 8);
+    ccW[ic] := BitAnd(ccW[ic] + ccW[id], $FFFFFFFF); ccW[ib] := RotL32(ccW[ib] xor ccW[ic], 7);
+end CcQr;
+
+function LoadLe32(addr: Int64; len: Int64; off: Int64) return Int64 is
+var
+    v: Int64;
+    j: Int64;
+begin
+    v := 0;
+    for j := 0 to 3 do
+        if (off + j) < len then
+            v := v + (Peek8(addr + off + j) shl (j * 8));
+        end if;
+    end for;
+    return BitAnd(v, $FFFFFFFF);
+end LoadLe32;
+
+procedure ChaCha20Block(keyAddr: Int64; keyLen: Int64; nonceAddr: Int64; nonceLen: Int64; counter: Int64) is
+var
+    i: Int64;
+    v: Int64;
+begin
+    ccS[0] := $61707865; ccS[1] := $3320646E; ccS[2] := $79622D32; ccS[3] := $6B206574;
+    for i := 0 to 7 do
+        ccS[4 + i] := LoadLe32(keyAddr, keyLen, i * 4);
+    end for;
+    ccS[12] := BitAnd(counter, $FFFFFFFF);
+    for i := 0 to 2 do
+        ccS[13 + i] := LoadLe32(nonceAddr, nonceLen, i * 4);
+    end for;
+
+    for i := 0 to 15 do ccW[i] := ccS[i]; end for;
+    for i := 0 to 9 do
+        CcQr(0, 4, 8, 12);  CcQr(1, 5, 9, 13);  CcQr(2, 6, 10, 14); CcQr(3, 7, 11, 15);
+        CcQr(0, 5, 10, 15); CcQr(1, 6, 11, 12); CcQr(2, 7, 8, 13);  CcQr(3, 4, 9, 14);
+    end for;
+    for i := 0 to 15 do
+        v := BitAnd(ccW[i] + ccS[i], $FFFFFFFF);
+        ksBuf[(i * 4) + 0] := BitAnd(v, $FF);
+        ksBuf[(i * 4) + 1] := BitAnd(v shr 8, $FF);
+        ksBuf[(i * 4) + 2] := BitAnd(v shr 16, $FF);
+        ksBuf[(i * 4) + 3] := BitAnd(v shr 24, $FF);
+    end for;
+end ChaCha20Block;
+
+program Main;
+var
+    pos: Int64;
+    i: Int64;
+    tot: Int64;
+    fLen: Int64;
+    kByte: Int64;
+begin
+    InitShaK();
+    argLen := GetArgs(AddrOf(argsBuf), 128);
+    if argLen < 0 then argLen := 0; end if;
+    pos := 0;
+    t1Len := ReadTok(AddrOf(pos), AddrOf(t1), 24);
+    t2Len := ReadTok(AddrOf(pos), AddrOf(t2), 48);
+    t3Len := ReadTok(AddrOf(pos), AddrOf(t3), 48);
+    t4Len := ReadTok(AddrOf(pos), AddrOf(t4), 64);
+
+    if (MemEq(AddrOf(t1), t1Len, StrPtr("sha256"), 6) = 1) and (t2Len > 0) then
+        for i := 0 to t2Len - 1 do dataBuf[i] := t2[i]; end for;
+        Sha256Compute(t2Len);
+        Print("[SHASH] sha256="); PrintBuf(AddrOf(hexOut), 64); PrintLn("");
+        Exit(0);
+    end if;
+
+    if (MemEq(AddrOf(t1), t1Len, StrPtr("file"), 4) = 1) and (t2Len > 0) then
+        fLen := FileRead(AddrOf(t2), t2Len, AddrOf(dataBuf), 1536);
+        if fLen < 0 then
+            PrintLn("[SHASH] File read failed.");
+            Exit(1);
+        end if;
+        Sha256Compute(fLen);
+        Print("[SHASH] file="); PrintBuf(AddrOf(t2), t2Len);
+        Print(" bytes="); PrintDec(fLen);
+        Print(" sha256="); PrintBuf(AddrOf(hexOut), 64); PrintLn("");
+        Exit(0);
+    end if;
+
+    if (MemEq(AddrOf(t1), t1Len, StrPtr("salt"), 4) = 1) and (t2Len > 0) and (t3Len > 0) then
+        tot := 0;
+        for i := 0 to t2Len - 1 do dataBuf[tot] := t2[i]; tot := tot + 1; end for;
+        dataBuf[tot] := ':'; tot := tot + 1;
+        for i := 0 to t3Len - 1 do dataBuf[tot] := t3[i]; tot := tot + 1; end for;
+        Sha256Compute(tot);
+        Print("[SHASH] salted="); PrintBuf(AddrOf(t2), t2Len);
+        Print("$"); PrintBuf(AddrOf(hexOut), 64); PrintLn("");
+        Exit(0);
+    end if;
+
+    if (MemEq(AddrOf(t1), t1Len, StrPtr("xor"), 3) = 1) and (t2Len > 0) and (t3Len > 0) then
+        for i := 0 to t3Len - 1 do
+            kByte := t2[i mod t2Len];
+            ctBuf[i] := BitAnd(t3[i] xor kByte, $FF);
+            ptBuf[i] := BitAnd(ctBuf[i] xor kByte, $FF);
+        end for;
+        BytesToHex(AddrOf(ctBuf), t3Len, AddrOf(hexOut));
+        Print("[SHASH] xor_hex="); PrintBuf(AddrOf(hexOut), t3Len * 2);
+        Print(" roundtrip="); PrintBuf(AddrOf(ptBuf), t3Len); PrintLn("");
+        Exit(0);
+    end if;
+
+    if (MemEq(AddrOf(t1), t1Len, StrPtr("chacha20"), 8) = 1) and (t2Len > 0) and (t3Len > 0) and (t4Len > 0) then
+        ChaCha20Block(AddrOf(t2), t2Len, AddrOf(t3), t3Len, 1);
+        for i := 0 to t4Len - 1 do
+            ctBuf[i] := BitAnd(t4[i] xor ksBuf[i], $FF);
+            ptBuf[i] := BitAnd(ctBuf[i] xor ksBuf[i], $FF);
+        end for;
+        BytesToHex(AddrOf(ctBuf), t4Len, AddrOf(hexOut));
+        Print("[SHASH] chacha20_hex="); PrintBuf(AddrOf(hexOut), t4Len * 2);
+        Print(" roundtrip="); PrintBuf(AddrOf(ptBuf), t4Len); PrintLn("");
+        Exit(0);
+    end if;
+
+    PrintLn("Usage: shash sha256 <txt> | file <p> | salt <s> <pw> | xor <k> <t> | chacha20 <k> <n> <t>");
+    Exit(1);
+end shash.
