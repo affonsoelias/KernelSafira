@@ -11,7 +11,7 @@ Source: [`user/delscc.dels`](../../user/delscc.dels) · Shell shortcut: `compile
 ### Design & Limits
 - **Single-pass compiler** emitting raw x86_64 machine code directly into a 120-byte ELF64 executable (base `0x40000000`) or a relocatable `.sobj` object file.
 - **Strict DelSafe `v0.7.0` syntax:** programs must use `module <name>;` ... `program Main; begin ... end <name>.` (no toy dialects).
-- **Capacity:** `24 KB` max source buffer and `24 KB` max emitted output (`SRC_MAX_BYTES` / `OUT_MAX_BYTES`).
+- **Capacity:** `24 KB` (`24,576 B`) max source buffer (`SRC_MAX_BYTES`) and `32 KB` (`32,768 B`) max emitted output (`OUT_MAX_BYTES`).
 - **Interoperability:** supports `extern asm "<sym>"`, `export extern c`, and inline `asm ... end asm;` blocks.
 
 ### Key Builtins Available to Ring 3 `delscc` Apps

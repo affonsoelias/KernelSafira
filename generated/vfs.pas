@@ -78,12 +78,14 @@ function VfsRegisterWritableFile(const nameSpan: TDelSafeSpan_UInt8; const size:
 procedure VfsSetWritableBackend(const createHandler: TDelSafeCFn_P4_DED78E1C; const removeHandler: TDelSafeCFn_P1_D28C2F06; const readHandler: TDelSafeCFn_P4_400F366A; const writeHandler: TDelSafeCFn_P4_400F366A);
 procedure VfsSetHierarchyBackend(const mkdirHandler: TDelSafeCFn_P2_5867960C; const renameHandler: TDelSafeCFn_P3_94CB94FC);
 function VfsRegisterDir(const nameSpan: TDelSafeSpan_UInt8; const backendId: Int32): Int32;
+function VfsRegisterSystemDir(const nameSpan: TDelSafeSpan_UInt8): Int32;
 function VfsGetNodeCount(): Int32;
 function VfsGetNodeType(const idx: Int32): UInt8;
 function VfsIsDir(const idx: Int32): Boolean;
 function VfsGetNodeSize(const idx: Int32): PtrUInt;
 function VfsGetNodeName(const idx: Int32; const outBuf: TDelSafeSpan_UInt8): Int32;
 function VfsIsWritable(const nodeIdx: Int32): Boolean;
+function VfsFindExactBySpan(const nameSpan: TDelSafeSpan_UInt8): Int32;
 function VfsFindBySpan(const nameSpan: TDelSafeSpan_UInt8): Int32;
 function VfsRead(const nodeIdx: Int32; const offset: PtrUInt; const dst: PUInt8; const maxLen: PtrUInt): PtrUInt;
 function VfsWrite(const nodeIdx: Int32; const offset: PtrUInt; const src: PUInt8; const len: PtrUInt): PtrUInt;
@@ -126,6 +128,7 @@ var
 
 procedure DelSafePanic(const msg: PChar; const file_name: PChar; const line: Int32); cdecl; external name 'DelSafePanic';
 
+function VfsFindWithPrefix(const prefix: PChar; const nameSpan: TDelSafeSpan_UInt8): Int32; forward;
 function VfsSpanEqualsCStr(const sp: TDelSafeSpan_UInt8; const lit: PChar): Boolean; forward;
 function VfsSpanStartsWithCStr(const sp: TDelSafeSpan_UInt8; const lit: PChar): Boolean; forward;
 function VfsNodeStartsWithCStr(const idx: Int32; const lit: PChar): Boolean; forward;
@@ -228,7 +231,7 @@ begin
   begin
     if (i < nLen) then
     begin
-      VfsNodes[idx].name[i] := DelSafeSpanAt_UInt8(nameSpan, PtrUInt(i), PChar('vfs'#0), 181)^;
+      VfsNodes[idx].name[i] := DelSafeSpanAt_UInt8(nameSpan, PtrUInt(i), PChar('vfs'#0), 183)^;
     end
     else
     begin
@@ -280,7 +283,51 @@ begin
   begin
     if (i < nLen) then
     begin
-      VfsNodes[idx].name[i] := DelSafeSpanAt_UInt8(nameSpan, PtrUInt(i), PChar('vfs'#0), 250)^;
+      VfsNodes[idx].name[i] := DelSafeSpanAt_UInt8(nameSpan, PtrUInt(i), PChar('vfs'#0), 252)^;
+    end
+    else
+    begin
+      VfsNodes[idx].name[i] := 0;
+    end;
+  end;
+  Exit(idx);
+end;
+
+function VfsRegisterSystemDir(const nameSpan: TDelSafeSpan_UInt8): Int32;
+var
+  existing: Int32;
+  idx: Int32;
+  nLen: Int32;
+  i: Int32;
+begin
+  existing := VfsFindExactBySpan(nameSpan);
+  if (existing >= 0) then
+  begin
+    Exit(existing);
+  end;
+  if (VfsCount >= VFS_MAX_NODES) then
+  begin
+    Exit((- 1));
+  end;
+  nLen := Int32(nameSpan.len);
+  if ((nLen <= 0) or (nLen >= VFS_NAME_MAX)) then
+  begin
+    Exit((- 1));
+  end;
+  idx := VfsCount;
+  VfsCount := (VfsCount + 1);
+  VfsNodes[idx].used := true;
+  VfsNodes[idx].nodeType := VFS_TYPE_DIR;
+  VfsNodes[idx].nameLen := UInt16(nLen);
+  VfsNodes[idx].backendId := (- 1);
+  VfsNodes[idx].size := 0;
+  VfsNodes[idx].ops.readFn := nil;
+  VfsNodes[idx].ops.writeFn := nil;
+  for i := 0 to (VFS_NAME_MAX - 1) do
+  begin
+    if (i < nLen) then
+    begin
+      VfsNodes[idx].name[i] := DelSafeSpanAt_UInt8(nameSpan, PtrUInt(i), PChar('vfs'#0), 293)^;
     end
     else
     begin
@@ -334,7 +381,7 @@ begin
   end;
   for i := 0 to (nLen - 1) do
   begin
-    DelSafeSpanAt_UInt8(outBuf, PtrUInt(i), PChar('vfs'#0), 307)^ := VfsNodes[idx].name[i];
+    DelSafeSpanAt_UInt8(outBuf, PtrUInt(i), PChar('vfs'#0), 350)^ := VfsNodes[idx].name[i];
   end;
   Exit(nLen);
 end;
@@ -348,7 +395,7 @@ begin
   Exit((VfsNodes[nodeIdx].ops.writeFn <> nil));
 end;
 
-function VfsFindBySpan(const nameSpan: TDelSafeSpan_UInt8): Int32;
+function VfsFindExactBySpan(const nameSpan: TDelSafeSpan_UInt8): Int32;
 var
   targetLen: Int32;
   i: Int32;
@@ -367,7 +414,7 @@ begin
       matched := true;
       for j := 0 to (targetLen - 1) do
       begin
-        if (VfsNodes[i].name[j] <> DelSafeSpanAt_UInt8(nameSpan, PtrUInt(j), PChar('vfs'#0), 329)^) then
+        if (VfsNodes[i].name[j] <> DelSafeSpanAt_UInt8(nameSpan, PtrUInt(j), PChar('vfs'#0), 372)^) then
         begin
           matched := false;
           break;
@@ -380,6 +427,47 @@ begin
     end;
   end;
   Exit((- 1));
+end;
+
+function VfsFindBySpan(const nameSpan: TDelSafeSpan_UInt8): Int32;
+var
+  idx: Int32;
+  nLen: Int32;
+  i: Int32;
+begin
+  idx := VfsFindExactBySpan(nameSpan);
+  if (idx >= 0) then
+  begin
+    Exit(idx);
+  end;
+  nLen := Int32(nameSpan.len);
+  if ((nLen <= 0) or (nLen > 56)) then
+  begin
+    Exit((- 1));
+  end;
+  for i := 0 to (nLen - 1) do
+  begin
+    if (DelSafeSpanAt_UInt8(nameSpan, PtrUInt(i), PChar('vfs'#0), 427)^ = 47) then
+    begin
+      Exit((- 1));
+    end;
+  end;
+  idx := VfsFindWithPrefix(PChar('bin/'#0), nameSpan);
+  if (idx >= 0) then
+  begin
+    Exit(idx);
+  end;
+  idx := VfsFindWithPrefix(PChar('etc/'#0), nameSpan);
+  if (idx >= 0) then
+  begin
+    Exit(idx);
+  end;
+  idx := VfsFindWithPrefix(PChar('src/'#0), nameSpan);
+  if (idx >= 0) then
+  begin
+    Exit(idx);
+  end;
+  Exit(VfsFindWithPrefix(PChar('media/'#0), nameSpan));
 end;
 
 function VfsRead(const nodeIdx: Int32; const offset: PtrUInt; const dst: PUInt8; const maxLen: PtrUInt): PtrUInt;
@@ -449,7 +537,7 @@ begin
   begin
     Exit((- 1));
   end;
-  existing := VfsFindBySpan(nameSpan);
+  existing := VfsFindExactBySpan(nameSpan);
   if (existing >= 0) then
   begin
     wr := VfsNodes[existing].ops.writeFn;
@@ -472,7 +560,7 @@ begin
   end;
   for i := 0 to (nLen - 1) do
   begin
-    nameBuf[i] := DelSafeSpanAt_UInt8(nameSpan, PtrUInt(i), PChar('vfs'#0), 419)^;
+    nameBuf[i] := DelSafeSpanAt_UInt8(nameSpan, PtrUInt(i), PChar('vfs'#0), 517)^;
   end;
   // unsafe block
   begin
@@ -482,11 +570,12 @@ begin
   begin
     Exit((- 1));
   end;
-  Exit(VfsRegisterWritableFile(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((nameBuf)[0]), PtrUInt(Length(nameBuf))), Int64(0), Int64(nLen), PChar('vfs'#0), 430), len, backendId, VfsBackendReadFn, VfsBackendWriteFn));
+  Exit(VfsRegisterWritableFile(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((nameBuf)[0]), PtrUInt(Length(nameBuf))), Int64(0), Int64(nLen), PChar('vfs'#0), 528), len, backendId, VfsBackendReadFn, VfsBackendWriteFn));
 end;
 
 function VfsCreateDir(const nameSpan: TDelSafeSpan_UInt8): Int32;
 var
+  existing: Int32;
   nLen: Int32;
   i: Int32;
   nameBuf: array[0..63] of UInt8;
@@ -500,8 +589,13 @@ begin
   begin
     Exit((- 1));
   end;
-  if (VfsFindBySpan(nameSpan) >= 0) then
+  existing := VfsFindExactBySpan(nameSpan);
+  if (existing >= 0) then
   begin
+    if VfsIsDir(existing) then
+    begin
+      Exit(existing);
+    end;
     Exit((- 1));
   end;
   mk := VfsMkdirFn;
@@ -511,7 +605,7 @@ begin
   end;
   for i := 0 to (nLen - 1) do
   begin
-    nameBuf[i] := DelSafeSpanAt_UInt8(nameSpan, PtrUInt(i), PChar('vfs'#0), 458)^;
+    nameBuf[i] := DelSafeSpanAt_UInt8(nameSpan, PtrUInt(i), PChar('vfs'#0), 561)^;
   end;
   // unsafe block
   begin
@@ -521,7 +615,7 @@ begin
   begin
     Exit((- 1));
   end;
-  Exit(VfsRegisterDir(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((nameBuf)[0]), PtrUInt(Length(nameBuf))), Int64(0), Int64(nLen), PChar('vfs'#0), 466), backendId));
+  Exit(VfsRegisterDir(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((nameBuf)[0]), PtrUInt(Length(nameBuf))), Int64(0), Int64(nLen), PChar('vfs'#0), 569), backendId));
 end;
 
 function VfsRename(const oldSpan: TDelSafeSpan_UInt8; const newSpan: TDelSafeSpan_UInt8): Boolean;
@@ -539,12 +633,12 @@ begin
   begin
     Exit(false);
   end;
-  idx := VfsFindBySpan(oldSpan);
+  idx := VfsFindExactBySpan(oldSpan);
   if ((idx < 0) or (VfsNodes[idx].ops.writeFn = nil)) then
   begin
     Exit(false);
   end;
-  if (VfsFindBySpan(newSpan) >= 0) then
+  if (VfsFindExactBySpan(newSpan) >= 0) then
   begin
     Exit(false);
   end;
@@ -555,7 +649,7 @@ begin
   end;
   for i := 0 to (newLen - 1) do
   begin
-    nameBuf[i] := DelSafeSpanAt_UInt8(newSpan, PtrUInt(i), PChar('vfs'#0), 493)^;
+    nameBuf[i] := DelSafeSpanAt_UInt8(newSpan, PtrUInt(i), PChar('vfs'#0), 596)^;
   end;
   // unsafe block
   begin
@@ -589,7 +683,7 @@ var
   rem: TDelSafeCFn_P1_D28C2F06;
 begin
   rem := nil;
-  idx := VfsFindBySpan(nameSpan);
+  idx := VfsFindExactBySpan(nameSpan);
   if (idx < 0) then
   begin
     Exit(false);
@@ -670,7 +764,7 @@ var
 begin
   FillChar(trashDirBuf, SizeOf(trashDirBuf), 0);
   FillChar(dstBuf, SizeOf(dstBuf), 0);
-  idx := VfsFindBySpan(nameSpan);
+  idx := VfsFindExactBySpan(nameSpan);
   if ((idx < 0) or (not VfsIsWritable(idx))) then
   begin
     Exit(false);
@@ -695,7 +789,7 @@ begin
           matched := true;
           for j := 0 to (nLen - 1) do
           begin
-            if (VfsNodes[k].name[j] <> DelSafeSpanAt_UInt8(nameSpan, PtrUInt(j), PChar('vfs'#0), 705)^) then
+            if (VfsNodes[k].name[j] <> DelSafeSpanAt_UInt8(nameSpan, PtrUInt(j), PChar('vfs'#0), 808)^) then
             begin
               matched := false;
               break;
@@ -710,9 +804,9 @@ begin
     end;
   end;
   trashDirLen := VfsFillCStr(DelSafeMakeSpan_UInt8(@((trashDirBuf)[0]), PtrUInt(Length(trashDirBuf))), PChar('trash'#0));
-  if (VfsFindBySpan(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((trashDirBuf)[0]), PtrUInt(Length(trashDirBuf))), Int64(0), Int64(trashDirLen), PChar('vfs'#0), 719)) < 0) then
+  if (VfsFindExactBySpan(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((trashDirBuf)[0]), PtrUInt(Length(trashDirBuf))), Int64(0), Int64(trashDirLen), PChar('vfs'#0), 822)) < 0) then
   begin
-    if (VfsCreateDir(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((trashDirBuf)[0]), PtrUInt(Length(trashDirBuf))), Int64(0), Int64(trashDirLen), PChar('vfs'#0), 720)) < 0) then
+    if (VfsCreateDir(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((trashDirBuf)[0]), PtrUInt(Length(trashDirBuf))), Int64(0), Int64(trashDirLen), PChar('vfs'#0), 823)) < 0) then
     begin
       Exit(false);
     end;
@@ -720,7 +814,7 @@ begin
   dstLen := VfsFillCStr(DelSafeMakeSpan_UInt8(@((dstBuf)[0]), PtrUInt(Length(dstBuf))), PChar('trash/'#0));
   for k := 0 to (nLen - 1) do
   begin
-    b := DelSafeSpanAt_UInt8(nameSpan, PtrUInt(k), PChar('vfs'#0), 727)^;
+    b := DelSafeSpanAt_UInt8(nameSpan, PtrUInt(k), PChar('vfs'#0), 830)^;
     if (b = 47) then
     begin
       dstBuf[dstLen] := 126;
@@ -731,15 +825,15 @@ begin
     end;
     dstLen := (dstLen + 1);
   end;
-  existingTrash := VfsFindBySpan(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((dstBuf)[0]), PtrUInt(Length(dstBuf))), Int64(0), Int64(dstLen), PChar('vfs'#0), 736));
+  existingTrash := VfsFindBySpan(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((dstBuf)[0]), PtrUInt(Length(dstBuf))), Int64(0), Int64(dstLen), PChar('vfs'#0), 839));
   if (existingTrash >= 0) then
   begin
-    if (not VfsRemoveBySpan(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((dstBuf)[0]), PtrUInt(Length(dstBuf))), Int64(0), Int64(dstLen), PChar('vfs'#0), 738))) then
+    if (not VfsRemoveBySpan(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((dstBuf)[0]), PtrUInt(Length(dstBuf))), Int64(0), Int64(dstLen), PChar('vfs'#0), 841))) then
     begin
       Exit(false);
     end;
   end;
-  Exit(VfsRename(nameSpan, DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((dstBuf)[0]), PtrUInt(Length(dstBuf))), Int64(0), Int64(dstLen), PChar('vfs'#0), 743)));
+  Exit(VfsRename(nameSpan, DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((dstBuf)[0]), PtrUInt(Length(dstBuf))), Int64(0), Int64(dstLen), PChar('vfs'#0), 846)));
 end;
 
 function VfsRestoreFromTrash(const trashNameSpan: TDelSafeSpan_UInt8): Boolean;
@@ -765,7 +859,7 @@ begin
   lastSlash := (- 1);
   for i := 6 to (tLen - 1) do
   begin
-    b := DelSafeSpanAt_UInt8(trashNameSpan, PtrUInt(i), PChar('vfs'#0), 766)^;
+    b := DelSafeSpanAt_UInt8(trashNameSpan, PtrUInt(i), PChar('vfs'#0), 869)^;
     if (b = 126) then
     begin
       b := 47;
@@ -783,12 +877,12 @@ begin
   end;
   if (lastSlash > 0) then
   begin
-    if (VfsFindBySpan(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((origBuf)[0]), PtrUInt(Length(origBuf))), Int64(0), Int64(lastSlash), PChar('vfs'#0), 778)) < 0) then
+    if (VfsFindBySpan(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((origBuf)[0]), PtrUInt(Length(origBuf))), Int64(0), Int64(lastSlash), PChar('vfs'#0), 881)) < 0) then
     begin
-      VfsCreateDir(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((origBuf)[0]), PtrUInt(Length(origBuf))), Int64(0), Int64(lastSlash), PChar('vfs'#0), 779));
+      VfsCreateDir(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((origBuf)[0]), PtrUInt(Length(origBuf))), Int64(0), Int64(lastSlash), PChar('vfs'#0), 882));
     end;
   end;
-  Exit(VfsRename(trashNameSpan, DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((origBuf)[0]), PtrUInt(Length(origBuf))), Int64(0), Int64(origLen), PChar('vfs'#0), 783)));
+  Exit(VfsRename(trashNameSpan, DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((origBuf)[0]), PtrUInt(Length(origBuf))), Int64(0), Int64(origLen), PChar('vfs'#0), 886)));
 end;
 
 function VfsEmptyTrash(): Int32;
@@ -810,7 +904,7 @@ begin
       if (VfsNodeStartsWithCStr(i, PChar('trash/'#0)) and (not VfsIsDir(i))) then
       begin
         nLen := VfsGetNodeName(i, DelSafeMakeSpan_UInt8(@((tmpBuf)[0]), PtrUInt(Length(tmpBuf))));
-        if ((nLen > 0) and VfsRemoveBySpan(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((tmpBuf)[0]), PtrUInt(Length(tmpBuf))), Int64(0), Int64(nLen), PChar('vfs'#0), 803))) then
+        if ((nLen > 0) and VfsRemoveBySpan(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((tmpBuf)[0]), PtrUInt(Length(tmpBuf))), Int64(0), Int64(nLen), PChar('vfs'#0), 906))) then
         begin
           removed := (removed + 1);
           found := true;
@@ -828,7 +922,7 @@ begin
       if (VfsNodeStartsWithCStr(i, PChar('trash/'#0)) and VfsIsDir(i)) then
       begin
         nLen := VfsGetNodeName(i, DelSafeMakeSpan_UInt8(@((tmpBuf)[0]), PtrUInt(Length(tmpBuf))));
-        if ((nLen > 0) and VfsRemoveBySpan(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((tmpBuf)[0]), PtrUInt(Length(tmpBuf))), Int64(0), Int64(nLen), PChar('vfs'#0), 819))) then
+        if ((nLen > 0) and VfsRemoveBySpan(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((tmpBuf)[0]), PtrUInt(Length(tmpBuf))), Int64(0), Int64(nLen), PChar('vfs'#0), 922))) then
         begin
           removed := (removed + 1);
           found := true;
@@ -903,11 +997,11 @@ begin
   FillChar(pBuf, SizeOf(pBuf), 0);
   FillChar(ioBuf, SizeOf(ioBuf), 0);
   VfsFillNameCStr(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), PChar('sys/assoc.db'#0));
-  nodeIdx := VfsFindBySpan(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(12), PChar('vfs'#0), 1001));
+  nodeIdx := VfsFindBySpan(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(12), PChar('vfs'#0), 1104));
   if (nodeIdx < 0) then
   begin
     VfsFillNameCStr(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), PChar('assoc.db'#0));
-    nodeIdx := VfsFindBySpan(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(8), PChar('vfs'#0), 1004));
+    nodeIdx := VfsFindBySpan(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(8), PChar('vfs'#0), 1107));
   end;
   if (nodeIdx < 0) then
   begin
@@ -942,10 +1036,10 @@ begin
       end;
       if ((eqPos > ls) and (eqPos < (le - 1))) then
       begin
-        appId := VfsAssocParseApp(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((ioBuf)[0]), PtrUInt(Length(ioBuf))), Int64((eqPos + 1)), Int64(((le - eqPos) - 1)), PChar('vfs'#0), 1029));
+        appId := VfsAssocParseApp(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((ioBuf)[0]), PtrUInt(Length(ioBuf))), Int64((eqPos + 1)), Int64(((le - eqPos) - 1)), PChar('vfs'#0), 1132));
         if (appId <> VFS_ASSOC_NONE) then
         begin
-          VfsAssocSet(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((ioBuf)[0]), PtrUInt(Length(ioBuf))), Int64(ls), Int64((eqPos - ls)), PChar('vfs'#0), 1031), appId);
+          VfsAssocSet(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((ioBuf)[0]), PtrUInt(Length(ioBuf))), Int64(ls), Int64((eqPos - ls)), PChar('vfs'#0), 1134), appId);
         end;
       end;
     end;
@@ -999,11 +1093,11 @@ begin
     end;
   end;
   VfsFillNameCStr(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), PChar('sys'#0));
-  VfsCreateDir(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(3), PChar('vfs'#0), 1068));
+  VfsCreateDir(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(3), PChar('vfs'#0), 1171));
   VfsFillNameCStr(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), PChar('sys/assoc.db'#0));
   // unsafe block
   begin
-    Exit((VfsCreateAndWrite(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(12), PChar('vfs'#0), 1072), PUInt8(PtrUInt(PtrUInt((@outBuf[0])))), PtrUInt(pos)) >= 0));
+    Exit((VfsCreateAndWrite(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pBuf)[0]), PtrUInt(Length(pBuf))), Int64(0), Int64(12), PChar('vfs'#0), 1175), PUInt8(PtrUInt(PtrUInt((@outBuf[0])))), PtrUInt(pos)) >= 0));
   end;
 end;
 
@@ -1018,7 +1112,7 @@ var
 begin
   startIdx := 0;
   extLen := Int32(extSpan.len);
-  if ((extLen > 0) and (DelSafeSpanAt_UInt8(extSpan, PtrUInt(0), PChar('vfs'#0), 905)^ = 46)) then
+  if ((extLen > 0) and (DelSafeSpanAt_UInt8(extSpan, PtrUInt(0), PChar('vfs'#0), 1008)^ = 46)) then
   begin
     startIdx := 1;
     extLen := (extLen - 1);
@@ -1035,7 +1129,7 @@ begin
       same := true;
       for j := 0 to (extLen - 1) do
       begin
-        if (VfsAssocExt[(base + j)] <> VfsToLower(DelSafeSpanAt_UInt8(extSpan, PtrUInt((startIdx + j)), PChar('vfs'#0), 918)^)) then
+        if (VfsAssocExt[(base + j)] <> VfsToLower(DelSafeSpanAt_UInt8(extSpan, PtrUInt((startIdx + j)), PChar('vfs'#0), 1021)^)) then
         begin
           same := false;
           break;
@@ -1058,7 +1152,7 @@ begin
   begin
     if (j < extLen) then
     begin
-      VfsAssocExt[(base + j)] := VfsToLower(DelSafeSpanAt_UInt8(extSpan, PtrUInt((startIdx + j)), PChar('vfs'#0), 937)^);
+      VfsAssocExt[(base + j)] := VfsToLower(DelSafeSpanAt_UInt8(extSpan, PtrUInt((startIdx + j)), PChar('vfs'#0), 1040)^);
     end
     else
     begin
@@ -1248,7 +1342,7 @@ begin
   end;
   for j := 0 to (n - 1) do
   begin
-    DelSafeSpanAt_UInt8(outExt, PtrUInt(j), PChar('vfs'#0), 1154)^ := VfsAssocExt[(base + j)];
+    DelSafeSpanAt_UInt8(outExt, PtrUInt(j), PChar('vfs'#0), 1257)^ := VfsAssocExt[(base + j)];
   end;
   // unsafe block
   begin
@@ -1413,7 +1507,7 @@ begin
   begin
     Exit(false);
   end;
-  extSp := DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((extBuf)[0]), PtrUInt(Length(extBuf))), Int64(0), Int64(extLen), PChar('vfs'#0), 1250);
+  extSp := DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((extBuf)[0]), PtrUInt(Length(extBuf))), Int64(0), Int64(extLen), PChar('vfs'#0), 1353);
   if VfsExtSpanEqCStr(extSp, PChar('elf'#0)) then
   begin
     Exit((magicKind <> VFS_MAGIC_ELF64));
@@ -1442,6 +1536,35 @@ begin
   Exit(false);
 end;
 
+function VfsFindWithPrefix(const prefix: PChar; const nameSpan: TDelSafeSpan_UInt8): Int32;
+var
+  buf: array[0..63] of UInt8;
+  pLen: Int32;
+  nLen: Int32;
+  i: Int32;
+begin
+  FillChar(buf, SizeOf(buf), 0);
+  pLen := 0;
+  while (prefix[pLen] <> #0) do
+  begin
+    pLen := (pLen + 1);
+  end;
+  nLen := Int32(nameSpan.len);
+  if ((nLen <= 0) or ((pLen + nLen) >= VFS_NAME_MAX)) then
+  begin
+    Exit((- 1));
+  end;
+  for i := 0 to (pLen - 1) do
+  begin
+    buf[i] := UInt8(Ord(prefix[i]));
+  end;
+  for i := 0 to (nLen - 1) do
+  begin
+    buf[(pLen + i)] := DelSafeSpanAt_UInt8(nameSpan, PtrUInt(i), PChar('vfs'#0), 405)^;
+  end;
+  Exit(VfsFindExactBySpan(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((buf)[0]), PtrUInt(Length(buf))), Int64(0), Int64((pLen + nLen)), PChar('vfs'#0), 407)));
+end;
+
 function VfsSpanEqualsCStr(const sp: TDelSafeSpan_UInt8; const lit: PChar): Boolean;
 var
   litLen: Int32;
@@ -1459,7 +1582,7 @@ begin
   i := 0;
   while (i < litLen) do
   begin
-    if (DelSafeSpanAt_UInt8(sp, PtrUInt(i), PChar('vfs'#0), 591)^ <> UInt8(Ord(lit[i]))) then
+    if (DelSafeSpanAt_UInt8(sp, PtrUInt(i), PChar('vfs'#0), 694)^ <> UInt8(Ord(lit[i]))) then
     begin
       Exit(false);
     end;
@@ -1485,7 +1608,7 @@ begin
   i := 0;
   while (i < litLen) do
   begin
-    if (DelSafeSpanAt_UInt8(sp, PtrUInt(i), PChar('vfs'#0), 613)^ <> UInt8(Ord(lit[i]))) then
+    if (DelSafeSpanAt_UInt8(sp, PtrUInt(i), PChar('vfs'#0), 716)^ <> UInt8(Ord(lit[i]))) then
     begin
       Exit(false);
     end;
@@ -1531,7 +1654,7 @@ begin
   i := 0;
   while ((lit[i] <> #0) and (i < Int32(dst.len))) do
   begin
-    DelSafeSpanAt_UInt8(dst, PtrUInt(i), PChar('vfs'#0), 652)^ := UInt8(Ord(lit[i]));
+    DelSafeSpanAt_UInt8(dst, PtrUInt(i), PChar('vfs'#0), 755)^ := UInt8(Ord(lit[i]));
     i := (i + 1);
   end;
   Exit(i);
@@ -1562,7 +1685,7 @@ begin
   end;
   for i := 0 to (lLen - 1) do
   begin
-    if (VfsToLower(DelSafeSpanAt_UInt8(sp, PtrUInt(i), PChar('vfs'#0), 848)^) <> VfsToLower(UInt8(Ord(lit[i])))) then
+    if (VfsToLower(DelSafeSpanAt_UInt8(sp, PtrUInt(i), PChar('vfs'#0), 951)^) <> VfsToLower(UInt8(Ord(lit[i])))) then
     begin
       Exit(false);
     end;
@@ -1582,7 +1705,7 @@ begin
     buf[n] := UInt8(Ord(extStr[n]));
     n := (n + 1);
   end;
-  VfsAssocSet(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((buf)[0]), PtrUInt(Length(buf))), Int64(0), Int64(n), PChar('vfs'#0), 891), appId);
+  VfsAssocSet(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((buf)[0]), PtrUInt(Length(buf))), Int64(0), Int64(n), PChar('vfs'#0), 994), appId);
 end;
 
 procedure VfsFillNameCStr(const outBuf: TDelSafeSpan_UInt8; const lit: PChar);
@@ -1592,7 +1715,7 @@ begin
   i := 0;
   while ((lit[i] <> #0) and (i < Int32(outBuf.len))) do
   begin
-    DelSafeSpanAt_UInt8(outBuf, PtrUInt(i), PChar('vfs'#0), 983)^ := UInt8(Ord(lit[i]));
+    DelSafeSpanAt_UInt8(outBuf, PtrUInt(i), PChar('vfs'#0), 1086)^ := UInt8(Ord(lit[i]));
     i := (i + 1);
   end;
 end;
@@ -1610,13 +1733,13 @@ begin
   lastDot := (- 1);
   for i := 0 to (len - 1) do
   begin
-    if (DelSafeSpanAt_UInt8(pathSpan, PtrUInt(i), PChar('vfs'#0), 1091)^ = 47) then
+    if (DelSafeSpanAt_UInt8(pathSpan, PtrUInt(i), PChar('vfs'#0), 1194)^ = 47) then
     begin
       lastSlash := i;
     end
     else
     begin
-      if (DelSafeSpanAt_UInt8(pathSpan, PtrUInt(i), PChar('vfs'#0), 1092)^ = 46) then
+      if (DelSafeSpanAt_UInt8(pathSpan, PtrUInt(i), PChar('vfs'#0), 1195)^ = 46) then
       begin
         lastDot := i;
       end;
@@ -1633,7 +1756,7 @@ begin
   end;
   for i := 0 to (n - 1) do
   begin
-    DelSafeSpanAt_UInt8(outExt, PtrUInt(i), PChar('vfs'#0), 1100)^ := VfsToLower(DelSafeSpanAt_UInt8(pathSpan, PtrUInt(((lastDot + 1) + i)), PChar('vfs'#0), 1100)^);
+    DelSafeSpanAt_UInt8(outExt, PtrUInt(i), PChar('vfs'#0), 1203)^ := VfsToLower(DelSafeSpanAt_UInt8(pathSpan, PtrUInt(((lastDot + 1) + i)), PChar('vfs'#0), 1203)^);
   end;
   Exit(n);
 end;

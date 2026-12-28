@@ -57,6 +57,7 @@ static int32_t TarEntryCount;
 static uintptr_t TarParseOctal(TTarHeader* hdr);
 static bool TarIsUstarMagic(TTarHeader* hdr);
 static uintptr_t TarFsReadCallback(int32_t backendId, uintptr_t offset, uint8_t* dst, uintptr_t maxLen);
+static void TarFsEnsureSystemDir(const char* nameLit);
 static uintptr_t __delsafe_thunk_TarFsReadCallback(void* _env, int32_t backendId, uintptr_t offset, uint8_t* dst, uintptr_t maxLen);
 
 
@@ -80,6 +81,7 @@ int32_t TarFsMountFromMultiboot(uint32_t mbMagic, uintptr_t mbInfoAddr) {
     int32_t rawLen;
     int32_t startOff;
     int32_t outLen;
+    int32_t slashIdx;
     uint8_t ch;
     uint8_t n0;
     uint8_t n1;
@@ -93,6 +95,12 @@ int32_t TarFsMountFromMultiboot(uint32_t mbMagic, uintptr_t mbInfoAddr) {
         TarEntries[i].dataAddr = 0;
         TarEntries[i].size = 0;
     }
+    TarFsEnsureSystemDir("bin");
+    TarFsEnsureSystemDir("etc");
+    TarFsEnsureSystemDir("media");
+    TarFsEnsureSystemDir("src");
+    TarFsEnsureSystemDir("sys");
+    TarFsEnsureSystemDir("users");
     if ((!MbIsValid(mbMagic, mbInfoAddr))) {
         return 0;
     }
@@ -163,11 +171,18 @@ int32_t TarFsMountFromMultiboot(uint32_t mbMagic, uintptr_t mbInfoAddr) {
                 outLen = (outLen + 1);
             }
             if (((outLen > 0) && (TarEntryCount < TARFS_MAX_FILES))) {
+                slashIdx = 0;
+                while ((slashIdx < outLen)) {
+                    if (((tmpName[slashIdx] == 47) && (slashIdx > 0))) {
+                        VfsRegisterSystemDir(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((tmpName)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(slashIdx), "tarfs", 267));
+                    }
+                    slashIdx = (slashIdx + 1);
+                }
                 entIdx = TarEntryCount;
                 TarEntries[entIdx].dataAddr = (cur + 512);
                 TarEntries[entIdx].size = fileSize;
                 TarEntryCount = (TarEntryCount + 1);
-                vfsIdx = VfsRegisterFile(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((tmpName)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(outLen), "tarfs", 245), fileSize, entIdx, TarFsReadCallback);
+                vfsIdx = VfsRegisterFile(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((tmpName)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(outLen), "tarfs", 278), fileSize, entIdx, TarFsReadCallback);
                 if ((vfsIdx >= 0)) {
                     mounted = (mounted + 1);
                 }
@@ -255,6 +270,19 @@ static uintptr_t TarFsReadCallback(int32_t backendId, uintptr_t offset, uint8_t*
     }
     return toCopy;
     return result;
+}
+
+static void TarFsEnsureSystemDir(const char* nameLit) {
+    uint8_t buf[16] = {0};
+    int32_t nLen;
+    nLen = 0;
+    while (((nameLit[nLen] != '\0') && (nLen < 15))) {
+        buf[nLen] = ((uint8_t)(nameLit[nLen]));
+        nLen = (nLen + 1);
+    }
+    if ((nLen > 0)) {
+        VfsRegisterSystemDir(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((buf)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(nLen), "tarfs", 144));
+    }
 }
 
 static uintptr_t __delsafe_thunk_TarFsReadCallback(void* _env, int32_t backendId, uintptr_t offset, uint8_t* dst, uintptr_t maxLen) {

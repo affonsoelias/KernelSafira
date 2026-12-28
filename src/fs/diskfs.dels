@@ -709,7 +709,11 @@ begin
                     tmpName[j] := DiskFsEntries[i].name[j];
                 end for;
                 if DiskFsEntries[i].used = 2 then
-                    vfsIdx := VfsRegisterDir(SubSpan(SpanFromArray(tmpName), 0, nLen), i);
+                    if VfsFindExactBySpan(SubSpan(SpanFromArray(tmpName), 0, nLen)) < 0 then
+                        vfsIdx := VfsRegisterDir(SubSpan(SpanFromArray(tmpName), 0, nLen), i);
+                    else
+                        vfsIdx := 0;
+                    end if;
                 else
                     vfsIdx := VfsRegisterWritableFile(
                         SubSpan(SpanFromArray(tmpName), 0, nLen),

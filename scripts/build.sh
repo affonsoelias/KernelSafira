@@ -211,6 +211,7 @@ MODULES=(
     "gui/browser.dels"
     "gui/imgview.dels"
     "gui/player.dels"
+    "gui/secsuite.dels"
     "gui/wm.dels"
     "shell/shell.dels"
     "kernel.dels"
@@ -220,7 +221,7 @@ UNIT_NAMES=(
     ports spinlock serial gdt pic pit speaker rtc keyboard mouse pci ata
     multiboot pmm heap vmm virtio ac97 acpi apic fb console e1000 firewall
     net dns tcp vfs tarfs diskfs sched pipe elf64 syscall
-    idt clipboard files ide settings calendar calc taskmgr notes browser imgview player wm shell kernel
+    idt clipboard files ide settings calendar calc taskmgr notes browser imgview player secsuite wm shell kernel
 )
 
 LINKER_SCRIPT="$SRC_DIR/boot/linker.ld"
@@ -362,9 +363,17 @@ files = []
 for name in sorted(os.listdir(initrd_dir)):
     full = os.path.join(initrd_dir, name)
     if os.path.isfile(full):
-        files.append((name, full))
+        ext = os.path.splitext(name)[1].lower()
+        if ext in (".dels", ".s"):
+            arc_name = f"src/{name}"
+        elif ext in (".bmp", ".ppm", ".wav", ".mel"):
+            arc_name = f"media/{name}"
+        else:
+            arc_name = f"etc/{name}"
+        files.append((arc_name, full))
 for elf_path in user_elfs:
-    files.append((os.path.basename(elf_path), elf_path))
+    files.append((f"bin/{os.path.basename(elf_path)}", elf_path))
+files.sort(key=lambda item: item[0])
 
 with open(out_tar, "wb") as out:
     for name, path in files:
@@ -398,14 +407,22 @@ with open(out_tar, "wb") as out:
 PY
     else
         STAGE_DIR="$BUILD_DIR/initrd_stage"
-        mkdir -p "$STAGE_DIR"
-        cp "$INITRD_DIR"/* "$STAGE_DIR"/ 2>/dev/null || true
+        mkdir -p "$STAGE_DIR/bin" "$STAGE_DIR/etc" "$STAGE_DIR/media" "$STAGE_DIR/src"
+        for f in "$INITRD_DIR"/*; do
+            [ -f "$f" ] || continue
+            bn="$(basename "$f")"
+            case "$bn" in
+                *.dels|*.s) cp "$f" "$STAGE_DIR/src/$bn" ;;
+                *.bmp|*.ppm|*.wav|*.mel) cp "$f" "$STAGE_DIR/media/$bn" ;;
+                *) cp "$f" "$STAGE_DIR/etc/$bn" ;;
+            esac
+        done
         for elf_path in "${USER_ELFS[@]}"; do
-            cp "$elf_path" "$STAGE_DIR"/
+            cp "$elf_path" "$STAGE_DIR/bin/"
         done
         (
             cd "$STAGE_DIR"
-            COPYFILE_DISABLE=1 tar --format=ustar -cf "$INITRD_TAR" *
+            COPYFILE_DISABLE=1 tar --format=ustar -cf "$INITRD_TAR" bin etc media src
         )
         rm -rf "$STAGE_DIR"
     fi

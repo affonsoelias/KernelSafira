@@ -130,6 +130,21 @@ begin
     return toCopy;
 end TarFsReadCallback;
 
+procedure TarFsEnsureSystemDir(nameLit: CStr) is
+var
+    buf: array[16] of UInt8 := Default(array[16] of UInt8);
+    nLen: Int32;
+begin
+    nLen := 0;
+    while (nameLit[nLen] <> '\0') and (nLen < 15) do
+        buf[nLen] := nameLit[nLen] as UInt8;
+        nLen := nLen + 1;
+    end while;
+    if nLen > 0 then
+        VfsRegisterSystemDir(SubSpan(SpanFromArray(buf), 0, nLen));
+    end if;
+end TarFsEnsureSystemDir;
+
 function TarFsMountFromMultiboot(mbMagic: UInt32; mbInfoAddr: USize) return Int32 is
 var
     info: ^MultibootInfo;
@@ -144,6 +159,7 @@ var
     rawLen: Int32;
     startOff: Int32;
     outLen: Int32;
+    slashIdx: Int32;
     ch: UInt8;
     n0: UInt8;
     n1: UInt8;
@@ -158,6 +174,14 @@ begin
         TarEntries[i].dataAddr := 0;
         TarEntries[i].size := 0;
     end for;
+
+    // Register core Unix/FHS root mount points in alphabetical order
+    TarFsEnsureSystemDir("bin");
+    TarFsEnsureSystemDir("etc");
+    TarFsEnsureSystemDir("media");
+    TarFsEnsureSystemDir("src");
+    TarFsEnsureSystemDir("sys");
+    TarFsEnsureSystemDir("users");
 
     if not MbIsValid(mbMagic, mbInfoAddr) then
         return 0;
@@ -236,6 +260,15 @@ begin
             end while;
 
             if (outLen > 0) and (TarEntryCount < TARFS_MAX_FILES) then
+                // Ensure any parent directory prefixes exist as read-only system dirs
+                slashIdx := 0;
+                while slashIdx < outLen do
+                    if (tmpName[slashIdx] = 47) and (slashIdx > 0) then
+                        VfsRegisterSystemDir(SubSpan(SpanFromArray(tmpName), 0, slashIdx));
+                    end if;
+                    slashIdx := slashIdx + 1;
+                end while;
+
                 entIdx := TarEntryCount;
                 TarEntries[entIdx].dataAddr := cur + 512;
                 TarEntries[entIdx].size := fileSize;

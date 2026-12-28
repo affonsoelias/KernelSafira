@@ -7,10 +7,10 @@ unit wm;
 interface
 
 uses
-  ports, pit, rtc, pmm, acpi, apic, keyboard, serial, mouse, fb, vfs, console, sched, elf64, clipboard, files, ide, settings, calendar, calc, taskmgr, notes, browser, imgview, player;
+  ports, pit, rtc, pmm, acpi, apic, keyboard, serial, mouse, fb, vfs, console, sched, elf64, clipboard, files, ide, settings, calendar, calc, taskmgr, notes, browser, imgview, player, secsuite;
 
 const
-  WM_MAX_WINDOWS = 15;
+  WM_MAX_WINDOWS = 16;
   WM_TITLEBAR_H = 22;
   WM_TASKBAR_H = 26;
   WM_DESKTOP_H = 454;
@@ -32,6 +32,7 @@ const
   WM_APP_BROWSER = 12;
   WM_APP_IMGVIEW = 13;
   WM_APP_PLAYER = 14;
+  WM_APP_SECSUITE = 15;
   WM_ACT_NONE = 0;
   WM_ACT_EXIT = 1;
   WM_ACT_REBOOT = 2;
@@ -41,9 +42,9 @@ const
   WM_CTX_DESKTOP = 1;
   WM_CTX_FILES = 2;
   WM_CTX_IDE = 3;
-  WM_TERM_MAX_LINES = 64;
+  WM_TERM_MAX_LINES = 128;
   WM_TERM_COLS = 76;
-  WM_TERM_CELLS = 4864;
+  WM_TERM_CELLS = 9728;
   WM_TERM_INPUT_MAX = 96;
   WM_TERM_HIST_MAX = 16;
   WM_TERM_HIST_BYTES = 1536;
@@ -181,9 +182,10 @@ const
   WM_MENU_X = 4;
   WM_MENU_W = 168;
   WM_MENU_ITEM_H = 22;
-  WM_MENU_ITEMS = 17;
-  WM_MENU_H = 382;
+  WM_MENU_ITEMS = 18;
+  WM_MENU_H = 404;
   WM_ICON_X = 12;
+  WM_ICON2_X = 78;
   WM_ICON_W = 58;
   WM_ICON_H = 48;
   WM_ICON_Y0 = 14;
@@ -197,7 +199,7 @@ const
   WM_CTX_FILES_H = 128;
 
 var
-  WmWindows: array[0..14] of TWmWindow;
+  WmWindows: array[0..15] of TWmWindow;
   WmFocusedId: Int32;
   WmDragWinId: Int32;
   WmDragOffX: Int32;
@@ -212,8 +214,8 @@ var
   WmCtxY: Int32;
   WmShellCb: TWmShellHooks;
   WmHasShellCb: Boolean;
-  WmTermBuf: array[0..4863] of UInt8;
-  WmTermLineLen: array[0..63] of Int32;
+  WmTermBuf: array[0..9727] of UInt8;
+  WmTermLineLen: array[0..127] of Int32;
   WmTermHead: Int32;
   WmTermCount: Int32;
   WmTermScroll: Int32;
@@ -224,7 +226,7 @@ var
   WmTermHistCount: Int32;
   WmTermHistWrite: Int32;
   WmTermHistNav: Int32;
-  WmTermOutBuf: array[0..4095] of UInt8;
+  WmTermOutBuf: array[0..8191] of UInt8;
   WmTermCmdCount: UInt64;
   WmLaunchedElfCount: UInt32;
 
@@ -260,6 +262,7 @@ procedure WmHandleIdeAction(const act: Int32); forward;
 procedure WmHandleSettingsAction(const act: Int32); forward;
 procedure WmHandleTaskMgrAction(const act: Int32); forward;
 procedure WmToggleCalendar(); forward;
+procedure WmHandleSecSuiteAction(const act: Int32); forward;
 procedure WmDispatchStartMenuItem(const idx: Int32); forward;
 procedure WmDispatchContextItem(const kind: Int32; const idx: Int32); forward;
 procedure WmTermCopyToClipboard(); forward;
@@ -417,6 +420,7 @@ begin
   BrowserInit();
   ImgViewInit();
   PlayerInit();
+  SecSuiteInit();
 end;
 
 function WmCreateWindow(const x: Int32; const y: Int32; const w: Int32; const h: Int32; const title: PChar; const accentRgb: UInt32): Int32;
@@ -688,8 +692,8 @@ begin
       WmWindows[slot].appKind := WM_APP_TERMINAL;
       if ((WmTermCount = 0) and (WmTermCmdCount = UInt64(0))) then
       begin
-        WmTermPushCStr(PChar('Safira GUI Terminal v2.3 (type ''help'')'#0));
-        WmTermPushCStr(PChar('Keys: Up/Down=hist | PgUp/PgDn=scroll'#0));
+        WmTermPushCStr(PChar('Safira GUI Terminal v6.2 (type ''help'')'#0));
+        WmTermPushCStr(PChar('Up/Down=hist | PgUp/PgDn=scroll | Max=76col'#0));
       end;
     end;
   end
@@ -712,7 +716,7 @@ begin
         if (slot >= 0) then
         begin
           WmWindows[slot].appKind := WM_APP_ABOUT;
-          WmSetWindowLine(slot, 0, PChar('Kernel Safira v6.1 (x86_64)'#0));
+          WmSetWindowLine(slot, 0, PChar('Kernel Safira v6.3 (x86_64)'#0));
           WmSetWindowLine(slot, 1, PChar('DelSafe v0.7.0 -> FPC / C99'#0));
           WmSetWindowLine(slot, 2, PChar('AC97 PCM Audio + ImgView'#0));
           WmSetWindowLine(slot, 3, PChar('Web Browser + Boot-GUI + Audio'#0));
@@ -835,6 +839,17 @@ begin
                               if (slot >= 0) then
                               begin
                                 WmWindows[slot].appKind := WM_APP_PLAYER;
+                              end;
+                            end
+                            else
+                            begin
+                              if (appKind = WM_APP_SECSUITE) then
+                              begin
+                                slot := WmCreateWindow(68, 22, 520, 356, PChar('Security Suite'#0), WM_CLOSE_RED);
+                                if (slot >= 0) then
+                                begin
+                                  WmWindows[slot].appKind := WM_APP_SECSUITE;
+                                end;
                               end;
                             end;
                           end;
@@ -1344,6 +1359,18 @@ begin
                                     begin
                                       wh := WmWindows[hit].h;
                                       PlayerHandleClick(wx, wy, ww, wh, mx, my);
+                                    end
+                                    else
+                                    begin
+                                      if (WmWindows[hit].appKind = WM_APP_SECSUITE) then
+                                      begin
+                                        wh := WmWindows[hit].h;
+                                        menuIdx := SecSuiteHandleClick(wx, wy, ww, wh, mx, my);
+                                        if (menuIdx <> SECSUITE_ACT_NONE) then
+                                        begin
+                                          WmHandleSecSuiteAction(menuIdx);
+                                        end;
+                                      end;
                                     end;
                                   end;
                                 end;
@@ -1360,6 +1387,10 @@ begin
           end
           else
           begin
+            if ((((mx >= WM_ICON2_X) and (mx < (WM_ICON2_X + WM_ICON_W))) and (my >= WM_ICON_Y0)) and (my < (WM_ICON_Y0 + WM_ICON_H))) then
+            begin
+              WmOpenApp(WM_APP_SECSUITE);
+            end;
             i := 0;
             while (i < WM_ICON_COUNT) do
             begin
@@ -1548,93 +1579,105 @@ begin
             end
             else
             begin
-              if (WmWindows[fid].appKind = WM_APP_TERMINAL) then
+              if (WmWindows[fid].appKind = WM_APP_SECSUITE) then
               begin
-                if (code = KEY_PGUP) then
+                cand := SecSuiteHandleKey(ch);
+                if (cand <> SECSUITE_ACT_NONE) then
                 begin
-                  WmTermScrollView(5);
-                end
-                else
+                  WmHandleSecSuiteAction(cand);
+                end;
+                Exit;
+              end
+              else
+              begin
+                if (WmWindows[fid].appKind = WM_APP_TERMINAL) then
                 begin
-                  if (code = KEY_PGDN) then
+                  if (code = KEY_PGUP) then
                   begin
-                    WmTermScrollView((- 5));
+                    WmTermScrollView(5);
                   end
                   else
                   begin
-                    if (code = KEY_SHIFT_UP) then
+                    if (code = KEY_PGDN) then
                     begin
-                      WmTermScrollView(1);
+                      WmTermScrollView((- 5));
                     end
                     else
                     begin
-                      if (code = KEY_SHIFT_DN) then
+                      if (code = KEY_SHIFT_UP) then
                       begin
-                        WmTermScrollView((- 1));
+                        WmTermScrollView(1);
                       end
                       else
                       begin
-                        if (code = KEY_UP) then
+                        if (code = KEY_SHIFT_DN) then
                         begin
-                          if (WmTermScroll > 0) then
-                          begin
-                            WmTermScroll := 0;
-                          end;
-                          if ((WmTermHistNav + 1) < WmTermHistCount) then
-                          begin
-                            WmTermHistNav := (WmTermHistNav + 1);
-                            WmTermHistRecall(WmTermHistNav);
-                          end;
+                          WmTermScrollView((- 1));
                         end
                         else
                         begin
-                          if (code = KEY_DOWN) then
+                          if (code = KEY_UP) then
                           begin
-                            if (WmTermHistNav >= 0) then
+                            if (WmTermScroll > 0) then
                             begin
-                              WmTermHistNav := (WmTermHistNav - 1);
+                              WmTermScroll := 0;
+                            end;
+                            if ((WmTermHistNav + 1) < WmTermHistCount) then
+                            begin
+                              WmTermHistNav := (WmTermHistNav + 1);
                               WmTermHistRecall(WmTermHistNav);
                             end;
                           end
                           else
                           begin
-                            if (code = 3) then
+                            if (code = KEY_DOWN) then
                             begin
-                              WmTermCopyToClipboard();
+                              if (WmTermHistNav >= 0) then
+                              begin
+                                WmTermHistNav := (WmTermHistNav - 1);
+                                WmTermHistRecall(WmTermHistNav);
+                              end;
                             end
                             else
                             begin
-                              if (code = 22) then
+                              if (code = 3) then
                               begin
-                                WmTermPasteFromClipboard();
+                                WmTermCopyToClipboard();
                               end
                               else
                               begin
-                                if ((ch = #10) or (ch = #13)) then
+                                if (code = 22) then
                                 begin
-                                  WmTermExecuteCurrent(fid);
+                                  WmTermPasteFromClipboard();
                                 end
                                 else
                                 begin
-                                  if ((ch = #8) or (code = 127)) then
+                                  if ((ch = #10) or (ch = #13)) then
                                   begin
-                                    WmTermHistNav := (- 1);
-                                    WmTermScroll := 0;
-                                    if (WmTermInputLen > 0) then
-                                    begin
-                                      WmTermInputLen := (WmTermInputLen - 1);
-                                    end;
+                                    WmTermExecuteCurrent(fid);
                                   end
                                   else
                                   begin
-                                    if ((code >= 32) and (code <= 126)) then
+                                    if ((ch = #8) or (code = 127)) then
                                     begin
                                       WmTermHistNav := (- 1);
                                       WmTermScroll := 0;
-                                      if (WmTermInputLen < (WM_TERM_INPUT_MAX - 1)) then
+                                      if (WmTermInputLen > 0) then
                                       begin
-                                        WmTermInput[WmTermInputLen] := code;
-                                        WmTermInputLen := (WmTermInputLen + 1);
+                                        WmTermInputLen := (WmTermInputLen - 1);
+                                      end;
+                                    end
+                                    else
+                                    begin
+                                      if ((code >= 32) and (code <= 126)) then
+                                      begin
+                                        WmTermHistNav := (- 1);
+                                        WmTermScroll := 0;
+                                        if (WmTermInputLen < (WM_TERM_INPUT_MAX - 1)) then
+                                        begin
+                                          WmTermInput[WmTermInputLen] := code;
+                                          WmTermInputLen := (WmTermInputLen + 1);
+                                        end;
                                       end;
                                     end;
                                   end;
@@ -1646,8 +1689,8 @@ begin
                       end;
                     end;
                   end;
+                  Exit;
                 end;
-                Exit;
               end;
             end;
           end;
@@ -1841,7 +1884,7 @@ var
   curW: Int32;
   deskH: Int32;
   dotCol: UInt32;
-  drawn: array[0..14] of Boolean;
+  drawn: array[0..15] of Boolean;
   step: Int32;
   i: Int32;
   minId: Int32;
@@ -1973,7 +2016,7 @@ begin
     aBuf[aLen] := UInt8(Ord(argsStr[aLen]));
     aLen := (aLen + 1);
   end;
-  Exit(WmLaunchElf(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((eBuf)[0]), PtrUInt(Length(eBuf))), Int64(0), Int64(eLen), PChar('wm'#0), 2727), DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((aBuf)[0]), PtrUInt(Length(aBuf))), Int64(0), Int64(aLen), PChar('wm'#0), 2727)));
+  Exit(WmLaunchElf(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((eBuf)[0]), PtrUInt(Length(eBuf))), Int64(0), Int64(eLen), PChar('wm'#0), 2796), DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((aBuf)[0]), PtrUInt(Length(aBuf))), Int64(0), Int64(aLen), PChar('wm'#0), 2796)));
 end;
 
 function WmGetLaunchedElfCount(): UInt32;
@@ -2237,7 +2280,7 @@ var
 begin
   FillChar(lineTmp, SizeOf(lineTmp), 0);
   p := nil;
-  wrapCols := 44;
+  wrapCols := WM_TERM_COLS;
   lineLen := 0;
   i := 0;
   while (i < len) do
@@ -2458,7 +2501,7 @@ begin
         begin
           // unsafe block
           begin
-            nOut := WmShellCb.execFn(PtrUInt((@WmTermInput[trimStart])), trimLen, PtrUInt((@WmTermOutBuf[0])), 4096);
+            nOut := WmShellCb.execFn(PtrUInt((@WmTermInput[trimStart])), trimLen, PtrUInt((@WmTermOutBuf[0])), 8192);
             if (nOut > 0) then
             begin
               WmTermPushBytes(PtrUInt((@WmTermOutBuf[0])), nOut);
@@ -2642,9 +2685,9 @@ begin
   end;
   if (p < (Int32(buf.len) - 1)) then
   begin
-    DelSafeSpanAt_UInt8(buf, PtrUInt(p), PChar('wm'#0), 1131)^ := UInt8(Ord(c));
+    DelSafeSpanAt_UInt8(buf, PtrUInt(p), PChar('wm'#0), 1135)^ := UInt8(Ord(c));
     p := (p + 1);
-    DelSafeSpanAt_UInt8(buf, PtrUInt(p), PChar('wm'#0), 1133)^ := 0;
+    DelSafeSpanAt_UInt8(buf, PtrUInt(p), PChar('wm'#0), 1137)^ := 0;
     // unsafe block
     begin
       pos^ := p;
@@ -2779,7 +2822,7 @@ begin
     Exit;
   end;
   WmOpenApp(WM_APP_IDE);
-  IdeLoadFile(ide.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pathBuf)[0]), PtrUInt(Length(pathBuf))), Int64(0), Int64(pathLen), PChar('wm'#0), 1362)));
+  IdeLoadFile(ide.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pathBuf)[0]), PtrUInt(Length(pathBuf))), Int64(0), Int64(pathLen), PChar('wm'#0), 1371)));
 end;
 
 procedure WmOpenFilesPendingInImgView();
@@ -2794,7 +2837,7 @@ begin
     Exit;
   end;
   WmOpenApp(WM_APP_IMGVIEW);
-  ImgViewLoadFile(imgview.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pathBuf)[0]), PtrUInt(Length(pathBuf))), Int64(0), Int64(pathLen), PChar('wm'#0), 1375)));
+  ImgViewLoadFile(imgview.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pathBuf)[0]), PtrUInt(Length(pathBuf))), Int64(0), Int64(pathLen), PChar('wm'#0), 1384)));
 end;
 
 procedure WmOpenFilesPendingInPlayer();
@@ -2809,7 +2852,7 @@ begin
     Exit;
   end;
   WmOpenApp(WM_APP_PLAYER);
-  if PlayerLoadFile(player.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pathBuf)[0]), PtrUInt(Length(pathBuf))), Int64(0), Int64(pathLen), PChar('wm'#0), 1388))) then
+  if PlayerLoadFile(player.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pathBuf)[0]), PtrUInt(Length(pathBuf))), Int64(0), Int64(pathLen), PChar('wm'#0), 1397))) then
   begin
     PlayerPlay();
   end;
@@ -2827,7 +2870,7 @@ begin
     Exit;
   end;
   WmOpenApp(WM_APP_BROWSER);
-  BrowserLoadFile(browser.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pathBuf)[0]), PtrUInt(Length(pathBuf))), Int64(0), Int64(pathLen), PChar('wm'#0), 1401)));
+  BrowserLoadFile(browser.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pathBuf)[0]), PtrUInt(Length(pathBuf))), Int64(0), Int64(pathLen), PChar('wm'#0), 1410)));
 end;
 
 procedure WmOpenFilesPendingInNotes();
@@ -2842,7 +2885,7 @@ begin
     Exit;
   end;
   WmOpenApp(WM_APP_NOTES);
-  NotesLoadFile(notes.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pathBuf)[0]), PtrUInt(Length(pathBuf))), Int64(0), Int64(pathLen), PChar('wm'#0), 1412)));
+  NotesLoadFile(notes.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((pathBuf)[0]), PtrUInt(Length(pathBuf))), Int64(0), Int64(pathLen), PChar('wm'#0), 1421)));
 end;
 
 procedure WmDispatchFilesAction(const act: Int32);
@@ -3078,6 +3121,32 @@ begin
   WmOpenApp(WM_APP_CALENDAR);
 end;
 
+procedure WmHandleSecSuiteAction(const act: Int32);
+var
+  cmdBuf: array[0..95] of UInt8;
+  cLen: Int32;
+  nOut: Int32;
+begin
+  FillChar(cmdBuf, SizeOf(cmdBuf), 0);
+  if (act <> SECSUITE_ACT_RUN_CMD) then
+  begin
+    Exit;
+  end;
+  cLen := SecSuiteGetPendingCmd(secsuite.TDelSafeSpan_UInt8(DelSafeMakeSpan_UInt8(@((cmdBuf)[0]), PtrUInt(Length(cmdBuf)))));
+  if (cLen <= 0) then
+  begin
+    Exit;
+  end;
+  if WmHasShellCb then
+  begin
+    // unsafe block
+    begin
+      nOut := WmShellCb.execFn(PtrUInt((@cmdBuf[0])), cLen, PtrUInt((@WmTermOutBuf[0])), 8192);
+      SecSuiteSetOutput(PtrUInt((@WmTermOutBuf[0])), nOut);
+    end;
+  end;
+end;
+
 procedure WmDispatchStartMenuItem(const idx: Int32);
 begin
   if (idx = 0) then
@@ -3160,25 +3229,32 @@ begin
                           begin
                             if (idx = 13) then
                             begin
-                              WmOpenApp(WM_APP_ABOUT);
+                              WmOpenApp(WM_APP_SECSUITE);
                             end
                             else
                             begin
                               if (idx = 14) then
                               begin
-                                WmPendingAction := WM_ACT_EXIT;
+                                WmOpenApp(WM_APP_ABOUT);
                               end
                               else
                               begin
                                 if (idx = 15) then
                                 begin
-                                  WmPendingAction := WM_ACT_REBOOT;
+                                  WmPendingAction := WM_ACT_EXIT;
                                 end
                                 else
                                 begin
                                   if (idx = 16) then
                                   begin
-                                    WmPendingAction := WM_ACT_SHUTDOWN;
+                                    WmPendingAction := WM_ACT_REBOOT;
+                                  end
+                                  else
+                                  begin
+                                    if (idx = 17) then
+                                    begin
+                                      WmPendingAction := WM_ACT_SHUTDOWN;
+                                    end;
                                   end;
                                 end;
                               end;
@@ -3384,6 +3460,7 @@ begin
   WmDrawIconBadge(WM_ICON_X, (WM_ICON_Y0 + (WM_ICON_STRIDE * 4)), WM_CLOSE_RED, PChar('Trash'#0), 'T');
   WmDrawIconBadge(WM_ICON_X, (WM_ICON_Y0 + (WM_ICON_STRIDE * 5)), WM_ACCENT_CYAN, PChar('IDE'#0), 'D');
   WmDrawIconBadge(WM_ICON_X, (WM_ICON_Y0 + (WM_ICON_STRIDE * 6)), SettingsGetAccentRgb(), PChar('Prefs'#0), 'S');
+  WmDrawIconBadge(WM_ICON2_X, WM_ICON_Y0, WM_CLOSE_RED, PChar('SecLab'#0), '!');
 end;
 
 procedure WmRenderTitlebarButtons(const wx: Int32; const wy: Int32; const ww: Int32; const isMax: Boolean);
@@ -3490,10 +3567,6 @@ begin
     slot := ((oldest + lineIdx) mod WM_TERM_MAX_LINES);
     base := (slot * WM_TERM_COLS);
     lineLen := WmTermLineLen[slot];
-    if (lineLen > visCols) then
-    begin
-      lineLen := visCols;
-    end;
     isPrompt := (((((lineLen >= 8) and (WmTermBuf[(base + 0)] = 115)) and (WmTermBuf[(base + 1)] = 97)) and (WmTermBuf[(base + 6)] = 62)) and (WmTermBuf[(base + 7)] = 32));
     if isPrompt then
     begin
@@ -3504,15 +3577,32 @@ begin
       fg := WM_TEXT_FG;
     end;
     py := (((wy + WM_TITLEBAR_H) + 4) + (row * 16));
-    col := 0;
-    while (col < lineLen) do
+    if (lineLen > visCols) then
     begin
-      chByte := WmTermBuf[(base + col)];
-      if ((chByte >= 32) and (chByte <= 126)) then
+      col := 0;
+      while (col < (visCols - 1)) do
       begin
-        FbDrawChar(((wx + 6) + (col * 8)), py, Char(Byte(chByte)), fg, bodyBg);
+        chByte := WmTermBuf[(base + col)];
+        if ((chByte >= 32) and (chByte <= 126)) then
+        begin
+          FbDrawChar(((wx + 6) + (col * 8)), py, Char(Byte(chByte)), fg, bodyBg);
+        end;
+        col := (col + 1);
       end;
-      col := (col + 1);
+      FbDrawChar(((wx + 6) + ((visCols - 1) * 8)), py, '>', WM_BTN_MIN, bodyBg);
+    end
+    else
+    begin
+      col := 0;
+      while (col < lineLen) do
+      begin
+        chByte := WmTermBuf[(base + col)];
+        if ((chByte >= 32) and (chByte <= 126)) then
+        begin
+          FbDrawChar(((wx + 6) + (col * 8)), py, Char(Byte(chByte)), fg, bodyBg);
+        end;
+        col := (col + 1);
+      end;
     end;
     row := (row + 1);
   end;
@@ -3707,6 +3797,14 @@ begin
                         begin
                           PlayerRender(wx, wy, ww, wh, focused);
                           Exit;
+                        end
+                        else
+                        begin
+                          if (WmWindows[winId].appKind = WM_APP_SECSUITE) then
+                          begin
+                            SecSuiteRender(wx, wy, ww, wh, focused);
+                            Exit;
+                          end;
                         end;
                       end;
                     end;
@@ -3904,11 +4002,12 @@ begin
   WmDrawStartMenuRow(10, PChar('Calendar'#0), accCol);
   WmDrawStartMenuRow(11, PChar('Control Panel'#0), accCol);
   WmDrawStartMenuRow(12, PChar('System Monitor'#0), WM_ACCENT_GREEN);
-  WmDrawStartMenuRow(13, PChar('About Safira'#0), WM_ACCENT_PURPLE);
-  FbFillRect((WM_MENU_X + 6), (((my + 4) + (14 * WM_MENU_ITEM_H)) - 1), (WM_MENU_W - 12), 1, WM_WIN_BORDER);
-  WmDrawStartMenuRow(14, PChar('Exit to Shell'#0), WM_TEXT_DIM);
-  WmDrawStartMenuRow(15, PChar('Reboot System'#0), WM_BTN_MIN);
-  WmDrawStartMenuRow(16, PChar('Shutdown (ACPI)'#0), WM_CLOSE_RED);
+  WmDrawStartMenuRow(13, PChar('Security Suite'#0), $00F87171);
+  WmDrawStartMenuRow(14, PChar('About Safira'#0), WM_ACCENT_PURPLE);
+  FbFillRect((WM_MENU_X + 6), (((my + 4) + (15 * WM_MENU_ITEM_H)) - 1), (WM_MENU_W - 12), 1, WM_WIN_BORDER);
+  WmDrawStartMenuRow(15, PChar('Exit to Shell'#0), WM_TEXT_DIM);
+  WmDrawStartMenuRow(16, PChar('Reboot System'#0), WM_BTN_MIN);
+  WmDrawStartMenuRow(17, PChar('Shutdown (ACPI)'#0), WM_CLOSE_RED);
 end;
 
 procedure WmRenderContextMenu();

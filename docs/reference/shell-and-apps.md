@@ -1,15 +1,16 @@
-# Shell, Desktop Apps, Extensions & `spkg` Reference (`v6.1.0`)
+# Shell, Desktop Apps, Extensions & `spkg` Reference (`v6.3.0`)
 
-Single source of truth for all **`60` shell commands** (`safira>`), file extension associations (**`sys/assoc.db`**), magic-byte signatures, GUI badges, and all **`23` packages** in **`initrd/repo.db`**.
+Single source of truth for all **`60` shell commands** (`safira>`), the **Unix/FHS directory tree**, the **5-tab Security & Pentest Suite (`SecLab`)**, file extension associations (**`sys/assoc.db`**), magic-byte signatures, GUI badges, and all **`23` packages** in **`etc/repo.db`**.
 
 ---
 
-## 1. Interactive Shell (`safira>`)
+## 1. Interactive Shell (`safira>`) & GUI Terminal
 
 The shell runs as a dedicated kernel task (`ShellTaskMain` in [`src/shell/shell.dels`](../../src/shell/shell.dels)):
 - Reads from both the IRQ-safe PS/2 keyboard queue and UART `COM1` RX.
-- Supports Backspace editing, **16-entry command history** (`Up`/`Down`), and **200-line scrollback** (`PageUp`/`PageDown` or `Shift+Up`/`Shift+Down`).
+- Supports Backspace editing, **16-entry command history** (`Up`/`Down`), and **200-line console scrollback** (`PageUp`/`PageDown` or `Shift+Up`/`Shift+Down`).
 - Uses zero-copy `Span<UInt8>` parsing (`SHELL_LINE_MAX = 128` bytes), normalized paths (`/`, `.`, `..`), **pipelines (`|`)**, and **output redirection (`>`)**.
+- **GUI `Safira Terminal`:** **`128`-line** scrollback buffer, **`8,192 B`** capture buffer, and **`76`-column** full logical line width (narrow windows show an amber `>` overflow marker; maximize displays all `76` columns without wrapping). All `62` lines of `help` are aligned to an 18-char command column (`max 59 chars`).
 
 ---
 
@@ -78,13 +79,13 @@ The shell runs as a dedicated kernel task (`ShellTaskMain` in [`src/shell/shell.
 | `ping` | `ping [ip]` | Sends 3 ICMP Echo requests (default `10.0.2.2`) and prints RTT. |
 | `nslookup` | `nslookup <host>` | Resolves domain name via UDP DNS (`10.0.2.3:53`). |
 | `httpget` | `httpget <host> [path]` | HTTP/1.0 GET over TCP port 80 (prints first 512 B). |
-| `fw` | `fw [status\|on\|off\|clear\|deny-icmp\|deny-http]` | Configures kernel packet firewall (`16` rules + drop log). |
+| `fw` | `fw [status\|on\|off\|clear\|deny-icmp\|deny-http\|--gui]` | Configures kernel packet firewall (`16` rules + drop log); `--gui` launches native Ring 3 window `bin/fw.elf`. |
 | `router` | `router [status\|on\|off\|run]` | Inspects/toggles Dual-NIC L3 IPv4 forwarding (`FW_DIR_FWD`) or runs forwarding loop. |
 
 ### Reverse Engineering, Network Recon, Crypto & Database (8)
 | Command | Syntax | Description |
 | :--- | :--- | :--- |
-| `cutter` | `cutter [info\|hex\|strings\|entropy\|disasm\|patch\|--gui] <file>` | ELF64 inspector, hex dump, strings, Shannon entropy, disassembler, patcher. |
+| `cutter` | `cutter [info\|hex\|strings\|entropy\|disasm\|patch\|--gui] <file>` | ELF64 inspector, hex dump, strings, Shannon entropy, disassembler, patcher; `--gui` adds a clickable vertical scrollbar and keyboard navigation (`1-4`, `Up/Dn`, `PgUp/PgDn`, `Home/End`, `Esc/Q`). |
 | `dbg` | `dbg <elf> [args]` / `dbg --demo` | Dynamic x86_64 Ring 3 debugger (`regs`, `step`, `cont`, `bp`, `peek`, `quit`). |
 | `snc` | `snc <ip> <port> [payload...]` / `-l <port>` | Multi-word minimalist Netcat TCP client/server. |
 | `sniffer` | `sniffer [count\|dump\|clear]` | Inspects the kernel's 32-entry `FwPktCapture` packet ring. |
@@ -154,6 +155,35 @@ Right-clicking a file in the File Manager (`WM_CTX_FILES`) opens the 6-item cont
 | `honeypot` | `honeypot.dels` | `bin/honeypot.elf` | — | Decoy Telnet (`23`) / fake SSH (`2222`) honeypot |
 | `ids` | `safira_ids.dels` | `bin/safira_ids.elf` | — | Mini IDS / Fail2Ban daemon (AC97 + auto-ban) |
 | `audit` | `safira_audit.dels` | `bin/safira_audit.elf` | — | SOC log aggregator and incident-response report |
+
+---
+
+## 5. Unix/FHS Directory Hierarchy & Security Suite (`SecLab`)
+
+### Root Filesystem Layout (Phase 52)
+| Path | Contents | Writable? |
+| :--- | :--- | :--- |
+| `/bin` | `14` built-in `user/*.elf` binaries + `spkg`/compiled `bin/*.elf` executables | Mount point RO; files RW on DiskFS |
+| `/etc` | `assoc.db`, `repo.db`, `version.txt`, `motd.txt`, `readme.txt`, `index.html`, `.svc` units | Mount point RO |
+| `/media` | Images (`logo.bmp`, `pattern.ppm`) & audio (`chime.wav`, `safira.mel`, `scale.mel`) | Mount point RO |
+| `/src` | All `31` native `.dels` and `.s` source files (`demo.dels`, `cutter.dels`, `mix.dels`, `math.s`, ...) | Mount point RO |
+| `/sys` | Runtime configs, databases, service units & logs (`config.ini`, `assoc.db`, `db/`, `services/`, `*.log`) | Mount point RO; children RW |
+| `/users` | Personal workspace for user-created files and projects | Mount point RO; children RW |
+
+Bare filenames (e.g., `hello.elf`, `version.txt`, `demo.dels`, `logo.bmp`) resolve transparently across **`bin/` -> `etc/` -> `src/` -> `media/`**.
+
+> **On-Demand `/bin` Compilation:** Shell commands backed by native `src/*.dels` tools (`cutter`, `dbg`, `spkg`, `svcctl`, `fw --gui`, `snc`, `sniffer`, `portscan`, `pktcraft`, `shash`, `db`, `httpd`, `maild`, `honeypot`, `ids`, `audit`) automatically compile into `/bin/<app>.elf` on first use (persisted on `SafiraFS v2`, matching `spkg -S`), keeping `/` completely clean. Meanwhile, `SecLab` tabs (`Firewall`, `Sniffer`, `Pentest`, `SOC/IDS`) also invoke kernel APIs directly.
+
+### Graphical Security & Pentest Suite (Phase 53 — `src/gui/secsuite.dels`)
+Open from **Start Menu (`Safira` -> `Security Suite`)** or the Column 2 desktop icon **`SecLab`** (shortcuts `1`–`5` switch tabs):
+
+| Tab | Capabilities |
+| :--- | :--- |
+| **`1:Tools`** | Target file picker (`Prev`/`Next`) with live `VfsDetectMagic` / mismatch badge, **Cutter GUI/Info/Disasm**, **Dbg Demo**, **File Magic**, **FW Status**, **AV Scan**, **DB Users** & output box. |
+| **`2:Firewall`** | Live `FwGetStats` bar, **Toggle FW**, **Policy**, **+Deny ICMP**, **+Deny HTTP**, **Clear**, and rules table (`# DIR PROTO ACT PORT HITS`). |
+| **`3:Sniffer`** | Live `/32` `FwPktCapture` ring, **Refresh**, **Clear Ring**, **Ping GW**, color-coded rows (`TCP` cyan, `UDP` purple, `ICMP` amber, `FWD` green). |
+| **`4:Pentest`** | Target IP presets (`127.0.0.1`, `10.0.2.2`, `10.10.20.10`), **8-port TCP scanner** (`22, 23, 25, 80, 110, 443, 2222, 8080`) with green/red badges, **ICMP TTL=64**, **SHA-256**, **ChaCha20**. |
+| **`5:SOC/IDS`** | Live `Role` / `NICs` / `L3 Fwd` / `Fwd/Drp` telemetry, **Toggle Fwd**, **IDS Scan+Ban**, **Audit Sum/Rep**, and **`svcctl`** (`Boot`/`List`/`Logs`/`StopAll`). |
 
 ---
 

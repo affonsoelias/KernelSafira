@@ -40,6 +40,7 @@
 #include "browser.h"
 #include "imgview.h"
 #include "player.h"
+#include "secsuite.h"
 #include "e1000.h"
 #include "firewall.h"
 #include "net.h"

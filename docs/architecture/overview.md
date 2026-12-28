@@ -1,6 +1,6 @@
-# Architecture Overview — Kernel Safira `v6.1.0` (Phases 1–51)
+# Architecture Overview — Kernel Safira `v6.3.0` (Phases 1–53)
 
-This document is the complete technical architecture reference for **Kernel Safira `v6.1.0`**: **`49`** kernel `.dels` modules (+ `4` GAS Intel `.s` files + `system.pas`), **`44`** syscalls (`int 0x80`), **`60`** shell commands, **`14`** built-in `user/` ELF64 binaries, **`23`** `spkg` packages, Dual-NIC E1000 L3 forwarding, Ring 3 `#BP`/`#DB` debugging, `sys/assoc.db` extension/magic-byte forensics, and dual-backend **Free Pascal `3.2.2`** / **Clang C99** compilation.
+This document is the complete technical architecture reference for **Kernel Safira `v6.3.0`**: **`50`** kernel `.dels` modules (+ `4` GAS Intel `.s` files + `system.pas`), **`44`** syscalls (`int 0x80`), **`60`** shell commands, **`14`** built-in `user/` ELF64 binaries, **`23`** `spkg` packages, Unix/FHS root hierarchy (`/bin`, `/etc`, `/media`, `/src`, `/sys`, `/users`) with search path, **5-tab Graphical Security & Pentest Suite (`secsuite.dels`)**, Dual-NIC E1000 L3 forwarding, Ring 3 `#BP`/`#DB` debugging, `sys/assoc.db` extension/magic-byte forensics, and dual-backend **Free Pascal `3.2.2`** / **Clang C99** compilation.
 
 > Looking for the early minimal boot snapshot? See [Phase 1 History](phase1-history.md).
 
@@ -25,13 +25,15 @@ This document is the complete technical architecture reference for **Kernel Safi
 |                  Kernel Safira — Modular Monolithic (Ring 0)                |
 |                                                                             |
 |  shell/    shell.dels   (60 cmds, history, scrollback, | and >, cwd)        |
-|  gui/      wm (WM_CTX_FILES) · files (badges) · ide · settings · calendar   |
-|            calc · taskmgr · notes · browser · imgview · player · clipboard  |
+|  gui/      wm (128-line Term, SecLab, WM_CTX_FILES) · secsuite (5 tabs)     |
+|            files (badges) · ide · settings · calendar · calc · taskmgr      |
+|            notes · browser · imgview · player · clipboard                   |
 |  net/      firewall (16 rules, FW_DIR_FWD=3, 32-slot capture ring)          |
 |            net (Dual-NIC ARP/IPv4/ICMP/UDP, cmdline, L3 forwarding)         |
 |            dns (10.0.2.3:53, CNAME/0xC0) · tcp (12 sockets + ownerTid)      |
 |  ipc/      pipe.dels    (8 x 256 B ring buffers + SpinLock)                 |
-|  fs/       vfs (128 nodes, sys/assoc.db, magic bytes) · tarfs (96 files)    |
+|  fs/       vfs (128 nodes, FHS search path, sys/assoc.db, magic bytes)      |
+|            tarfs (96 files, /bin /etc /media /src /sys /users)              |
 |            diskfs (SafiraFS v2, 32 KB/file, 8-slot cache) · elf64 (256 KB)  |
 |  sched/    spinlock · sched (16 TCBs, SMP, FPU/SSE, FDs, sbrk, #BP/#DB)     |
 |            syscall (1..44, VmmIsUserRange, TcpCloseByOwner)                 |
@@ -65,8 +67,8 @@ When booted with `qemu -smp 2 -kernel build/kernel.elf -initrd build/initrd.tar`
    - `PicRemap` + `PitInit(100)` + `KeyboardInit` + `SchedInit` (FPU/SSE `FXSAVE`/`FXRSTOR`) + `PipeInit` + `SyscallInit` + `IdtInit` + `EnableInterrupts`
    - `E1000Init` (Dual-NIC `eth0`/`eth1`) + `NetInit` + `NetApplyCmdline` (parses Multiboot `-append`)
    - `AcpiInit` + `ApicInit` (`INIT-SIPI-SIPI`, `IOAPIC`, `IA32_GS_BASE`, LAPIC timers, IPI) + `FbInit` + `MouseInit` + `Ac97Init` + `RtcInit`
-3. **Self-Tests (Phases 4–51):** validates memory, VMM, VFS/TarFS, DiskFS persistence, scheduler/SpinLocks, Ring 3 ELF64, IPC pipes, ARP/ICMP/DNS/TCP, SMP AP #1, double-buffered GUI/mouse, `VirtIO-Blk` DMA, FPU/SSE isolation, scrollback/history, WM v2, Terminal, File Manager/`/trash`, IDE, Control Panel, RTC, AC97, firewall, `delscc`/`sasm`/`slink`, `safira_web`/`fw`/`av`, `spkg`, `safirad`/`svcctl` (`WNOHANG`), `cutter` + CrackMes (Phase 44), `safira_dbg` `#BP`/`#DB` (Phase 45), TCP sockets + sniffer/portscan/snc/pktcraft (Phase 46), `shash`/`safira_db` (Phase 47), `httpd`/`maild`/`honeypot` (Phase 48), `ids`/`audit` (Phase 49), Dual-NIC L3 forwarding + `-append` (Phase 50), and `assoc`/`open`/`file` magic-byte checks (Phase 51).
-4. **Handoff:** prints the `v6.1.0` banner on the framebuffer and calls `TaskSpawn(ShellTaskMain, 0)`.
+3. **Self-Tests (Phases 4–53):** validates memory, VMM, VFS/TarFS, DiskFS persistence, scheduler/SpinLocks, Ring 3 ELF64, IPC pipes, ARP/ICMP/DNS/TCP, SMP AP #1, double-buffered GUI/mouse, `VirtIO-Blk` DMA, FPU/SSE isolation, scrollback/history, WM v2, Terminal, File Manager/`/trash`, IDE, Control Panel, RTC, AC97, firewall, `delscc`/`sasm`/`slink`, `safira_web`/`fw`/`av`, `spkg`, `safirad`/`svcctl` (`WNOHANG`), `cutter` + CrackMes (Phase 44), `safira_dbg` `#BP`/`#DB` (Phase 45), TCP sockets + sniffer/portscan/snc/pktcraft (Phase 46), `shash`/`safira_db` (Phase 47), `httpd`/`maild`/`honeypot` (Phase 48), `ids`/`audit` (Phase 49), Dual-NIC L3 forwarding + `-append` (Phase 50), `assoc`/`open`/`file` magic-byte checks (Phase 51), FHS root mount points + VFS search path (Phase 52), and the 5-tab Graphical Security & Pentest Suite (Phase 53).
+4. **Handoff:** prints the `v6.3.0` banner on the framebuffer and calls `TaskSpawn(ShellTaskMain, 0)`.
 
 Any failed `require` contract or `Assert` triggers `DelSafePanic(msg, fileName, line)` -> COM1 + red screen -> `HaltForever()`.
 
@@ -124,7 +126,7 @@ Any failed `require` contract or `Assert` triggers `DelSafePanic(msg, fileName, 
 
 ---
 
-## 5. Key Architectural Subsystems (`v5.1 -> v6.1`)
+## 5. Key Architectural Subsystems (`v5.1 -> v6.3`)
 
 ### Ring 3 Debug Engine (Phase 45 — `idt.dels`, `sched.dels`, `syscall.dels`)
 - Adds **`TASK_STOPPED`** state to the 16-TCB scheduler plus **4 per-task software breakpoints** (`bpUsed`, `bpAddr`, `bpOrig`).
@@ -150,15 +152,26 @@ Any failed `require` contract or `Assert` triggers `DelSafePanic(msg, fileName, 
 - **Magic-Byte Detection (`VfsDetectMagic`):** reads the first 64 bytes to classify `DIR`, `EMPTY`, `ELF64`, `SOBJ`, `BMP`, `PPM`, `WAV`, `HTML`, `ASCII`, or `BINARY`. `VfsIsExtMismatch` flags disguised binaries (e.g., an ELF64 renamed to `.txt`).
 - **GUI Integration:** `files.dels` renders 5-char color-coded badges and routes double-click/Enter through `sys/assoc.db`; `wm.dels` provides the 6-item `WM_CTX_FILES` menu (`Open`, `IDE`, `Cutter`, `Inspect`, `Copy Path`, `Trash`); `browser.dels` (`BrowserLoadFile`) and `notes.dels` (`NotesLoadFile`) accept direct file paths.
 
+### Unix/FHS Directory Hierarchy & VFS Search Path (Phase 52 — `build.{ps1,sh}`, `vfs.dels`, `tarfs.dels`, `diskfs.dels`)
+- `initrd.tar` is packed into clean FHS directories (`bin/` for `14` built-in ELFs, `src/` for `.dels`/`.s`, `media/` for `.bmp`/`.ppm`/`.wav`/`.mel`, `etc/` for `.db`/`.svc`/`.txt`/`.html`), leaving host `initrd/` files untouched.
+- `TarFsMountFromMultiboot` pre-registers 6 permanent read-only system mount points via `VfsRegisterSystemDir`: **`bin`, `etc`, `media`, `src`, `sys`, `users`**.
+- `VfsFindExactBySpan` handles exact/mutating checks while `VfsFindBySpan` adds a transparent search path (`bin/` -> `etc/` -> `src/` -> `media/`) for bare filenames so legacy commands keep working unchanged.
+- `VfsCreateDir` is idempotent on existing dirs, and `DiskFsMount` deduplicates persisted `sys`/`bin` entries from older disks.
+
+### Graphical Security & Pentest Suite & Terminal Polish (Phase 53 — `src/gui/secsuite.dels`, `wm.dels`, `shell.dels`)
+- **`secsuite.dels` (50th kernel module / 13th GUI module):** 5-tab window (`1:Tools`, `2:Firewall`, `3:Sniffer`, `4:Pentest`, `5:SOC/IDS`) accessible from the **Safira** Start Menu (`Security Suite`) and the Column 2 desktop icon **`SecLab`**. Bumps `WM_MAX_WINDOWS = 16` (`WM_APP_SECSUITE = 15`).
+- Directly calls `FwGetStats`/`FwAddRule`/`FwClearRules`, `FwGetCapture`, `TcpProbePort`, `NetPingTtl`, `NetSetForwarding`, `VfsDetectMagic`, and delegates CLI actions (`cutter`, `dbg --demo`, `shash`, `ids --scan --ban`, `audit`, `svcctl`) via `WmShellCb.execFn`.
+- **GUI Terminal polish:** raised `WM_TERM_MAX_LINES` (`64 -> 128`), `WmTermOutBuf`/`ShellGuiCapBuf` (`4096 -> 8192 B`), `wrapCols` (`44 -> 76`) with amber `>` overflow markers on narrow windows, and aligned all 62 lines of `ShellCmdHelp` (max `59` chars).
+
 ---
 
-## 6. Dual-Backend Build Pipeline & Verified `v6.1.0` Sizes
+## 6. Dual-Backend Build Pipeline & Verified `v6.3.0` Sizes
 
 ```text
 boot.s, isr.s, ap_trampoline.s, font8x16.s
         +-> x86_64-elf-as (GAS Intel) ------------------> build/*.o
 
-src/**/*.dels  (49 modules)
+src/**/*.dels  (50 modules)
         +-> (pascal) delsafec emit pascal --unit --freestanding -> generated/*.pas
         |            ppcx64 -n -Tlinux -Us (system.pas) ---------> build/*.o
         +-> (c)      delsafec emit c --unit --freestanding ------> generated_c/*.{h,c}
@@ -169,16 +182,16 @@ All build/*.o -> x86_64-elf-ld -T src/boot/linker.ld -> build/kernel64.elf
               -> x86_64-elf-objcopy -O elf32-i386 ----> build/kernel.elf (Multiboot 1)
 
 user/* (14 ELFs) -> as/delsafec + crt0.s + user.ld ----> build/*.elf
-initrd/* + 14 ELFs -> USTAR packer --------------------> build/initrd.tar
+initrd/* + 14 ELFs -> FHS USTAR packer ----------------> build/initrd.tar (bin/etc/media/src)
 1 MB raw disk / 64 KB VirtIO disk (if missing) --------> build/disk.img, build/virtio.img
 ```
 
-### Verified `v6.1.0` Artifacts
+### Verified `v6.3.0` Artifacts
 
 | Backend | `build/kernel.elf` | `build/initrd.tar` | Regression Status |
 | :--- | ---: | ---: | :--- |
-| **Free Pascal `3.2.2`** | **`830,052 B`** | **`1,072,128 B`** | `[PASS]` (Boot #1 + DiskFS + Boot #2) |
-| **Clang C99 (`x86_64-none-elf`)** | **`485,284 B`** | **`632,320 B`** | `[PASS]` (Boot #1 + DiskFS + Boot #2) |
+| **Free Pascal `3.2.2`** | **`866,212 B`** | **`1,076,224 B`** | `[PASS]` (Boot #1 + DiskFS + Boot #2) |
+| **Clang C99 (`x86_64-none-elf`)** | **`515,028 B`** | **`636,416 B`** | `[PASS]` (Boot #1 + DiskFS + Boot #2) |
 
 ### Notable C99 Backend Flags
 `clang --target=x86_64-none-elf -std=c99 -ffreestanding -masm=intel -mcmodel=small -mno-red-zone -mno-sse -mno-sse2 -mno-mmx -fno-stack-protector -fno-pic -fno-pie -O1`

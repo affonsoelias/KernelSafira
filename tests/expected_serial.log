@@ -144,7 +144,7 @@ crash_svc running restarts=1
 [SVCCTL] Stopped crash_svc.
 [SAFIRAD] Stopped 0 services.
 [INFO] Phase 43 (v5.0) systemd-style Service Manager (safirad, svcctl, WNOHANG, .svc, auto-restart) verified.
-[DELSCC] Compiled cutter.dels -> cutter.elf (23412 B ELF64).
+[DELSCC] Compiled cutter.dels -> cutter.elf (28820 B ELF64).
 [DELSCC] Compiled crackme1.dels -> crackme1.elf (819 B ELF64).
 [DELSCC] Compiled crackme2.dels -> crackme2.elf (932 B ELF64).
 [CRACKME1] ACCESS DENIED.
@@ -260,5 +260,7 @@ honeypot running restarts=0
 [INFO] Phase 49 (v5.6) Blue Team SOC (safira_ids Fail2Ban + AC97 alert, safira_audit) verified.
 [INFO] Phase 50 (v6.0) Cyber Range (Multiboot -append, Dual-NIC E1000, L3 IPv4 Forward & FW_DIR_FWD) verified.
 [INFO] Phase 51 (v6.1) File Extensions (sys/assoc.db, assoc/open, magic-byte file & GUI badges) verified.
-[INFO] Phase 51 (v6.1) initialization complete. Interactive shell running in dedicated task.
+[INFO] Phase 52 (v6.2) FHS Directory Hierarchy (/bin, /etc, /media, /src, /sys, /users) & VFS search path verified.
+[INFO] Phase 53 (v6.3) Graphical Security & Pentest Suite (SecSuite 5 tabs, Cutter/FW/Sniffer/Scan/SOC) verified.
+[INFO] Phase 53 (v6.3) initialization complete. Interactive shell running in dedicated task.
 safira>

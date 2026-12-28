@@ -1,4 +1,4 @@
-# 3-VM Red vs. Blue Cyber Range Lab Guide (`v6.1`)
+# 3-VM Red vs. Blue Cyber Range Lab Guide (`v6.3`)
 
 Kernel Safira ships a single `kernel.elf` binary that boots into **three distinct network roles** using Multiboot `-append` parameters, **Dual-NIC E1000/E1000e** drivers (`eth0`/`eth1`), and an **L3 IPv4 forwarding firewall (`FW_DIR_FWD`)**.
 
@@ -69,6 +69,8 @@ Kernel Safira ships a single `kernel.elf` binary that boots into **three distinc
    safira> cutter entropy report.txt
    ```
    Confirm `file` flags the `ELF64` magic-byte mismatch against `.txt`, then inspect its entry point and sections with `cutter` (or right-click -> **`Inspect`** / **`Cutter`** in the GUI File Manager).
+
+> **GUI Tip (`v6.3`):** On any VM, type `gui` and open the **`SecLab`** desktop icon (or **Start Menu -> `Security Suite`**) to use the 5-tab panel (`1:Tools`, `2:Firewall`, `3:Sniffer`, `4:Pentest`, `5:SOC/IDS`) for live sniffing, 8-port scanning (`10.10.20.10` preset), firewall rules, L3 forwarding toggle, and `IDS Scan+Ban`.
 
 ---
 

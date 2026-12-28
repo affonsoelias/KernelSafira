@@ -55,6 +55,7 @@ int32_t FilesGetPendingCmd(DelSafeSpan_UInt8 outBuf);
 int32_t TrashGetEntryCount(void);
 void FilesCopySelectedPath(void);
 void FilesSelectFullPath(DelSafeSpan_UInt8 pathSpan);
+void FilesGoUp(void);
 int32_t FilesEnterOrOpenSelected(void);
 int32_t FilesOpenSelectedWith(uint8_t appId);
 int32_t FilesInspectSelected(void);

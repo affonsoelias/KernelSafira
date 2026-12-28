@@ -1,4 +1,4 @@
-# Kernel Safira Documentation (`v6.1.0`)
+# Kernel Safira Documentation (`v6.3.0`)
 
 Welcome to the documentation hub for **Kernel Safira** — an educational, self-contained **x86_64** operating system written in **DelSafe `v0.7.0`** (dual-backend Free Pascal `3.2.2` and Clang C99) and **GAS Intel Assembly**.
 
@@ -12,7 +12,7 @@ docs/
 │   ├── code-tour.md             # Complete file-by-file map of src/, user/, initrd/, scripts/
 │   └── os-theory.md             # OS & security theory mapped to Safira (Sections 1–23)
 ├── architecture/                # How the system works internally
-│   ├── overview.md              # Full v6.1.0 architecture (Phases 1–51)
+│   ├── overview.md              # Full v6.3.0 architecture (Phases 1–53)
 │   └── phase1-history.md        # Historical Phase 1 minimal-boot study case
 ├── reference/                   # Single source of truth for technical lookups
 │   ├── syscalls.md              # int 0x80 ABI (syscalls 1..44, structs & opcodes)
@@ -33,8 +33,8 @@ docs/
 3. [OS Experiments](labs/os-experiments.md) — start with Labs 1–5 to change colors, add a shell command, inspect binaries, and run Ring 3 apps.
 
 ### 2. Kernel, Compiler & Systems Developer
-1. [Architecture Overview (`v6.1.0`)](architecture/overview.md) — memory map, GDT/TSS/IDT, SMP, Dual-NIC L3 router, `#BP`/`#DB` debug engine, and dual-backend build pipeline.
-2. [Code Tour](guide/code-tour.md) — file-by-file map of all `49` kernel modules, `14` built-in user ELFs, `initrd/` apps, and build/test scripts.
+1. [Architecture Overview (`v6.3.0`)](architecture/overview.md) — memory map, GDT/TSS/IDT, SMP, Dual-NIC L3 router, `#BP`/`#DB` debug engine, FHS layout, `Security Suite`, and dual-backend build pipeline.
+2. [Code Tour](guide/code-tour.md) — file-by-file map of all `50` kernel modules (`13` GUI), `14` built-in user ELFs, `initrd/` apps, and build/test scripts.
 3. [Syscall ABI Reference (`1..44`)](reference/syscalls.md) — exact register conventions, error codes, and packed record layouts.
 4. [Native Toolchain & Services](reference/toolchain.md) — `delscc.elf`, `sasm.elf`, `slink.elf`, `.sobj`, `safirad.elf`/`svcctl.elf` (`.svc`), and `spkg.elf`.
 5. [Phase 1 History](architecture/phase1-history.md) — minimal early-boot snapshot for studying the simplest possible `boot.s` -> `kmain` path.
@@ -50,7 +50,7 @@ docs/
 
 | Document | Purpose |
 | :--- | :--- |
-| [README.md](../README.md) | Project overview, Quick Start (Windows / Linux / macOS), verified `v6.1.0` binary sizes |
-| [ROADMAP.md](../ROADMAP.md) | Full phase checklist (`51 / 51` completed) and repository directory structure |
-| [CHANGELOG.md](../CHANGELOG.md) | Release history (`v0.1` through `v6.1.0`) |
+| [README.md](../README.md) | Project overview, Quick Start (Windows / Linux / macOS), verified `v6.3.0` binary sizes |
+| [ROADMAP.md](../ROADMAP.md) | Full phase checklist (`53 / 53` completed) and repository directory structure |
+| [CHANGELOG.md](../CHANGELOG.md) | Release history (`v0.1` through `v6.3.0`) |
 | [CONTRIBUTING.md](../CONTRIBUTING.md) | Prerequisites, dual-backend verification checklist, LF script rules & coding conventions |

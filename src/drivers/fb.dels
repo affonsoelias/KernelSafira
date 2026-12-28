@@ -77,7 +77,7 @@ extern asm "font8x16_size" function Font8x16Size return USize;
 extern asm "fb_memcpy64" procedure FbMemcpy64(dstAddr: USize; srcAddr: USize; qwordCount: USize);
 
 const
-    FB_HEADER_TITLE: CStr = "KERNEL SAFIRA v6.1 | x86_64 File Assoc + Cyber Range";
+    FB_HEADER_TITLE: CStr = "KERNEL SAFIRA v6.3 | x86_64 Security Suite + FHS";
 
 var
     FbActive: Bool;

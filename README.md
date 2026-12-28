@@ -4,7 +4,7 @@
 ![Language](https://img.shields.io/badge/language-DelSafe%20v0.7.0%20%2B%20GAS%20Intel-purple)
 ![Backends](https://img.shields.io/badge/backends-Free%20Pascal%203.2.2%20%7C%20Clang%20C99-success)
 ![Emulation](https://img.shields.io/badge/tested%20on-QEMU%2011.2.0-orange)
-![Version](https://img.shields.io/badge/version-v6.1.0%20(51%2F51%20Phases)-brightgreen)
+![Version](https://img.shields.io/badge/version-v6.3.0%20(53%2F53%20Phases)-brightgreen)
 ![License](https://img.shields.io/badge/license-MIT-green)
 
 **Kernel Safira** is an educational, self-contained **x86_64** operating system kernel (Ring 0) and **Cyber Range / Reverse-Engineering Laboratory** written in **DelSafe `v0.7.0`** and **GAS Intel Assembly**. The exact same `.dels` codebase compiles unchanged on two *freestanding* backends (zero `libc`, zero host RTL):
@@ -17,12 +17,12 @@ Inspired by the clarity of [Toro Kernel](https://github.com/torokernel/torokerne
 
 ---
 
-## Highlights (`v6.1.0` — `51 / 51` Phases)
+## Highlights (`v6.3.0` — `53 / 53` Phases)
 
 - **Kernel, Memory & SMP:** Multiboot 1 (`-initrd`, `-append`) -> 64-bit Long Mode, 13-entry GDT + 4 per-CPU TSS descriptors, 4 KB paging (`PMM` bitmap, `Heap` `192 KB`, NULL guard `0x0`, shared MMIO `PDPT0[3]`), `ACPI` (`MADT`/`ISO`/`FADT` + S5 power-off), `INIT-SIPI-SIPI` multi-core boot, `IOAPIC`, per-CPU `IA32_GS_BASE`, LAPIC timers, IPI/TLB shootdowns, `FXSAVE`/`FXRSTOR` FPU/SSE isolation, and `44` validated `int 0x80` syscalls (`WNOHANG` on `SYS_WAITPID`).
-- **Desktop GUI, Multimedia & Filesystems:** double-buffered `640x480x32`/`800x600x32` BGA framebuffer, PS/2 keyboard & mouse, CMOS RTC & PC Speaker, Intel AC97 DMA `.wav` audio, `12` GUI modules (WM, Terminal, IDE, Files/`/trash`, Control Panel, Calendar, Calc, TaskMgr, Notes, Browser, Image Viewer, Player, Clipboard), `VFS` (`128` nodes), `TarFS` (`96` files), persistent **`SafiraFS v2`** (`32 KB/file`, 8-slot cache), **`sys/assoc.db`**, color badges, **"Open With..."**, and magic-byte **`file`** inspection.
-- **Self-Hosted Ring 3 Toolchain & Services:** **`14`** built-in `user/` ELF64 binaries including strict DelSafe `v0.7.0` **`delscc.elf` v3** (`24 KB` capacity, inline ASM, `.sobj`), 2-pass Intel assembler **`sasm.elf`**, `.sobj` linker **`slink.elf`**, `pacman`-style **`spkg.elf`** (**`23`** packages in `initrd/repo.db`), and `systemd`-style **`safirad.elf` / `svcctl.elf`** (declarative `.svc` units).
-- **Reverse Engineering, Crypto, SOC & Cyber Range:** **`cutter.elf`** (ELF64 inspector, disassembler, Shannon entropy, patcher, GUI) + `crackme1`/`2`, **`safira_dbg.elf`** (`#BP`/`#DB` Ring 3 debugger), **`12`-slot passive TCP sockets** (`ownerTid`), `sniffer`/`portscan`/`snc`/`pktcraft`, **`shash.elf`** (`SHA-256`, salt, XOR, `ChaCha20`), **`safira_db.elf`** (`plain` vs. `sha256`), target daemons (`httpd`, `maild`, `honeypot`), Blue Team SOC (`safira_ids` Fail2Ban + `safira_audit`), and **Dual-NIC E1000 L3 IPv4 router/firewall** (`FW_DIR_FWD`) for 1-command **3-VM Red vs. Blue** QEMU labs.
+- **Desktop GUI, FHS Filesystem & Multimedia:** double-buffered `640x480x32`/`800x600x32` BGA framebuffer, PS/2 keyboard & mouse, CMOS RTC & PC Speaker, Intel AC97 DMA `.wav` audio, **`13` GUI modules** (WM, `128`-line / `8192 B` / `76`-col Terminal, IDE, Files/`/trash`, **Security Suite**, Control Panel, Calendar, Calc, TaskMgr, Notes, Browser, Image Viewer, Player, Clipboard), clean **Unix/FHS root hierarchy (`/bin`, `/etc`, `/media`, `/src`, `/sys`, `/users`)** with transparent VFS search path (`VFS` `128` nodes, `TarFS` `96` files, persistent **`SafiraFS v2`** `32 KB/file` + 8-slot cache), **`sys/assoc.db`**, color badges, **"Open With..."**, and magic-byte **`file`** inspection.
+- **Self-Hosted Ring 3 Toolchain & Services:** **`14`** built-in `user/` ELF64 binaries including strict DelSafe `v0.7.0` **`delscc.elf` v3** (`24 KB` source / `32 KB` output, inline ASM, `.sobj`), 2-pass Intel assembler **`sasm.elf`**, `.sobj` linker **`slink.elf`**, `pacman`-style **`spkg.elf`** (**`23`** packages in `etc/repo.db`), and `systemd`-style **`safirad.elf` / `svcctl.elf`** (declarative `.svc` units).
+- **Reverse Engineering, Crypto, SOC & Cyber Range:** tabbed **Security & Pentest Suite (`SecLab` icon / Start Menu → `Security Suite`)** uniting **Cutter**, **Firewall**, **Sniffer**, **PortScan/Crypto**, and **SOC/IDS/L3 Router**; plus **`cutter.elf`** + `crackme1`/`2`, **`safira_dbg.elf`** (`#BP`/`#DB`), **`12`-slot passive TCP sockets** (`ownerTid`), `sniffer`/`portscan`/`snc`/`pktcraft`, **`shash.elf`** (`SHA-256`, salt, XOR, `ChaCha20`), **`safira_db.elf`** (`plain` vs. `sha256`), target daemons (`httpd`, `maild`, `honeypot`), Blue Team SOC (`safira_ids` Fail2Ban + `safira_audit`), and **Dual-NIC E1000 L3 IPv4 router/firewall** (`FW_DIR_FWD`) for 1-command **3-VM Red vs. Blue** QEMU labs.
 
 ---
 
@@ -41,8 +41,8 @@ Inspired by the clarity of [Toro Kernel](https://github.com/torokernel/torokerne
                     v
 +-----------------------------------------------------------------------------+
 |                  Kernel Safira — Modular Monolithic (Ring 0)                |
-|  shell (60 cmds) · gui (12) · net (Dual-NIC/L3/FW_DIR_FWD/TCP-12/DNS)       |
-|  ipc (pipes) · fs (VFS 128, TarFS 96, SafiraFS v2, assoc.db, ELF64)         |
+|  shell (60 cmds) · gui (13, incl. Security Suite) · net (Dual-NIC/L3/TCP-12) |
+|  ipc (pipes) · fs (FHS /bin /etc /media /src /sys /users, VFS 128, assoc.db) |
 |  sched (SMP, FPU/SSE, #BP/#DB, syscalls 1..44) · mm (Multiboot -append)     |
 |  drivers (BGA, VGA, COM1, PIT, RTC, Speaker, AC97, VirtIO, ATA, E1000 x2)   |
 |  arch (GDT/4 TSS, IDT, PIC/IOAPIC, ACPI S5, LAPIC/SMP) · boot · system.pas  |
@@ -51,7 +51,7 @@ Inspired by the clarity of [Toro Kernel](https://github.com/torokernel/torokerne
    [ x86_64 Hardware / QEMU (-smp 2, e1000e x2, IDE, VirtIO, AC97, BGA) ]
 ```
 
-See the full breakdown in [Architecture Overview (`v6.1.0`)](docs/architecture/overview.md).
+See the full breakdown in [Architecture Overview (`v6.3.0`)](docs/architecture/overview.md).
 
 ---
 
@@ -87,11 +87,11 @@ See the full breakdown in [Architecture Overview (`v6.1.0`)](docs/architecture/o
 ./scripts/cyberrange.sh --hostfwd     # or --dry-run to preview QEMU commands
 ```
 
-### Verified `v6.1.0` Build Artifacts
+### Verified `v6.3.0` Build Artifacts
 | Backend | `build/kernel.elf` | `build/initrd.tar` | Regression Status |
 | :--- | ---: | ---: | :--- |
-| **Free Pascal `3.2.2`** | `830,052 B` | `1,072,128 B` | `[PASS]` |
-| **Clang C99 (`x86_64-none-elf`)** | `485,284 B` | `632,320 B` | `[PASS]` |
+| **Free Pascal `3.2.2`** | `866,212 B` | `1,076,224 B` | `[PASS]` |
+| **Clang C99 (`x86_64-none-elf`)** | `515,028 B` | `636,416 B` | `[PASS]` |
 
 ---
 
@@ -123,7 +123,7 @@ All detailed documentation lives under [`docs/`](docs/README.md) (Diátaxis stru
 | **Guide** | [Getting Started](docs/guide/getting-started.md) | Boot story, jargon-free glossary & 4 walkthroughs |
 | **Guide** | [Code Tour](docs/guide/code-tour.md) | Complete file-by-file map (`src/`, `user/`, `initrd/`, `scripts/`) |
 | **Guide** | [OS Theory](docs/guide/os-theory.md) | Silicon to Cyber Range theory (Sections 1–23) |
-| **Architecture** | [Overview (`v6.1.0`)](docs/architecture/overview.md) | Memory map, GDT/IDT, `#BP`/`#DB`, Dual-NIC L3, `assoc.db`, build pipeline |
+| **Architecture** | [Overview (`v6.3.0`)](docs/architecture/overview.md) | Memory map, GDT/IDT, `#BP`/`#DB`, Dual-NIC L3, FHS, `SecSuite`, build pipeline |
 | **Architecture** | [Phase 1 History](docs/architecture/phase1-history.md) | Minimal early-boot study case |
 | **Reference** | [Syscall ABI (`1..44`)](docs/reference/syscalls.md) | Calling convention, `WNOHANG`, structs & opcodes |
 | **Reference** | [Shell, Apps & Packages](docs/reference/shell-and-apps.md) | All `60` shell commands, `sys/assoc.db`, magic badges & `23` `spkg` packages |
@@ -135,7 +135,7 @@ All detailed documentation lives under [`docs/`](docs/README.md) (Diátaxis stru
 
 ## Roadmap & Project Status
 
-All **`51 / 51` planned phases** (`v0.1` -> `v6.1.0`) are complete and verified on both backends.
+All **`53 / 53` planned phases** (`v0.1` -> `v6.3.0`) are complete and verified on both backends.
 - Full checklist & directory tree: [ROADMAP.md](ROADMAP.md)
 - Release history: [CHANGELOG.md](CHANGELOG.md)
 - How to contribute & run checks: [CONTRIBUTING.md](CONTRIBUTING.md)

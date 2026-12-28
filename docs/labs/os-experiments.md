@@ -1,6 +1,6 @@
 # Hands-On Experiments & Study Guide (14 Labs)
 
-The best way to learn Operating Systems and systems security is to **change the code, run it in QEMU, and inspect what happens**. Below are **14 guided experiments** covering everything from framebuffer MMIO to reverse engineering, cryptography, SOC defense, and magic-byte forensics on **Kernel Safira `v6.1.0`**.
+The best way to learn Operating Systems and systems security is to **change the code, run it in QEMU, and inspect what happens**. Below are **14 guided experiments** covering everything from framebuffer MMIO to reverse engineering, cryptography, SOC defense, FHS layout, the **Security Suite (`SecLab`)**, and magic-byte forensics on **Kernel Safira `v6.3.0`**.
 
 > **Tip:** `.\scripts\run.ps1 -Test` (or `./scripts/run.sh --test`) compares COM1 serial output against [`tests/expected_serial.log`](../../tests/expected_serial.log). Use interactive mode while experimenting, and revert test-checked values before running regression tests.
 
@@ -40,7 +40,7 @@ The best way to learn Operating Systems and systems security is to **change the 
 **Goal:** see Multiboot `-initrd` and **POSIX USTAR TarFS** end-to-end.
 
 1. Create a short ASCII file `initrd/study_note.txt`.
-2. Rebuild (`scripts/build.ps1` or `build.sh` packs `initrd/` automatically) and run `ls` and `cat study_note.txt`.
+2. Rebuild (`scripts/build.ps1` or `build.sh` packs `initrd/` automatically into `/bin`, `/etc`, `/media`, and `/src`) and run `ls etc` and `cat study_note.txt` (bare names resolve via the VFS search path!).
 3. **Warning:** do not change the `"safira-0.8"` prefix in [`initrd/version.txt`](../../initrd/version.txt); `RunVfsSelfTests` asserts it at boot.
 
 ---
@@ -206,15 +206,16 @@ Check `sys/audit_report.txt` and `sys/ids.log` with `cat`. For full 3-VM network
 
 ---
 
-## Experiment 14: File Associations (`assoc` / `open`) & Spoofing Forensics (`file`)
+## Experiment 14: File Associations (`assoc` / `open`), FHS Layout & Spoofing Forensics (`file`)
 
-**Goal:** customize `sys/assoc.db` and detect a disguised ELF64 executable using magic bytes.
+**Goal:** explore the clean 6-folder FHS root (`/bin`, `/etc`, `/media`, `/src`, `/sys`, `/users`), customize `sys/assoc.db`, and detect a disguised ELF64 executable using magic bytes.
 
 ```text
+safira> ls
 safira> assoc list
-safira> file demo.dels
-safira> open readme.txt
-safira> compile demo.dels fake.txt
-safira> file fake.txt
+safira> file src/demo.dels
+safira> open etc/readme.txt
+safira> compile demo.dels users/fake.txt
+safira> file users/fake.txt
 ```
-Observe the **`ELF64` magic vs. `.txt` extension mismatch warning**! You can also launch `gui`, open **Files**, inspect the 5-char color badges (`[ELF]`, `[DEL]`, `[OBJ]`, `[IMG]`, `[AUD]`, `[WEB]`, `[SVC]`, `[DB ]`, `[LOG]`, `[TXT]`), and right-click any entry to pick **`Open`**, **`IDE`**, **`Cutter`**, **`Inspect`**, **`Copy Path`**, or **`Trash`**.
+Observe the **`ELF64` magic vs. `.txt` extension mismatch warning**! You can also launch `gui`, inspect folders in **Files** (with 5-char color badges like `[ELF]`, `[DEL]`, `[OBJ]`, `[IMG]`, `[AUD]`, `[WEB]`, `[SVC]`, `[DB ]`, `[LOG]`, `[TXT]`), right-click any entry (`Open`, `IDE`, `Cutter`, `Inspect`, `Copy Path`, `Trash`), or open **`SecLab` / `Security Suite`** to run **Cutter**, **Firewall**, **Sniffer**, **Port Scanner**, and **IDS/SOC** from one tabbed window.

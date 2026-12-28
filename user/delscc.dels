@@ -12,7 +12,7 @@ implementation
 
 const
     SRC_MAX_BYTES    = 24576;
-    OUT_MAX_BYTES    = 24576;
+    OUT_MAX_BYTES    = 32768;
     MAX_SYMS         = 64;
     MAX_CONSTS       = 32;
     MAX_FRAME_SLOTS  = 1024;
@@ -58,8 +58,8 @@ var
     SrcPos: Int32;
     SrcLine: Int32;
 
-    OutBuf: array[24576] of UInt8;
-    FileOutBuf: array[24576] of UInt8;
+    OutBuf: array[32768] of UInt8;
+    FileOutBuf: array[32768] of UInt8;
     OutPos: Int32;
     PrintDecAddr: Int32;
     PrintHexAddr: Int32;
@@ -494,7 +494,7 @@ end AddRelocForFunc;
 procedure EmitU8(b: UInt8) is
 begin
     if OutPos >= OUT_MAX_BYTES then
-        SetError("Output binary exceeds 24576 bytes");
+        SetError("Output binary exceeds 32768 bytes");
         return;
     end if;
     OutBuf[OutPos] := b;
@@ -2617,7 +2617,7 @@ var
 begin
     totalNeeded := 16 + (ExpCount * 28) + (RelCount * 32) + OutPos;
     if totalNeeded > OUT_MAX_BYTES then
-        SetError("SOBJ output exceeds 24576 bytes");
+        SetError("SOBJ output exceeds 32768 bytes");
         return -1;
     end if;
 

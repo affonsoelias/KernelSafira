@@ -2,7 +2,7 @@
 
 Never built an operating system before? Don't know what `GDT`, `CR3`, `APIC`, `VirtIO`, `INT 3`, or `ELF64` mean? **You are in the right place.**
 
-This guide explains **Kernel Safira `v6.1.0` (`51/51 Phases`)** in plain English — from the moment QEMU powers on the virtual PC to the moment you compile code in the **DelSafe Graphical IDE**, play `.wav` audio over **Intel AC97**, install packages with **`spkg`**, supervise `.svc` daemons with **`safirad` / `svcctl`**, debug Ring 3 binaries with **`dbg`**, or launch a **3-VM Red vs. Blue Cyber Range** with Dual-NIC L3 routing and magic-byte forensics.
+This guide explains **Kernel Safira `v6.3.0` (`53/53 Phases`)** in plain English — from the moment QEMU powers on the virtual PC to the moment you compile code in the **DelSafe Graphical IDE**, play `.wav` audio over **Intel AC97**, install packages with **`spkg`**, supervise `.svc` daemons with **`safirad` / `svcctl`**, explore the clean Unix/FHS root folders (`/bin`, `/etc`, `/media`, `/src`, `/sys`, `/users`), use the tabbed **Security & Pentest Suite (`SecLab`)**, or launch a **3-VM Red vs. Blue Cyber Range** with Dual-NIC L3 routing and magic-byte forensics.
 
 > Looking for the full file-by-file map of every source file? Jump to [Code Tour](code-tour.md).
 
@@ -19,11 +19,11 @@ Think of **Kernel Safira** as a small, self-contained brain running directly on 
    - **Serial & Console:** opens UART `COM1` (`0x3F8`) and VGA text fallback (`0xB8000`).
    - **Privilege & Interrupt Tables:** installs the 13-entry `GDT`, **4 per-CPU `TSS` descriptors**, `IDT` (including Ring 3 `#BP`/`#DB` debug gates, `int 0x30` yield, `int 0x80` syscall gate), and `PIC 8259A`.
    - **Memory:** reads Multiboot info (including `-append` kernel command line for Cyber Range roles), initializes the 4 KB `PMM` bitmap, coalescing `Heap`, and 4 KB `VMM` (leaving `0x0` unmapped as a NULL guard and sharing supervisor-only MMIO `PDPT0[3]`).
-   - **Filesystems & Extensions:** mounts read-only `TarFS` (`96` slots), enumerates PCI Bus 0, initializes `VirtIO-Blk` DMA and `ATA PIO`, mounts persistent hierarchical **`SafiraFS v2`** (`VFS` `128` nodes, up to `32 KB/file`), and loads extension associations from **`sys/assoc.db`**.
+   - **Filesystems & Extensions:** mounts read-only `TarFS` (`96` slots) into **6 clean FHS root directories (`/bin`, `/etc`, `/media`, `/src`, `/sys`, `/users`)** with transparent search-path lookup, enumerates PCI Bus 0, initializes `VirtIO-Blk` DMA and `ATA PIO`, mounts persistent hierarchical **`SafiraFS v2`** (`VFS` `128` nodes, up to `32 KB/file`), and loads extension associations from **`sys/assoc.db`**.
    - **Scheduling, Debug & Syscalls:** starts the 100 Hz `PIT`, PS/2 keyboard, SMP scheduler with `FXSAVE`/`FXRSTOR` FPU/SSE context saving, `#BP`/`#DB` Ring 3 debug traps (`TASK_STOPPED`), per-process POSIX FDs, IPC pipes, and syscalls **`1..44`**.
    - **Networking & Security:** initializes Dual-NIC **`e1000e`/`e1000`** (`eth0`/`eth1`), packet firewall (`FW_DIR_FWD`), 32-entry sniffer capture ring, 12-slot passive TCP socket table (`ownerTid` auto-cleanup), ARP/IPv4/ICMP/UDP/DNS/TCP, and Multiboot `-append` role/IP configuration (`red`, `blue`, `router`).
    - **SMP, Graphics & Audio:** parses `ACPI` (`RSDP`/`RSDT`/`MADT`/`ISO`/`FADT`), boots secondary CPU cores via `INIT-SIPI-SIPI`, switches to `IOAPIC` + per-CPU `IA32_GS_BASE` + LAPIC timers, enables the double-buffered BGA framebuffer (`font8x16`), PS/2 mouse (`IRQ 12`), CMOS RTC, PC Speaker, and Intel AC97 `.wav` audio.
-   - **Self-Tests (Phases 4–51):** verifies Ring 3 ELF64 apps, IPC pipes, `edit.elf`, `delscc.elf`/`sasm.elf`/`slink.elf`, GUI apps & window manager, `spkg.elf`, `safirad.elf`/`svcctl.elf` (`WNOHANG`), `cutter.elf`, `safira_dbg.elf`, `sniffer`/`portscan`/`snc`/`pktcraft`, `shash`/`safira_db`, target services (`httpd`/`maild`/`honeypot`), SOC tools (`ids`/`audit`), Dual-NIC L3 forwarding, and `assoc`/`open`/`file` magic-byte detection.
+   - **Self-Tests (Phases 4–53):** verifies Ring 3 ELF64 apps, IPC pipes, `edit.elf`, `delscc.elf`/`sasm.elf`/`slink.elf`, GUI apps & window manager, `spkg.elf`, `safirad.elf`/`svcctl.elf` (`WNOHANG`), `cutter.elf`, `safira_dbg.elf`, `sniffer`/`portscan`/`snc`/`pktcraft`, `shash`/`safira_db`, target services (`httpd`/`maild`/`honeypot`), SOC tools (`ids`/`audit`), Dual-NIC L3 forwarding, `assoc`/`open`/`file` magic-byte detection, FHS root folders + search path (Phase 52), and the 5-tab **Security & Pentest Suite** (Phase 53).
 5. **Interactive Prompt:** `kmain` spawns `ShellTaskMain` and prints `safira>` on screen and serial (`COM1`). The kernel runs until you type `reboot`, `shutdown`, or close QEMU.
 
 ---
@@ -59,6 +59,7 @@ Think of **Kernel Safira** as a small, self-contained brain running directly on 
 | **L3 IPv4 Forwarding (`TTL` + Checksum)** | Routing packets between two separate network cards (`eth0` <-> `eth1`): decrement **TTL** (*Time To Live*, prevents infinite loops), recompute the IPv4 header checksum, and check **`FW_DIR_FWD`** rules. | A postal hub stamping "-1 hop" on envelopes before forwarding between neighborhoods. |
 | **Multicast Virtual Network (`mcast`)** | QEMU connects multiple VMs on a virtual Ethernet switch using UDP multicast addresses (`230.0.0.1:1234`, `230.0.0.2:1235`). | Plugging virtual cables from three PCs into two imaginary network switches. |
 | **Magic Bytes & File Associations (`sys/assoc.db`)** | **Magic bytes** are signature bytes at the start of a file (e.g. `0x7F 'E' 'L' 'F'` for ELF64) revealing its *true* type even if renamed to `.txt`. **`sys/assoc.db`** maps extensions (`.dels`, `.wav`, `.bmp`) to default apps. | Checking what is actually inside a box (magic bytes) vs. trusting the sticky label on the outside (extension). |
+| **FHS Mount Points & VFS Search Path** | The root `/` shows only 6 organized folders (`/bin`, `/etc`, `/media`, `/src`, `/sys`, `/users`). Typing a bare name like `hello.elf` or `version.txt` still works because the VFS automatically searches `bin/`, `etc/`, `src/`, and `media/`. | Putting kitchenware in labeled drawers instead of one pile — and still knowing which drawer to grab from. |
 
 ---
 
@@ -166,6 +167,6 @@ safira> exec myprog.elf
 
 - Browse every single file in the repo: [Code Tour](code-tour.md)
 - Dive into deeper CS & security concepts: [OS Theory](os-theory.md)
-- Check the technical blueprint: [Architecture Overview (`v6.1.0`)](../architecture/overview.md)
+- Check the technical blueprint: [Architecture Overview (`v6.3.0`)](../architecture/overview.md)
 - Look up syscalls, shell commands, or native tools: [Reference Hub](../README.md#choose-your-reading-track)
 - Practice hands-on: [OS Experiments](../labs/os-experiments.md) and [Cyber Range Lab Guide](../labs/cyber-range.md)

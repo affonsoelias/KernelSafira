@@ -36,6 +36,7 @@ import notes;
 import browser;
 import imgview;
 import player;
+import secsuite;
 import e1000;
 import firewall;
 import net;
@@ -1611,8 +1612,11 @@ begin
     Assert((WmGetWindowCount() = 1) and (WmGetFocusedWindow() >= 0),
            "Files desktop shortcut did not open File Manager");
 
-    // 2b. Verify >32-entry listing, keyboard End/Home scrolling, and scrollbar click
-    Assert(FilesGetEntryCount() > 32, "File Manager should list more than 32 entries");
+    // 2b. Enter 'src' (31 native files), verify scrollable listing, End/Home & scrollbar click
+    VfsFillTestName(SpanFromArray(dirName), "src");
+    FilesSelectFullPath(SubSpan(SpanFromArray(dirName), 0, 3));
+    Assert(FilesEnterOrOpenSelected() = FILES_ACT_NONE, "File Manager did not enter src");
+    Assert(FilesGetEntryCount() >= 25, "File Manager should list native sources inside src/");
     WmRenderFrame();
     WmHandleKey(KEY_END as Char);
     prevScroll := FilesGetScroll();
@@ -1622,6 +1626,7 @@ begin
     Assert(FilesGetScroll() < prevScroll, "File Manager scrollbar up button failed");
     WmHandleKey(KEY_HOME as Char);
     Assert(FilesGetScroll() = 0, "File Manager Home key did not scroll back to top");
+    FilesGoUp();
 
     // 3. Create directory 'p25dir' via [+Dir] button and enter it with Enter
     WmHandleMouseEvent(124, 48, MOUSE_BTN_LEFT);
@@ -1965,7 +1970,6 @@ end RunPhase28SelfTests;
 procedure RunPhase29SelfTests is
 var
     cfgPath: array[24] of UInt8 := Default(array[24] of UInt8);
-    sysDir: array[8] of UInt8 := Default(array[8] of UInt8);
     clipBuf: array[64] of UInt8 := Default(array[64] of UInt8);
     cLen: Int32;
     wTerm: Int32;
@@ -1992,9 +1996,7 @@ begin
            "SettingsLoadConfig did not restore saved values");
 
     // Clean up temporary config files so disk.img stays spotless for Boot #2
-    VfsFillTestName(SpanFromArray(sysDir), "sys");
     Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(cfgPath), 0, 14)), "Failed to remove sys/config.ini");
-    Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(sysDir), 0, 3)), "Failed to remove empty sys dir");
     SettingsInit();
     RtcSetTzOffset(0);
 
@@ -2286,7 +2288,6 @@ var
     htmlBuf: array[192] of UInt8 := Default(array[192] of UInt8);
     htmlLen: Int32;
     cfgPath: array[24] of UInt8 := Default(array[24] of UInt8);
-    sysDir: array[8] of UInt8 := Default(array[8] of UInt8);
     wWeb: Int32;
 begin
     FbSetDoubleBuffer(true);
@@ -2327,9 +2328,7 @@ begin
 
     // Clean up temporary config files so disk.img stays spotless for Boot #2
     VfsFillTestName(SpanFromArray(cfgPath), "sys/config.ini");
-    VfsFillTestName(SpanFromArray(sysDir), "sys");
     Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(cfgPath), 0, 14)), "Failed to remove sys/config.ini");
-    Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(sysDir), 0, 3)), "Failed to remove empty sys dir");
     SettingsInit();
 
     FbSetDoubleBuffer(false);
@@ -2803,7 +2802,6 @@ begin
     VfsFillTestName(SpanFromArray(pBuf), "quarantine/lab_doc3.txt"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 23)), "rm q/doc3");
     VfsFillTestName(SpanFromArray(pBuf), "quarantine"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 10)), "rm quarantine");
     VfsFillTestName(SpanFromArray(pBuf), "sys/av_db.txt"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 13)), "rm av_db");
-    VfsFillTestName(SpanFromArray(pBuf), "sys"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 3)), "rm sys");
     VfsFillTestName(SpanFromArray(pBuf), "sim_sample.elf"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 14)), "rm sim_sample");
     VfsFillTestName(SpanFromArray(pBuf), "safira_av.elf"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 13)), "rm safira_av");
     VfsFillTestName(SpanFromArray(pBuf), "safira_fw.elf"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 13)), "rm safira_fw");
@@ -2899,8 +2897,6 @@ begin
     // 5. Clean up temporary dirs/files and verify zero PMM leak
     VfsFillTestName(SpanFromArray(pBuf), "sys/pkg/repo.db"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 15)), "rm repo.db");
     VfsFillTestName(SpanFromArray(pBuf), "sys/pkg"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 7)), "rm sys/pkg");
-    VfsFillTestName(SpanFromArray(pBuf), "sys"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 3)), "rm sys");
-    VfsFillTestName(SpanFromArray(pBuf), "bin"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 3)), "rm bin");
     VfsFillTestName(SpanFromArray(pBuf), "spkg.elf"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 8)), "rm spkg.elf");
 
     Assert(PmmGetFreeFrames() = freeBefore, "PMM leak after Phase 42 self-test");
@@ -3051,9 +3047,7 @@ begin
     VfsFillTestName(SpanFromArray(pBuf), "sys/services/state.db"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 21)), "rm state.db");
     VfsFillTestName(SpanFromArray(pBuf), "sys/services"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 12)), "rm sys/services");
     VfsFillTestName(SpanFromArray(pBuf), "sys/service.log"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 15)), "rm sys/service.log");
-    VfsFillTestName(SpanFromArray(pBuf), "sys"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 3)), "rm sys");
     VfsFillTestName(SpanFromArray(pBuf), "bin/heartbeat.elf"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 17)), "rm bin/heartbeat.elf");
-    VfsFillTestName(SpanFromArray(pBuf), "bin"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 3)), "rm bin");
     VfsFillTestName(SpanFromArray(pBuf), "safirad.elf"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 11)), "rm safirad.elf");
     VfsFillTestName(SpanFromArray(pBuf), "svcctl.elf"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 10)), "rm svcctl.elf");
 
@@ -3238,7 +3232,6 @@ begin
     VfsFillTestName(SpanFromArray(pBuf), "sys/db/users.db"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 15)), "rm users.db");
     VfsFillTestName(SpanFromArray(pBuf), "sys/db/messages.db"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 18)), "rm messages.db");
     VfsFillTestName(SpanFromArray(pBuf), "sys/db"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 6)), "rm sys/db");
-    VfsFillTestName(SpanFromArray(pBuf), "sys"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 3)), "rm sys");
     VfsFillTestName(SpanFromArray(pBuf), "shash.elf"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 9)), "rm shash.elf");
     VfsFillTestName(SpanFromArray(pBuf), "safira_db.elf"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 13)), "rm safira_db.elf");
 
@@ -3325,11 +3318,9 @@ begin
     VfsFillTestName(SpanFromArray(pBuf), "sys/db/users.db"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 15)), "rm users.db");
     VfsFillTestName(SpanFromArray(pBuf), "sys/db/messages.db"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 18)), "rm messages.db");
     VfsFillTestName(SpanFromArray(pBuf), "sys/db"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 6)), "rm sys/db");
-    VfsFillTestName(SpanFromArray(pBuf), "sys"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 3)), "rm sys");
     VfsFillTestName(SpanFromArray(pBuf), "bin/safira_httpd.elf"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 20)), "rm safira_httpd.elf");
     VfsFillTestName(SpanFromArray(pBuf), "bin/safira_maild.elf"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 20)), "rm safira_maild.elf");
     VfsFillTestName(SpanFromArray(pBuf), "bin/honeypot.elf"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 16)), "rm honeypot.elf");
-    VfsFillTestName(SpanFromArray(pBuf), "bin"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 3)), "rm bin");
     VfsFillTestName(SpanFromArray(pBuf), "safirad.elf"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 11)), "rm safirad.elf");
     VfsFillTestName(SpanFromArray(pBuf), "svcctl.elf"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 10)), "rm svcctl.elf");
     VfsFillTestName(SpanFromArray(pBuf), "snc.elf"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 7)), "rm snc.elf");
@@ -3416,7 +3407,6 @@ begin
     VfsFillTestName(SpanFromArray(pBuf), "sys/mail.log"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 12)), "rm mail.log");
     VfsFillTestName(SpanFromArray(pBuf), "sys/honeypot.log"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 16)), "rm honeypot.log");
     VfsFillTestName(SpanFromArray(pBuf), "sys/av_db.txt"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 13)), "rm av_db.txt");
-    VfsFillTestName(SpanFromArray(pBuf), "sys"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 3)), "rm sys");
     VfsFillTestName(SpanFromArray(pBuf), "safira_ids.elf"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 14)), "rm safira_ids.elf");
     VfsFillTestName(SpanFromArray(pBuf), "safira_audit.elf"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 16)), "rm safira_audit.elf");
     VfsFillTestName(SpanFromArray(pBuf), "sniffer.elf"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 11)), "rm sniffer.elf");
@@ -3557,7 +3547,6 @@ begin
     Assert(VfsAssocLoad(), "VfsAssocLoad sys/assoc.db failed");
     Assert(VfsAssocLookupCStr("note.txt") = VFS_ASSOC_IDE, "Reloaded txt->ide failed");
     VfsFillTestName(SpanFromArray(pBuf), "sys/assoc.db"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 12)), "rm sys/assoc.db");
-    VfsFillTestName(SpanFromArray(pBuf), "sys"); Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 3)), "rm sys");
     VfsAssocInitDefaults();
 
     // 3. Magic-byte detection & spoofed extension mismatch check
@@ -3604,20 +3593,29 @@ begin
     wFiles := WmOpenApp(WM_APP_FILES);
     Assert(wFiles >= 0, "Failed to open File Manager in Phase 51");
 
-    VfsFillTestName(SpanFromArray(pBuf), "index.html");
-    FilesSelectFullPath(SubSpan(SpanFromArray(pBuf), 0, 10));
+    VfsFillTestName(SpanFromArray(pBuf), "etc");
+    FilesSelectFullPath(SubSpan(SpanFromArray(pBuf), 0, 3));
+    Assert(FilesEnterOrOpenSelected() = FILES_ACT_NONE, "File Manager did not enter etc");
+
+    VfsFillTestName(SpanFromArray(pBuf), "etc/index.html");
+    FilesSelectFullPath(SubSpan(SpanFromArray(pBuf), 0, 14));
     Assert(FilesEnterOrOpenSelected() = FILES_ACT_OPEN_BROWSER, "index.html should open Browser");
-    Assert(BrowserLoadFile(SubSpan(SpanFromArray(pBuf), 0, 10)) and BrowserContainsText("Safira HTTPd"),
+    Assert(BrowserLoadFile(SubSpan(SpanFromArray(pBuf), 0, 14)) and BrowserContainsText("Safira HTTPd"),
            "BrowserLoadFile index.html failed");
 
-    VfsFillTestName(SpanFromArray(pBuf), "version.txt");
-    FilesSelectFullPath(SubSpan(SpanFromArray(pBuf), 0, 11));
+    VfsFillTestName(SpanFromArray(pBuf), "etc/version.txt");
+    FilesSelectFullPath(SubSpan(SpanFromArray(pBuf), 0, 15));
     Assert(FilesEnterOrOpenSelected() = FILES_ACT_OPEN_NOTES, "version.txt should open Notes");
-    Assert(NotesLoadFile(SubSpan(SpanFromArray(pBuf), 0, 11)) and (NotesGetLineCount() >= 1),
+    Assert(NotesLoadFile(SubSpan(SpanFromArray(pBuf), 0, 15)) and (NotesGetLineCount() >= 1),
            "NotesLoadFile version.txt failed");
 
-    VfsFillTestName(SpanFromArray(pBuf), "hello.elf");
-    FilesSelectFullPath(SubSpan(SpanFromArray(pBuf), 0, 9));
+    FilesGoUp();
+    VfsFillTestName(SpanFromArray(pBuf), "bin");
+    FilesSelectFullPath(SubSpan(SpanFromArray(pBuf), 0, 3));
+    Assert(FilesEnterOrOpenSelected() = FILES_ACT_NONE, "File Manager did not enter bin");
+
+    VfsFillTestName(SpanFromArray(pBuf), "bin/hello.elf");
+    FilesSelectFullPath(SubSpan(SpanFromArray(pBuf), 0, 13));
     Assert(FilesOpenSelectedWith(VFS_ASSOC_CUTTER) = FILES_ACT_RUN_CMD, "Open With Cutter failed");
 
     WmRenderFrame();
@@ -3626,6 +3624,149 @@ begin
 
     Assert(PmmGetFreeFrames() = freeBefore, "PMM leak after Phase 51 self-test");
 end RunPhase51SelfTests;
+
+procedure RunPhase52SelfTests is
+var
+    pBuf: array[32] of UInt8 := Default(array[32] of UInt8);
+    dBuf: array[16] of UInt8 := Default(array[16] of UInt8);
+    rBuf: array[16] of UInt8 := Default(array[16] of UInt8);
+    cmdBuf: array[16] of UInt8 := Default(array[16] of UInt8);
+    outBuf: array[512] of UInt8 := Default(array[512] of UInt8);
+    outLen: Int32;
+    freeBefore: USize;
+    nIdx: Int32;
+    got: USize;
+begin
+    freeBefore := PmmGetFreeFrames();
+
+    // 1. All 6 core FHS root directories must exist as read-only system dirs
+    Assert(VfsIsDir(VfsFindCStrHelper("bin")), "FHS /bin missing");
+    Assert(VfsIsDir(VfsFindCStrHelper("etc")), "FHS /etc missing");
+    Assert(VfsIsDir(VfsFindCStrHelper("media")), "FHS /media missing");
+    Assert(VfsIsDir(VfsFindCStrHelper("src")), "FHS /src missing");
+    Assert(VfsIsDir(VfsFindCStrHelper("sys")), "FHS /sys missing");
+    Assert(VfsIsDir(VfsFindCStrHelper("users")), "FHS /users missing");
+
+    // 2. Exact FHS paths and bare-name search-path resolution must match
+    Assert(VfsFindCStrHelper("bin/hello.elf") >= 0, "bin/hello.elf missing");
+    Assert(VfsFindCStrHelper("bin/hello.elf") = VfsFindCStrHelper("hello.elf"), "hello.elf search-path mismatch");
+    Assert(VfsFindCStrHelper("bin/delscc.elf") >= 0, "bin/delscc.elf missing");
+    Assert(VfsFindCStrHelper("etc/version.txt") = VfsFindCStrHelper("version.txt"), "version.txt search-path mismatch");
+    Assert(VfsFindCStrHelper("etc/assoc.db") >= 0, "etc/assoc.db missing");
+    Assert(VfsFindCStrHelper("etc/repo.db") >= 0, "etc/repo.db missing");
+    Assert(VfsFindCStrHelper("src/demo.dels") = VfsFindCStrHelper("demo.dels"), "demo.dels search-path mismatch");
+    Assert(VfsFindCStrHelper("src/cutter.dels") >= 0, "src/cutter.dels missing");
+    Assert(VfsFindCStrHelper("media/logo.bmp") = VfsFindCStrHelper("logo.bmp"), "logo.bmp search-path mismatch");
+    Assert(VfsFindCStrHelper("media/chime.wav") >= 0, "media/chime.wav missing");
+
+    // 3. System mount points must not be removable
+    VfsFillTestName(SpanFromArray(pBuf), "bin");
+    Assert(not VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 3)), "System dir /bin must not be removable");
+    VfsFillTestName(SpanFromArray(pBuf), "users");
+    Assert(not VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 5)), "System dir /users must not be removable");
+
+    // 4. Writable user file inside users/
+    VfsFillTestName(SpanFromArray(dBuf), "HELLO_USERS");
+    VfsFillTestName(SpanFromArray(pBuf), "users/welcome.txt");
+    unsafe
+        nIdx := VfsCreateAndWrite(SubSpan(SpanFromArray(pBuf), 0, 17), PtrFromAddr<UInt8>(AddrOf(@dBuf[0])), 11);
+        Assert(nIdx >= 0, "Create users/welcome.txt failed");
+        got := VfsRead(nIdx, 0, PtrFromAddr<UInt8>(AddrOf(@rBuf[0])), 16);
+    end unsafe;
+    Assert((got = 11) and (rBuf[0] = 72) and (rBuf[10] = 83), "Read users/welcome.txt failed");
+    Assert(VfsRemoveBySpan(SubSpan(SpanFromArray(pBuf), 0, 17)), "Remove users/welcome.txt failed");
+
+    // 5. Clean root 'ls' shows FHS dirs without flattened files
+    VfsFillTestName(SpanFromArray(cmdBuf), "ls");
+    unsafe outLen := ShellExecCaptured(AddrOf(@cmdBuf[0]), 2, AddrOf(@outBuf[0]), 512); end unsafe;
+    Assert(StrBufContainsCStr(SpanFromArray(outBuf), outLen, "[DIR] bin"), "ls missing [DIR] bin");
+    Assert(StrBufContainsCStr(SpanFromArray(outBuf), outLen, "[DIR] etc"), "ls missing [DIR] etc");
+    Assert(StrBufContainsCStr(SpanFromArray(outBuf), outLen, "[DIR] media"), "ls missing [DIR] media");
+    Assert(StrBufContainsCStr(SpanFromArray(outBuf), outLen, "[DIR] src"), "ls missing [DIR] src");
+    Assert(StrBufContainsCStr(SpanFromArray(outBuf), outLen, "[DIR] sys"), "ls missing [DIR] sys");
+    Assert(StrBufContainsCStr(SpanFromArray(outBuf), outLen, "[DIR] users"), "ls missing [DIR] users");
+    Assert(not StrBufContainsCStr(SpanFromArray(outBuf), outLen, "demo.dels"), "demo.dels should not be in /");
+    Assert(not StrBufContainsCStr(SpanFromArray(outBuf), outLen, "hello.elf"), "hello.elf should not be in /");
+
+    Assert(PmmGetFreeFrames() = freeBefore, "PMM leak after Phase 52 self-test");
+end RunPhase52SelfTests;
+
+procedure RunPhase53SelfTests is
+var
+    freeBefore: USize;
+    wSec: Int32;
+    wx: Int32;
+    wy: Int32;
+begin
+    freeBefore := PmmGetFreeFrames();
+    ShellRegisterGuiHooks();
+    FbSetDoubleBuffer(true);
+    WmInit();
+
+    // 1. Open Security & Pentest Suite from desktop Column 2 icon (SecLab @ x=78..136, y=14..62)
+    WmHandleMouseEvent(100, 34, MOUSE_BTN_LEFT);
+    WmHandleMouseEvent(100, 34, 0);
+    wSec := WmGetFocusedWindow();
+    Assert((wSec >= 0) and (WmGetWindowCount() = 1), "SecLab desktop icon did not open Security Suite");
+    wx := WmGetWindowX(wSec);
+    wy := WmGetWindowY(wSec);
+    Assert(SecSuiteGetTab() = SECSUITE_TAB_TOOLS, "Security Suite should start on Tools tab");
+
+    // 2. Tab 0 (Tools): click [File Magic] on default target bin/hello.elf -> ELF64
+    WmHandleMouseEvent(wx + 420, wy + 90, MOUSE_BTN_LEFT);
+    WmHandleMouseEvent(wx + 420, wy + 90, 0);
+    Assert(SecSuiteOutputContains("ELF64"), "SecSuite [File Magic] did not detect ELF64");
+
+    // 3. Tab 1 (Firewall): click tab, [+Deny ICMP], verify rule added, [Clear], verify 0
+    WmHandleMouseEvent(wx + 150, wy + 34, MOUSE_BTN_LEFT);
+    WmHandleMouseEvent(wx + 150, wy + 34, 0);
+    Assert(SecSuiteGetTab() = SECSUITE_TAB_FIREWALL, "Failed to switch to Firewall tab");
+    FwClearRules();
+    WmHandleMouseEvent(wx + 210, wy + 86, MOUSE_BTN_LEFT);
+    WmHandleMouseEvent(wx + 210, wy + 86, 0);
+    Assert(FwGetRuleCount() = 1, "SecSuite [+Deny ICMP] did not add rule");
+    WmHandleMouseEvent(wx + 410, wy + 86, MOUSE_BTN_LEFT);
+    WmHandleMouseEvent(wx + 410, wy + 86, 0);
+    Assert(FwGetRuleCount() = 0, "SecSuite [Clear] did not clear firewall rules");
+    WmRenderFrame();
+
+    // 4. Tab 2 (Sniffer): click tab, render, [Clear Ring]
+    WmHandleMouseEvent(wx + 250, wy + 34, MOUSE_BTN_LEFT);
+    WmHandleMouseEvent(wx + 250, wy + 34, 0);
+    Assert(SecSuiteGetTab() = SECSUITE_TAB_SNIFFER, "Failed to switch to Sniffer tab");
+    WmRenderFrame();
+    WmHandleMouseEvent(wx + 330, wy + 60, MOUSE_BTN_LEFT);
+    WmHandleMouseEvent(wx + 330, wy + 60, 0);
+    Assert(FwGetCaptureCount() = 0, "SecSuite [Clear Ring] did not clear capture ring");
+
+    // 5. Tab 3 (Pentest): click tab, [Scan Ports] on 127.0.0.1
+    WmHandleMouseEvent(wx + 350, wy + 34, MOUSE_BTN_LEFT);
+    WmHandleMouseEvent(wx + 350, wy + 34, 0);
+    Assert(SecSuiteGetTab() = SECSUITE_TAB_PENTEST, "Failed to switch to Pentest tab");
+    WmHandleMouseEvent(wx + 50, wy + 90, MOUSE_BTN_LEFT);
+    WmHandleMouseEvent(wx + 50, wy + 90, 0);
+    Assert(SecSuiteOutputContains("Port scan complete"), "SecSuite [Scan Ports] failed");
+    WmRenderFrame();
+
+    // 6. Tab 4 (SOC / IDS): click tab, toggle L3 forwarding on & off
+    WmHandleMouseEvent(wx + 450, wy + 34, MOUSE_BTN_LEFT);
+    WmHandleMouseEvent(wx + 450, wy + 34, 0);
+    Assert(SecSuiteGetTab() = SECSUITE_TAB_SOC, "Failed to switch to SOC/IDS tab");
+    NetSetForwarding(false);
+    WmHandleMouseEvent(wx + 50, wy + 88, MOUSE_BTN_LEFT);
+    WmHandleMouseEvent(wx + 50, wy + 88, 0);
+    Assert(NetIsForwarding(), "SecSuite [Toggle Fwd] did not enable L3 forwarding");
+    WmHandleMouseEvent(wx + 50, wy + 88, MOUSE_BTN_LEFT);
+    WmHandleMouseEvent(wx + 50, wy + 88, 0);
+    Assert(not NetIsForwarding(), "SecSuite [Toggle Fwd] did not disable L3 forwarding");
+
+    WmRenderFrame();
+    Assert(WmGetFrameCount() >= 4, "SecSuite multi-tab render failed");
+    FbSetDoubleBuffer(false);
+    ConsoleClear();
+
+    Assert(PmmGetFreeFrames() = freeBefore, "PMM leak after Phase 53 self-test");
+end RunPhase53SelfTests;
 
 export extern c procedure kmain(mbMagic: UInt32; mbInfoAddr: USize) is
 var
@@ -3885,9 +4026,15 @@ begin
     RunPhase51SelfTests();
     SerialWriteLn("[INFO] Phase 51 (v6.1) File Extensions (sys/assoc.db, assoc/open, magic-byte file & GUI badges) verified.");
 
+    RunPhase52SelfTests();
+    SerialWriteLn("[INFO] Phase 52 (v6.2) FHS Directory Hierarchy (/bin, /etc, /media, /src, /sys, /users) & VFS search path verified.");
+
+    RunPhase53SelfTests();
+    SerialWriteLn("[INFO] Phase 53 (v6.3) Graphical Security & Pentest Suite (SecSuite 5 tabs, Cutter/FW/Sniffer/Scan/SOC) verified.");
+
     ConsoleSetColor(COLOR_LIGHT_CYAN, COLOR_BLUE);
     ConsoleWriteLn(" ==============================================================================");
-    ConsoleWriteLn("          KERNEL SAFIRA v6.1 (x86_64 Bare-Metal DelSafe -> FPC / C99)        ");
+    ConsoleWriteLn("          KERNEL SAFIRA v6.3 (x86_64 Bare-Metal DelSafe -> FPC / C99)        ");
     ConsoleWriteLn(" ==============================================================================");
     ConsoleWriteLn("");
 
@@ -3930,7 +4077,7 @@ begin
     ConsoleSetColor(COLOR_WHITE, COLOR_BLUE);
     ConsoleWriteLn(" Kernel Safira running in Ring 0 with Interactive Shell (type 'help').");
 
-    SerialWriteLn("[INFO] Phase 51 (v6.1) initialization complete. Interactive shell running in dedicated task.");
+    SerialWriteLn("[INFO] Phase 53 (v6.3) initialization complete. Interactive shell running in dedicated task.");
 
     SchedSetPreempt(true);
     shellTid := TaskSpawn(ShellTaskMain, 0);

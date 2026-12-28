@@ -219,11 +219,18 @@ begin
         end;
         if (DiskFsEntries[i].used = 2) then
         begin
-          vfsIdx := VfsRegisterDir(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((tmpName)[0]), PtrUInt(Length(tmpName))), Int64(0), Int64(nLen), PChar('diskfs'#0), 712), i);
+          if (VfsFindExactBySpan(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((tmpName)[0]), PtrUInt(Length(tmpName))), Int64(0), Int64(nLen), PChar('diskfs'#0), 712)) < 0) then
+          begin
+            vfsIdx := VfsRegisterDir(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((tmpName)[0]), PtrUInt(Length(tmpName))), Int64(0), Int64(nLen), PChar('diskfs'#0), 713), i);
+          end
+          else
+          begin
+            vfsIdx := 0;
+          end;
         end
         else
         begin
-          vfsIdx := VfsRegisterWritableFile(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((tmpName)[0]), PtrUInt(Length(tmpName))), Int64(0), Int64(nLen), PChar('diskfs'#0), 715), PtrUInt(DiskFsEntries[i].size), i, TDelSafeCFn_P4_400F366A(@DiskFsReadCallback), TDelSafeCFn_P4_400F366A(@DiskFsWriteCallback));
+          vfsIdx := VfsRegisterWritableFile(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((tmpName)[0]), PtrUInt(Length(tmpName))), Int64(0), Int64(nLen), PChar('diskfs'#0), 719), PtrUInt(DiskFsEntries[i].size), i, TDelSafeCFn_P4_400F366A(@DiskFsReadCallback), TDelSafeCFn_P4_400F366A(@DiskFsWriteCallback));
         end;
         if (vfsIdx >= 0) then
         begin

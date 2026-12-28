@@ -38,6 +38,7 @@ function FilesGetPendingCmd(outBuf: Span<UInt8>) return Int32;
 function TrashGetEntryCount return Int32;
 procedure FilesCopySelectedPath;
 procedure FilesSelectFullPath(pathSpan: Span<UInt8>);
+procedure FilesGoUp;
 function FilesEnterOrOpenSelected return Int32;
 function FilesOpenSelectedWith(appId: UInt8) return Int32;
 function FilesInspectSelected return Int32;

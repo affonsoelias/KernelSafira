@@ -73,6 +73,7 @@ procedure DelSafePanic(const msg: PChar; const file_name: PChar; const line: Int
 function TarParseOctal(const hdr: PTTarHeader): PtrUInt; forward;
 function TarIsUstarMagic(const hdr: PTTarHeader): Boolean; forward;
 function TarFsReadCallback(const backendId: Int32; const offset: PtrUInt; const dst: PUInt8; const maxLen: PtrUInt): PtrUInt; cdecl; forward;
+procedure TarFsEnsureSystemDir(const nameLit: PChar); forward;
 
 function TarEntry(const A_dataAddr: PtrUInt; const A_size: PtrUInt): TTarEntry;
 begin
@@ -123,6 +124,7 @@ var
   rawLen: Int32;
   startOff: Int32;
   outLen: Int32;
+  slashIdx: Int32;
   ch: UInt8;
   n0: UInt8;
   n1: UInt8;
@@ -142,6 +144,12 @@ begin
     TarEntries[i].dataAddr := 0;
     TarEntries[i].size := 0;
   end;
+  TarFsEnsureSystemDir(PChar('bin'#0));
+  TarFsEnsureSystemDir(PChar('etc'#0));
+  TarFsEnsureSystemDir(PChar('media'#0));
+  TarFsEnsureSystemDir(PChar('src'#0));
+  TarFsEnsureSystemDir(PChar('sys'#0));
+  TarFsEnsureSystemDir(PChar('users'#0));
   if (not MbIsValid(mbMagic, mbInfoAddr)) then
   begin
     Exit(0);
@@ -226,11 +234,20 @@ begin
       end;
       if ((outLen > 0) and (TarEntryCount < TARFS_MAX_FILES)) then
       begin
+        slashIdx := 0;
+        while (slashIdx < outLen) do
+        begin
+          if ((tmpName[slashIdx] = 47) and (slashIdx > 0)) then
+          begin
+            VfsRegisterSystemDir(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((tmpName)[0]), PtrUInt(Length(tmpName))), Int64(0), Int64(slashIdx), PChar('tarfs'#0), 267)));
+          end;
+          slashIdx := (slashIdx + 1);
+        end;
         entIdx := TarEntryCount;
         TarEntries[entIdx].dataAddr := (cur + 512);
         TarEntries[entIdx].size := fileSize;
         TarEntryCount := (TarEntryCount + 1);
-        vfsIdx := VfsRegisterFile(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((tmpName)[0]), PtrUInt(Length(tmpName))), Int64(0), Int64(outLen), PChar('tarfs'#0), 245)), fileSize, entIdx, TDelSafeCFn_P4_400F366A(@TarFsReadCallback));
+        vfsIdx := VfsRegisterFile(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((tmpName)[0]), PtrUInt(Length(tmpName))), Int64(0), Int64(outLen), PChar('tarfs'#0), 278)), fileSize, entIdx, TDelSafeCFn_P4_400F366A(@TarFsReadCallback));
         if (vfsIdx >= 0) then
         begin
           mounted := (mounted + 1);
@@ -329,6 +346,24 @@ begin
     end;
   end;
   Exit(toCopy);
+end;
+
+procedure TarFsEnsureSystemDir(const nameLit: PChar);
+var
+  buf: array[0..15] of UInt8;
+  nLen: Int32;
+begin
+  FillChar(buf, SizeOf(buf), 0);
+  nLen := 0;
+  while ((nameLit[nLen] <> #0) and (nLen < 15)) do
+  begin
+    buf[nLen] := UInt8(Ord(nameLit[nLen]));
+    nLen := (nLen + 1);
+  end;
+  if (nLen > 0) then
+  begin
+    VfsRegisterSystemDir(vfs.TDelSafeSpan_UInt8(DelSafeSubSpan_UInt8(DelSafeMakeSpan_UInt8(@((buf)[0]), PtrUInt(Length(buf))), Int64(0), Int64(nLen), PChar('tarfs'#0), 144)));
+  end;
 end;
 
 end.

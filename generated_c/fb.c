@@ -14,7 +14,7 @@
 
 extern void DelSafePanic(const char* msg, const char* fileName, int32_t line);
 
-static const char* const FB_HEADER_TITLE = "KERNEL SAFIRA v6.1 | x86_64 File Assoc + Cyber Range";
+static const char* const FB_HEADER_TITLE = "KERNEL SAFIRA v6.3 | x86_64 Security Suite + FHS";
 
 #ifndef DELSAFE_SPAN_UInt8_DEFINED
 #define DELSAFE_SPAN_UInt8_DEFINED

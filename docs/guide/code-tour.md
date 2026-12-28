@@ -1,6 +1,6 @@
-# Complete File-by-File Code Tour (`v6.1.0`)
+# Complete File-by-File Code Tour (`v6.3.0`)
 
-Every source file, assembly helper, Ring 3 program, InitRD application, unit file, script, and test baseline in **Kernel Safira `v6.1.0` (`51/51 Phases`)** is listed below with its plain-English role and key symbols.
+Every source file, assembly helper, Ring 3 program, InitRD application, unit file, script, and test baseline in **Kernel Safira `v6.3.0` (`53/53 Phases`)** is listed below with its plain-English role and key symbols.
 
 > New to OS terminology? Read [Getting Started](getting-started.md) first for the boot story and glossary.
 
@@ -67,9 +67,9 @@ Every source file, assembly helper, Ring 3 program, InitRD application, unit fil
 
 | File | Role & Key Symbols |
 | :--- | :--- |
-| [`src/fs/vfs.dels`](../../src/fs/vfs.dels) | Hierarchical VFS (**`VFS_MAX_NODES = 128`**), C-ABI `VfsOps` table, **`sys/assoc.db` registry** (`VfsAssoc*`), and **magic-byte forensics** (`VfsDetectMagic`, `VfsMagicName`, `VfsIsExtMismatch`, Phase 51). |
-| [`src/fs/tarfs.dels`](../../src/fs/tarfs.dels) | Read-only POSIX USTAR InitRD parser (**`TARFS_MAX_FILES = 96`**). |
-| [`src/fs/diskfs.dels`](../../src/fs/diskfs.dels) | Persistent **`SafiraFS v2`** (`SAFF` magic v2, 32 entries, subdirs, rename, `248 × 4 KB` blocks = `32 KB/file`, 8-slot `512 B` sector cache) backed by `build/disk.img`. |
+| [`src/fs/vfs.dels`](../../src/fs/vfs.dels) | Hierarchical VFS (**`VFS_MAX_NODES = 128`**), C-ABI `VfsOps` table, **`VfsRegisterSystemDir` FHS mount points**, **`VfsFindExactBySpan` + search-path `VfsFindBySpan`** (`bin/` -> `etc/` -> `src/` -> `media/`), idempotent `VfsCreateDir`, **`sys/assoc.db` registry** (`VfsAssoc*`), and **magic-byte forensics** (`VfsDetectMagic`, `VfsMagicName`, `VfsIsExtMismatch`). |
+| [`src/fs/tarfs.dels`](../../src/fs/tarfs.dels) | Read-only POSIX USTAR InitRD parser (**`TARFS_MAX_FILES = 96`**). Pre-registers permanent FHS root mount points (`bin`, `etc`, `media`, `src`, `sys`, `users`) and parent directory prefixes (Phase 52). |
+| [`src/fs/diskfs.dels`](../../src/fs/diskfs.dels) | Persistent **`SafiraFS v2`** (`SAFF` magic v2, 32 entries, subdirs, rename, `248 × 4 KB` blocks = `32 KB/file`, 8-slot `512 B` sector cache) backed by `build/disk.img`; skips duplicate dirs on remount (Phase 52). |
 | [`src/fs/elf64.dels`](../../src/fs/elf64.dels) | ELF64 loader (`256 KB` max): validates headers, builds isolated `CR3`, loads `PT_LOAD`, zeroes `.bss`, maps stack at `0x40040000`, copies CLI args (`TASK_ARGS_MAX = 128`). |
 
 ---
@@ -79,10 +79,11 @@ Every source file, assembly helper, Ring 3 program, InitRD application, unit fil
 ### IPC (`src/ipc/`) — 1 `.dels`
 - [`src/ipc/pipe.dels`](../../src/ipc/pipe.dels): `8` shared 256 B ring-buffer IPC pipes (`fd 3..10`) protected by `SpinLock`, returning `PIPE_STATUS_BLOCK` for transparent blocking reads/writes.
 
-### Desktop GUI (`src/gui/`) — 12 `.dels`
+### Desktop GUI (`src/gui/`) — 13 `.dels`
 | File | Role & Key Highlights |
 | :--- | :--- |
-| [`src/gui/wm.dels`](../../src/gui/wm.dels) | Double-buffered Window Compositor: min/max/close, drag/focus/Z-order, Start Menu power actions, desktop icons, taskbar telemetry, `WmLaunchElf`, and 6-item `WM_CTX_FILES` "Open With..." menu (Phase 51). |
+| [`src/gui/wm.dels`](../../src/gui/wm.dels) | Double-buffered Window Compositor (`WM_MAX_WINDOWS = 16`): min/max/close, drag/focus/Z-order, Start Menu (`Security Suite`, power actions), Column 2 **`SecLab`** icon, taskbar telemetry, **`128`-line / `8192 B` / `76`-col Terminal** (with amber `>` overflow marker), `WmLaunchElf`, and 6-item `WM_CTX_FILES` "Open With..." menu. |
+| [`src/gui/secsuite.dels`](../../src/gui/secsuite.dels) | **5-tab Security & Pentest Suite** (Phase 53): `1:Tools` (target picker, `VfsDetectMagic` badge, Cutter/Dbg/FW/AV/DB), `2:Firewall` (live rules/policy), `3:Sniffer` (color-coded `FwPktCapture` ring), `4:Pentest` (8-port TCP scan, ICMP TTL=64, SHA-256, ChaCha20), `5:SOC/IDS` (L3 Fwd toggle, IDS Scan+Ban, Audit, `svcctl`). |
 | [`src/gui/clipboard.dels`](../../src/gui/clipboard.dels) | Shared desktop clipboard (`Ctrl+C` / `Ctrl+X` / `Ctrl+V`). |
 | [`src/gui/files.dels`](../../src/gui/files.dels) | File Manager & `/trash` Recycle Bin: scrollable listing, `+Dir`/`+File`, soft-delete/restore, **5-char color badges** (`[DIR]`, `[ELF]`, `[DEL]`, `[OBJ]`, `[ASM]`, `[IMG]`, `[AUD]`, `[WEB]`, `[SVC]`, `[DB ]`, `[LOG]`, `[TXT]`), `FilesOpenSelectedWith`, `FilesInspectSelected`. |
 | [`src/gui/ide.dels`](../../src/gui/ide.dels) | DelSafe Graphical IDE with syntax highlighting, mouse cursor placement, `New`/`Save`, and `Build & Run` via `delscc.elf`. |
@@ -113,7 +114,7 @@ Every source file, assembly helper, Ring 3 program, InitRD application, unit fil
 | [`src/sched/sched.dels`](../../src/sched/sched.dels) | `16`-TCB SMP scheduler: `FXSAVE`/`FXRSTOR`, per-process FDs (`16`/task), `sbrk`, `TASK_SLEEPING`/`BLOCKED`/`EXITING`, plus **Phase 45 debug engine** (`TASK_STOPPED`, 4 software breakpoints per task, `SchedDebugAttachStopped`, `OnDebugTrap`, `GetRegs`, `SetBp`/`ClearBp`, `Resume`, `PeekByte`). |
 | [`src/sched/syscall.dels`](../../src/sched/syscall.dels) | `int 0x80` dispatcher handling **all `44` syscalls (`1..44`)**, `WNOHANG` on `SYS_WAITPID (20)`, `TcpCloseByOwner` cleanup on `SYS_EXIT`/`SYS_KILL`, and strict `VmmIsUserRange` pointer validation. |
 | [`src/shell/shell.dels`](../../src/shell/shell.dels) | Interactive `safira>` kernel task: **60 commands**, `|` pipes, `>` redirection, path normalization (`pwd`/`cd`), 16-entry history, 200-line scrollback, and `ShellRunNativeElf` helper. |
-| [`src/kernel.dels`](../../src/kernel.dels) | `kmain` orchestrator, `DelSafePanic`, `VfsAssocLoad()`, and deterministic self-tests for **Phases 4–51**. |
+| [`src/kernel.dels`](../../src/kernel.dels) | `kmain` orchestrator, `DelSafePanic`, `VfsAssocLoad()`, and deterministic self-tests for **Phases 4–53**. |
 
 ---
 
@@ -121,7 +122,7 @@ Every source file, assembly helper, Ring 3 program, InitRD application, unit fil
 
 - **Runtime & Linking:** [`user/user.ld`](../../user/user.ld) (base `0x40000000`), [`user/crt0.s`](../../user/crt0.s) (startup + `int 0x80` wrappers `1..44` + `memset` + SSE helpers), [`user/libuser.dels`](../../user/libuser.dels) (Ring 3 library, structs, `WNOHANG`, `DebugCtl`/`Tcp*`/`Net*`, user `DelSafePanic`).
 - **Native Toolchain:**
-  - [`user/delscc.dels`](../../user/delscc.dels) — strict DelSafe `v0.7.0` -> x86_64 ELF64 / `.sobj` compiler (`24 KB` source/output capacity, inline ASM, Ring 3 SDK builtins).
+  - [`user/delscc.dels`](../../user/delscc.dels) — strict DelSafe `v0.7.0` -> x86_64 ELF64 / `.sobj` compiler (`24 KB` source / `32 KB` output capacity, inline ASM, Ring 3 SDK builtins).
   - [`user/sasm.dels`](../../user/sasm.dels) — 2-pass Intel-syntax x86_64 assembler (emits ELF64 or `.sobj`).
   - [`user/slink.dels`](../../user/slink.dels) — `.sobj` linker supporting bidirectional DelSafe <-> ASM calls.
 - **Core Demos & Utilities:** [`hello.s`](../../user/hello.s), [`fib.dels`](../../user/fib.dels), [`shell_user.dels`](../../user/shell_user.dels), [`pipe_prod.dels`](../../user/pipe_prod.dels), [`pipe_cons.dels`](../../user/pipe_cons.dels), [`edit.dels`](../../user/edit.dels) (full-screen editor), [`snake.dels`](../../user/snake.dels) (graphical Snake + PC Speaker SFX), [`gfx_demo.dels`](../../user/gfx_demo.dels), [`posix_demo.dels`](../../user/posix_demo.dels), [`fpu_demo.dels`](../../user/fpu_demo.dels), [`top.dels`](../../user/top.dels).
@@ -150,7 +151,7 @@ Compiled *inside* Kernel Safira by `delscc.elf` (or assembled by `sasm.elf`), pl
 
 | File | Purpose |
 | :--- | :--- |
-| [`scripts/build.ps1`](../../scripts/build.ps1) / [`scripts/build.sh`](../../scripts/build.sh) | Dual-backend build pipeline (`pascal` / `c`): GAS Intel + `delsafec` + `ppcx64`/`clang` + `ld` + `objcopy` (`elf32-i386` Multiboot wrapper) + USTAR `initrd.tar` + blank `disk.img`/`virtio.img` creation. |
+| [`scripts/build.ps1`](../../scripts/build.ps1) / [`scripts/build.sh`](../../scripts/build.sh) | Dual-backend build pipeline (`pascal` / `c`): GAS Intel + `delsafec` + `ppcx64`/`clang` + `ld` + `objcopy` (`elf32-i386` Multiboot wrapper) + **FHS USTAR `initrd.tar` (`bin/`, `etc/`, `media/`, `src/`)** + blank `disk.img`/`virtio.img` creation. |
 | [`scripts/run.ps1`](../../scripts/run.ps1) / [`scripts/run.sh`](../../scripts/run.sh) | Launches QEMU (`-smp 2`, IDE, VirtIO, E1000e, AC97, BGA). With `-Test` / `--test`, runs **Boot #1 + DiskFS persistence check + Boot #2** against the golden serial baseline. |
 | [`scripts/cyberrange.ps1`](../../scripts/cyberrange.ps1) / [`scripts/cyberrange.sh`](../../scripts/cyberrange.sh) | 1-command **3-VM Red <-> Router/FW <-> Blue** QEMU multicast launcher (`-DryRun`/`--dry-run`, `-HostFwd`/`--hostfwd`). |
-| [`tests/expected_serial.log`](../../tests/expected_serial.log) | Golden COM1 serial output baseline verifying Phases 1–51. |
+| [`tests/expected_serial.log`](../../tests/expected_serial.log) | Golden COM1 serial output baseline verifying Phases 1–53. |

@@ -1,0 +1,929 @@
+module secsuite;
+
+interface
+
+import fb;
+import vfs;
+import e1000;
+import firewall;
+import net;
+import tcp;
+
+const
+    SECSUITE_TAB_TOOLS    = 0;
+    SECSUITE_TAB_FIREWALL = 1;
+    SECSUITE_TAB_SNIFFER  = 2;
+    SECSUITE_TAB_PENTEST  = 3;
+    SECSUITE_TAB_SOC      = 4;
+
+    SECSUITE_ACT_NONE    = 0;
+    SECSUITE_ACT_RUN_CMD = 1;
+
+procedure SecSuiteInit;
+procedure SecSuiteSetTab(tabId: Int32);
+function SecSuiteGetTab return Int32;
+function SecSuiteGetPendingCmd(outBuf: Span<UInt8>) return Int32;
+procedure SecSuiteSetOutput(bufAddr: USize; len: Int32);
+function SecSuiteGetOutputLineCount return Int32;
+function SecSuiteOutputContains(needle: CStr) return Bool;
+procedure SecSuiteRender(wx: Int32; wy: Int32; ww: Int32; wh: Int32; focused: Bool);
+function SecSuiteHandleClick(wx: Int32; wy: Int32; ww: Int32; wh: Int32; mx: Int32; my: Int32) return Int32;
+function SecSuiteHandleKey(ch: Char) return Int32;
+
+implementation
+
+const
+    SS_BG          = $000F172A;
+    SS_BAR_BG      = $00162236;
+    SS_BTN_BG      = $001E293B;
+    SS_BTN_ACT     = $001E3A5F;
+    SS_BORDER      = $00334155;
+    SS_TEXT_FG     = $00E2E8F0;
+    SS_TEXT_DIM    = $0094A3B8;
+    SS_CYAN        = $0038BDF8;
+    SS_GREEN       = $004ADE80;
+    SS_AMBER       = $00F59E0B;
+    SS_RED         = $00F87171;
+    SS_PURPLE      = $00C084FC;
+
+    SS_TITLEBAR_H  = 22;
+    SS_OUT_LINES   = 12;
+    SS_OUT_COLS    = 62;
+    SS_OUT_CELLS   = 744;
+    SS_TARGET_CNT  = 6;
+    SS_SCAN_CNT    = 8;
+
+var
+    SecTab: Int32;
+    SecTargetIdx: Int32;
+    SecPendingCmd: array[96] of UInt8;
+    SecPendingLen: Int32;
+    SecOutBuf: array[744] of UInt8;
+    SecOutLen: array[12] of Int32;
+    SecOutCount: Int32;
+    SecScanIp: array[4] of UInt8;
+    SecScanDone: Bool;
+    SecScanOpen: array[8] of UInt8;
+
+procedure SecOutClear is
+var
+    i: Int32;
+begin
+    SecOutCount := 0;
+    for i := 0 to SS_OUT_LINES - 1 do
+        SecOutLen[i] := 0;
+    end for;
+    for i := 0 to SS_OUT_CELLS - 1 do
+        SecOutBuf[i] := 32;
+    end for;
+end SecOutClear;
+
+procedure SecOutPushBytes(bufAddr: USize; len: Int32) is
+var
+    lineTmp: array[62] of UInt8 := Default(array[62] of UInt8);
+    lineLen: Int32;
+    i: Int32;
+    j: Int32;
+    b: UInt8;
+    p: ^UInt8;
+    base: Int32;
+begin
+    SecOutClear();
+    lineLen := 0;
+    i := 0;
+    while (i < len) and (SecOutCount < SS_OUT_LINES) do
+        unsafe
+            p := PtrFromAddr<UInt8>(bufAddr + (i as USize));
+            b := p^;
+        end unsafe;
+        if b = 13 then
+            // skip CR
+        else if (b = 10) or (lineLen >= SS_OUT_COLS) then
+            base := SecOutCount * SS_OUT_COLS;
+            j := 0;
+            while j < lineLen do
+                SecOutBuf[base + j] := lineTmp[j];
+                j := j + 1;
+            end while;
+            SecOutLen[SecOutCount] := lineLen;
+            SecOutCount := SecOutCount + 1;
+            lineLen := 0;
+            if (b <> 10) and (SecOutCount < SS_OUT_LINES) then
+                if (b >= 32) and (b <= 126) then
+                    lineTmp[0] := b;
+                    lineLen := 1;
+                end if;
+            end if;
+        else
+            if (b >= 32) and (b <= 126) then
+                lineTmp[lineLen] := b;
+            else
+                lineTmp[lineLen] := 32;
+            end if;
+            lineLen := lineLen + 1;
+        end if;
+        i := i + 1;
+    end while;
+
+    if (lineLen > 0) and (SecOutCount < SS_OUT_LINES) then
+        base := SecOutCount * SS_OUT_COLS;
+        j := 0;
+        while j < lineLen do
+            SecOutBuf[base + j] := lineTmp[j];
+            j := j + 1;
+        end while;
+        SecOutLen[SecOutCount] := lineLen;
+        SecOutCount := SecOutCount + 1;
+    end if;
+end SecOutPushBytes;
+
+procedure SecOutPushCStr(s: CStr) is
+var
+    tmp: array[62] of UInt8 := Default(array[62] of UInt8);
+    n: Int32;
+    i: Int32;
+    base: Int32;
+begin
+    if SecOutCount >= SS_OUT_LINES then
+        // Scroll up one row
+        i := 0;
+        while i < ((SS_OUT_LINES - 1) * SS_OUT_COLS) do
+            SecOutBuf[i] := SecOutBuf[i + SS_OUT_COLS];
+            i := i + 1;
+        end while;
+        i := 0;
+        while i < (SS_OUT_LINES - 1) do
+            SecOutLen[i] := SecOutLen[i + 1];
+            i := i + 1;
+        end while;
+        SecOutCount := SS_OUT_LINES - 1;
+    end if;
+    n := 0;
+    while (s[n] <> '\0') and (n < SS_OUT_COLS) do
+        tmp[n] := s[n] as UInt8;
+        n := n + 1;
+    end while;
+    base := SecOutCount * SS_OUT_COLS;
+    i := 0;
+    while i < SS_OUT_COLS do
+        if i < n then
+            SecOutBuf[base + i] := tmp[i];
+        else
+            SecOutBuf[base + i] := 32;
+        end if;
+        i := i + 1;
+    end while;
+    SecOutLen[SecOutCount] := n;
+    SecOutCount := SecOutCount + 1;
+end SecOutPushCStr;
+
+procedure SecSetPendingCStr(s: CStr) is
+var
+    i: Int32;
+begin
+    i := 0;
+    while (s[i] <> '\0') and (i < 95) do
+        SecPendingCmd[i] := s[i] as UInt8;
+        i := i + 1;
+    end while;
+    SecPendingLen := i;
+end SecSetPendingCStr;
+
+procedure SecSetPendingCmdWithCStr(prefix: CStr; arg: CStr) is
+var
+    pos: Int32;
+    i: Int32;
+begin
+    pos := 0;
+    i := 0;
+    while (prefix[i] <> '\0') and (pos < 95) do
+        SecPendingCmd[pos] := prefix[i] as UInt8;
+        pos := pos + 1;
+        i := i + 1;
+    end while;
+    i := 0;
+    while (arg[i] <> '\0') and (pos < 95) do
+        SecPendingCmd[pos] := arg[i] as UInt8;
+        pos := pos + 1;
+        i := i + 1;
+    end while;
+    SecPendingLen := pos;
+end SecSetPendingCmdWithCStr;
+
+function SecGetTargetCStr(idx: Int32) return CStr is
+begin
+    if idx = 0 then return "bin/hello.elf";
+    else if idx = 1 then return "bin/delscc.elf";
+    else if idx = 2 then return "src/crackme1.dels";
+    else if idx = 3 then return "src/demo.dels";
+    else if idx = 4 then return "etc/version.txt";
+    end if;
+    return "media/logo.bmp";
+end SecGetTargetCStr;
+
+function SecGetScanPort(idx: Int32) return UInt16 is
+begin
+    if idx = 0 then return 22;
+    else if idx = 1 then return 23;
+    else if idx = 2 then return 25;
+    else if idx = 3 then return 80;
+    else if idx = 4 then return 110;
+    else if idx = 5 then return 443;
+    else if idx = 6 then return 2222;
+    end if;
+    return 8080;
+end SecGetScanPort;
+
+function SecFindCStr(pathLit: CStr) return Int32 is
+var
+    buf: array[32] of UInt8 := Default(array[32] of UInt8);
+    n: Int32;
+begin
+    n := 0;
+    while (pathLit[n] <> '\0') and (n < 31) do
+        buf[n] := pathLit[n] as UInt8;
+        n := n + 1;
+    end while;
+    return VfsFindBySpan(SubSpan(SpanFromArray(buf), 0, n));
+end SecFindCStr;
+
+procedure SecInit is
+begin
+    SecTab := SECSUITE_TAB_TOOLS;
+    SecTargetIdx := 0;
+    SecPendingLen := 0;
+    SecScanIp[0] := 127;
+    SecScanIp[1] := 0;
+    SecScanIp[2] := 0;
+    SecScanIp[3] := 1;
+    SecScanDone := false;
+    SecOutClear();
+    SecOutPushCStr("Safira Security & Pentest Suite ready.");
+    SecOutPushCStr("Tabs 1-5: Tools | FW | Sniffer | Pentest | SOC/IDS");
+end SecInit;
+
+procedure SecSuiteInit is
+var
+    i: Int32;
+begin
+    SecInit();
+    for i := 0 to SS_SCAN_CNT - 1 do
+        SecScanOpen[i] := 0;
+    end for;
+end SecSuiteInit;
+
+procedure SecSuiteSetTab(tabId: Int32) is
+begin
+    if (tabId >= 0) and (tabId <= 4) then
+        SecTab := tabId;
+    end if;
+end SecSuiteSetTab;
+
+function SecSuiteGetTab return Int32 is
+begin
+    return SecTab;
+end SecSuiteGetTab;
+
+function SecSuiteGetPendingCmd(outBuf: Span<UInt8>) return Int32 is
+var
+    n: Int32;
+    i: Int32;
+begin
+    n := SecPendingLen;
+    if n > (outBuf.len as Int32) then
+        n := outBuf.len as Int32;
+    end if;
+    for i := 0 to n - 1 do
+        outBuf[i] := SecPendingCmd[i];
+    end for;
+    SecPendingLen := 0;
+    return n;
+end SecSuiteGetPendingCmd;
+
+procedure SecSuiteSetOutput(bufAddr: USize; len: Int32) is
+begin
+    if (bufAddr = 0) or (len <= 0) then
+        SecOutClear();
+        SecOutPushCStr("(no output)");
+        return;
+    end if;
+    SecOutPushBytes(bufAddr, len);
+end SecSuiteSetOutput;
+
+function SecSuiteGetOutputLineCount return Int32 is
+begin
+    return SecOutCount;
+end SecSuiteGetOutputLineCount;
+
+function SecSuiteOutputContains(needle: CStr) return Bool is
+var
+    nLen: Int32;
+    r: Int32;
+    c: Int32;
+    k: Int32;
+    base: Int32;
+    ok: Bool;
+begin
+    nLen := 0;
+    while needle[nLen] <> '\0' do
+        nLen := nLen + 1;
+    end while;
+    if nLen <= 0 then return false; end if;
+
+    for r := 0 to SecOutCount - 1 do
+        base := r * SS_OUT_COLS;
+        c := 0;
+        while (c + nLen) <= SecOutLen[r] do
+            ok := true;
+            for k := 0 to nLen - 1 do
+                if SecOutBuf[base + c + k] <> (needle[k] as UInt8) then
+                    ok := false;
+                    break;
+                end if;
+            end for;
+            if ok then return true; end if;
+            c := c + 1;
+        end while;
+    end for;
+    return false;
+end SecSuiteOutputContains;
+
+procedure SecDrawBtn(x: Int32; y: Int32; w: Int32; h: Int32; label: CStr; borderCol: UInt32; fg: UInt32; active: Bool) is
+var
+    bg: UInt32;
+begin
+    if active then bg := SS_BTN_ACT; else bg := SS_BTN_BG; end if;
+    FbFillRect(x, y, w, h, bg);
+    FbDrawRectBorder(x, y, w, h, borderCol);
+    FbDrawText(x + 6, y + 3, label, fg, bg);
+end SecDrawBtn;
+
+function SecHit(mx: Int32; my: Int32; x: Int32; y: Int32; w: Int32; h: Int32) return Bool is
+begin
+    return (mx >= x) and (mx < (x + w)) and (my >= y) and (my < (y + h));
+end SecHit;
+
+procedure SecDrawDec(x: Int32; y: Int32; val: UInt64; fg: UInt32; bg: UInt32) is
+var
+    buf: array[24] of UInt8 := Default(array[24] of UInt8);
+    len: Int32;
+    v: UInt64;
+    i: Int32;
+begin
+    if val = 0 then
+        FbDrawChar(x, y, '0', fg, bg);
+        return;
+    end if;
+    len := 0;
+    v := val;
+    while (v > 0) and (len < 20) do
+        buf[len] := (48 + (v mod 10)) as UInt8;
+        v := v div 10;
+        len := len + 1;
+    end while;
+    i := 0;
+    while i < len do
+        FbDrawChar(x + (i * 8), y, buf[len - 1 - i] as Char, fg, bg);
+        i := i + 1;
+    end while;
+end SecDrawDec;
+
+function SecDrawIpv4(x: Int32; y: Int32; a: UInt8; b: UInt8; c: UInt8; d: UInt8; fg: UInt32; bg: UInt32) return Int32 is
+var
+    cx: Int32;
+    parts: array[4] of UInt8;
+    p: Int32;
+    v: Int32;
+begin
+    parts[0] := a; parts[1] := b; parts[2] := c; parts[3] := d;
+    cx := x;
+    for p := 0 to 3 do
+        v := parts[p] as Int32;
+        if v >= 100 then
+            FbDrawChar(cx, y, (48 + (v div 100)) as Char, fg, bg); cx := cx + 8;
+            FbDrawChar(cx, y, (48 + ((v div 10) mod 10)) as Char, fg, bg); cx := cx + 8;
+            FbDrawChar(cx, y, (48 + (v mod 10)) as Char, fg, bg); cx := cx + 8;
+        else if v >= 10 then
+            FbDrawChar(cx, y, (48 + (v div 10)) as Char, fg, bg); cx := cx + 8;
+            FbDrawChar(cx, y, (48 + (v mod 10)) as Char, fg, bg); cx := cx + 8;
+        else
+            FbDrawChar(cx, y, (48 + v) as Char, fg, bg); cx := cx + 8;
+        end if;
+        if p < 3 then
+            FbDrawChar(cx, y, '.', fg, bg); cx := cx + 8;
+        end if;
+    end for;
+    return cx;
+end SecDrawIpv4;
+
+procedure SecRenderOutputPanel(wx: Int32; wy: Int32; ww: Int32; wh: Int32; topOff: Int32) is
+var
+    topY: Int32;
+    boxH: Int32;
+    maxRows: Int32;
+    maxCols: Int32;
+    r: Int32;
+    c: Int32;
+    base: Int32;
+    py: Int32;
+    ch: UInt8;
+begin
+    topY := wy + topOff;
+    boxH := wh - topOff - 6;
+    if boxH < 24 then return; end if;
+
+    FbFillRect(wx + 6, topY, ww - 12, boxH, $0009111F);
+    FbDrawRectBorder(wx + 6, topY, ww - 12, boxH, SS_BORDER);
+
+    maxRows := (boxH - 6) div 16;
+    if maxRows > SS_OUT_LINES then maxRows := SS_OUT_LINES; end if;
+    maxCols := (ww - 24) div 8;
+    if maxCols > SS_OUT_COLS then maxCols := SS_OUT_COLS; end if;
+
+    r := 0;
+    while (r < SecOutCount) and (r < maxRows) do
+        base := r * SS_OUT_COLS;
+        py := topY + 3 + (r * 16);
+        c := 0;
+        while (c < SecOutLen[r]) and (c < maxCols) do
+            ch := SecOutBuf[base + c];
+            if (ch >= 32) and (ch <= 126) then
+                FbDrawChar(wx + 12 + (c * 8), py, ch as Char, SS_TEXT_FG, $0009111F);
+            end if;
+            c := c + 1;
+        end while;
+        r := r + 1;
+    end while;
+end SecRenderOutputPanel;
+
+procedure SecRenderToolsTab(wx: Int32; wy: Int32; ww: Int32; wh: Int32) is
+var
+    tgt: CStr;
+    nIdx: Int32;
+    mKind: UInt8;
+    mCol: UInt32;
+    buf: array[32] of UInt8 := Default(array[32] of UInt8);
+    nLen: Int32;
+begin
+    SecDrawBtn(wx + 8, wy + 52, 48, 22, "Prev", SS_BORDER, SS_TEXT_FG, false);
+    SecDrawBtn(wx + 60, wy + 52, 48, 22, "Next", SS_BORDER, SS_TEXT_FG, false);
+
+    tgt := SecGetTargetCStr(SecTargetIdx);
+    FbDrawText(wx + 116, wy + 55, tgt, SS_CYAN, SS_BG);
+
+    nIdx := SecFindCStr(tgt);
+    if nIdx >= 0 then
+        mKind := VfsDetectMagic(nIdx);
+        nLen := 0;
+        while (tgt[nLen] <> '\0') and (nLen < 31) do
+            buf[nLen] := tgt[nLen] as UInt8;
+            nLen := nLen + 1;
+        end while;
+        if VfsIsExtMismatch(SubSpan(SpanFromArray(buf), 0, nLen), mKind) then
+            mCol := SS_RED;
+            FbDrawText(wx + 312, wy + 55, "MISMATCH!", mCol, SS_BG);
+        else
+            mCol := SS_GREEN;
+            FbDrawText(wx + 312, wy + 55, "MAGIC:", SS_TEXT_DIM, SS_BG);
+            FbDrawText(wx + 368, wy + 55, VfsMagicName(mKind), mCol, SS_BG);
+        end if;
+    else
+        FbDrawText(wx + 312, wy + 55, "MISSING", SS_AMBER, SS_BG);
+    end if;
+
+    SecDrawBtn(wx + 8, wy + 80, 98, 22, "Cutter GUI", SS_AMBER, SS_AMBER, false);
+    SecDrawBtn(wx + 110, wy + 80, 104, 22, "Cutter Info", SS_CYAN, SS_TEXT_FG, false);
+    SecDrawBtn(wx + 218, wy + 80, 72, 22, "Disasm", SS_PURPLE, SS_TEXT_FG, false);
+    SecDrawBtn(wx + 294, wy + 80, 86, 22, "Dbg Demo", SS_GREEN, SS_TEXT_FG, false);
+    SecDrawBtn(wx + 384, wy + 80, 100, 22, "File Magic", SS_BORDER, SS_TEXT_FG, false);
+
+    SecDrawBtn(wx + 8, wy + 106, 92, 22, "FW Status", SS_BORDER, SS_TEXT_FG, false);
+    SecDrawBtn(wx + 104, wy + 106, 80, 22, "AV Scan", SS_RED, SS_TEXT_FG, false);
+    SecDrawBtn(wx + 188, wy + 106, 86, 22, "DB Users", SS_BORDER, SS_TEXT_FG, false);
+    SecDrawBtn(wx + 278, wy + 106, 92, 22, "Clear Log", SS_BORDER, SS_TEXT_DIM, false);
+
+    SecRenderOutputPanel(wx, wy, ww, wh, 134);
+end SecRenderToolsTab;
+
+procedure SecRenderFirewallTab(wx: Int32; wy: Int32; ww: Int32; wh: Int32) is
+var
+    st: FwStats;
+    r: FwRule;
+    i: Int32;
+    rowY: Int32;
+    maxRows: Int32;
+    actCol: UInt32;
+begin
+    unsafe
+        FwGetStats(@st);
+    end unsafe;
+
+    FbDrawText(wx + 8, wy + 52, "FW:", SS_TEXT_DIM, SS_BG);
+    if st.enabled <> 0 then
+        FbDrawText(wx + 36, wy + 52, "ON ", SS_GREEN, SS_BG);
+    else
+        FbDrawText(wx + 36, wy + 52, "OFF", SS_RED, SS_BG);
+    end if;
+    FbDrawText(wx + 72, wy + 52, "Policy:", SS_TEXT_DIM, SS_BG);
+    if st.defaultDeny <> 0 then
+        FbDrawText(wx + 132, wy + 52, "DENY ", SS_RED, SS_BG);
+    else
+        FbDrawText(wx + 132, wy + 52, "ALLOW", SS_GREEN, SS_BG);
+    end if;
+    FbDrawText(wx + 184, wy + 52, "Rules:", SS_TEXT_DIM, SS_BG);
+    SecDrawDec(wx + 236, wy + 52, st.ruleCount as UInt64, SS_CYAN, SS_BG);
+    FbDrawText(wx + 268, wy + 52, "Allow:", SS_TEXT_DIM, SS_BG);
+    SecDrawDec(wx + 320, wy + 52, st.allowedPkts, SS_GREEN, SS_BG);
+    FbDrawText(wx + 380, wy + 52, "Drop:", SS_TEXT_DIM, SS_BG);
+    SecDrawDec(wx + 424, wy + 52, st.droppedPkts, SS_RED, SS_BG);
+
+    SecDrawBtn(wx + 8, wy + 76, 90, 22, "Toggle FW", SS_CYAN, SS_TEXT_FG, st.enabled <> 0);
+    SecDrawBtn(wx + 102, wy + 76, 68, 22, "Policy", SS_AMBER, SS_TEXT_FG, st.defaultDeny <> 0);
+    SecDrawBtn(wx + 174, wy + 76, 100, 22, "+Deny ICMP", SS_RED, SS_TEXT_FG, false);
+    SecDrawBtn(wx + 278, wy + 76, 100, 22, "+Deny HTTP", SS_RED, SS_TEXT_FG, false);
+    SecDrawBtn(wx + 382, wy + 76, 64, 22, "Clear", SS_BORDER, SS_TEXT_DIM, false);
+
+    FbFillRect(wx + 6, wy + 104, ww - 12, wh - 110, $0009111F);
+    FbDrawRectBorder(wx + 6, wy + 104, ww - 12, wh - 110, SS_BORDER);
+    FbDrawText(wx + 12, wy + 107, "#   DIR  PROTO  ACT    PORT  HITS", SS_TEXT_DIM, $0009111F);
+    FbFillRect(wx + 8, wy + 123, ww - 16, 1, SS_BORDER);
+
+    maxRows := (wh - 134) div 16;
+    if maxRows > FW_MAX_RULES then maxRows := FW_MAX_RULES; end if;
+
+    i := 0;
+    while (i < (st.ruleCount as Int32)) and (i < maxRows) do
+        unsafe
+            if FwGetRule(i, @r) then
+                rowY := wy + 126 + (i * 16);
+                SecDrawDec(wx + 12, rowY, i as UInt64, SS_TEXT_DIM, $0009111F);
+                if r.dir = FW_DIR_IN then FbDrawText(wx + 44, rowY, "IN ", SS_CYAN, $0009111F);
+                else if r.dir = FW_DIR_OUT then FbDrawText(wx + 44, rowY, "OUT", SS_PURPLE, $0009111F);
+                else if r.dir = FW_DIR_FWD then FbDrawText(wx + 44, rowY, "FWD", SS_GREEN, $0009111F);
+                else FbDrawText(wx + 44, rowY, "ANY", SS_TEXT_FG, $0009111F);
+                end if;
+                if r.proto = FW_PROTO_ICMP then FbDrawText(wx + 84, rowY, "ICMP", SS_AMBER, $0009111F);
+                else if r.proto = FW_PROTO_TCP then FbDrawText(wx + 84, rowY, "TCP ", SS_CYAN, $0009111F);
+                else if r.proto = FW_PROTO_UDP then FbDrawText(wx + 84, rowY, "UDP ", SS_PURPLE, $0009111F);
+                else FbDrawText(wx + 84, rowY, "ANY ", SS_TEXT_FG, $0009111F);
+                end if;
+                if r.action = FW_ACT_DENY then
+                    actCol := SS_RED;
+                    FbDrawText(wx + 140, rowY, "DENY ", actCol, $0009111F);
+                else
+                    actCol := SS_GREEN;
+                    FbDrawText(wx + 140, rowY, "ALLOW", actCol, $0009111F);
+                end if;
+                SecDrawDec(wx + 196, rowY, r.port as UInt64, SS_TEXT_FG, $0009111F);
+                SecDrawDec(wx + 244, rowY, r.hits as UInt64, SS_TEXT_DIM, $0009111F);
+            end if;
+        end unsafe;
+        i := i + 1;
+    end while;
+    if st.ruleCount = 0 then
+        FbDrawText(wx + 16, wy + 132, "No active rules. Click +Deny ICMP or +Deny HTTP.", SS_TEXT_DIM, $0009111F);
+    end if;
+end SecRenderFirewallTab;
+
+procedure SecRenderSnifferTab(wx: Int32; wy: Int32; ww: Int32; wh: Int32) is
+var
+    cnt: Int32;
+    maxRows: Int32;
+    startIdx: Int32;
+    row: Int32;
+    cap: FwPktCapture;
+    rowY: Int32;
+    pCol: UInt32;
+    cx: Int32;
+begin
+    cnt := FwGetCaptureCount();
+    FbDrawText(wx + 8, wy + 54, "Captured:", SS_TEXT_DIM, SS_BG);
+    SecDrawDec(wx + 84, wy + 54, cnt as UInt64, SS_CYAN, SS_BG);
+    FbDrawText(wx + 116, wy + 54, "/32 pkts", SS_TEXT_DIM, SS_BG);
+
+    SecDrawBtn(wx + 210, wy + 50, 76, 22, "Refresh", SS_CYAN, SS_TEXT_FG, false);
+    SecDrawBtn(wx + 290, wy + 50, 96, 22, "Clear Ring", SS_RED, SS_TEXT_FG, false);
+    SecDrawBtn(wx + 390, wy + 50, 84, 22, "Ping GW", SS_GREEN, SS_TEXT_FG, false);
+
+    FbFillRect(wx + 6, wy + 78, ww - 12, wh - 84, $0009111F);
+    FbDrawRectBorder(wx + 6, wy + 78, ww - 12, wh - 84, SS_BORDER);
+    FbDrawText(wx + 12, wy + 81, "DIR PROTO  SRC -> DST               TTL LEN", SS_TEXT_DIM, $0009111F);
+    FbFillRect(wx + 8, wy + 97, ww - 16, 1, SS_BORDER);
+
+    maxRows := (wh - 108) div 16;
+    if maxRows < 1 then maxRows := 1; end if;
+    startIdx := 0;
+    if cnt > maxRows then startIdx := cnt - maxRows; end if;
+
+    row := 0;
+    while (startIdx + row) < cnt do
+        unsafe
+            if FwGetCapture(startIdx + row, @cap) then
+                rowY := wy + 100 + (row * 16);
+                if cap.dir = FW_DIR_FWD then FbDrawText(wx + 12, rowY, "FWD", SS_GREEN, $0009111F);
+                else if cap.dir = FW_DIR_IN then FbDrawText(wx + 12, rowY, "IN ", SS_CYAN, $0009111F);
+                else FbDrawText(wx + 12, rowY, "OUT", SS_PURPLE, $0009111F);
+                end if;
+                if cap.proto = FW_PROTO_TCP then
+                    pCol := SS_CYAN;
+                    FbDrawText(wx + 44, rowY, "TCP ", pCol, $0009111F);
+                else if cap.proto = FW_PROTO_UDP then
+                    pCol := SS_PURPLE;
+                    FbDrawText(wx + 44, rowY, "UDP ", pCol, $0009111F);
+                else if cap.proto = FW_PROTO_ICMP then
+                    pCol := SS_AMBER;
+                    FbDrawText(wx + 44, rowY, "ICMP", pCol, $0009111F);
+                else
+                    pCol := SS_TEXT_DIM;
+                    FbDrawText(wx + 44, rowY, "OTH ", pCol, $0009111F);
+                end if;
+                cx := SecDrawIpv4(wx + 92, rowY, cap.srcIp0, cap.srcIp1, cap.srcIp2, cap.srcIp3, SS_TEXT_FG, $0009111F);
+                FbDrawText(cx, rowY, "->", SS_TEXT_DIM, $0009111F);
+                SecDrawIpv4(cx + 20, rowY, cap.dstIp0, cap.dstIp1, cap.dstIp2, cap.dstIp3, SS_TEXT_FG, $0009111F);
+                SecDrawDec(wx + 372, rowY, cap.ttl as UInt64, SS_TEXT_DIM, $0009111F);
+                SecDrawDec(wx + 408, rowY, cap.payloadLen as UInt64, SS_CYAN, $0009111F);
+            end if;
+        end unsafe;
+        row := row + 1;
+    end while;
+    if cnt = 0 then
+        FbDrawText(wx + 16, wy + 108, "Capture ring empty. Click 'Ping GW' or run portscan.", SS_TEXT_DIM, $0009111F);
+    end if;
+end SecRenderSnifferTab;
+
+procedure SecRenderPentestTab(wx: Int32; wy: Int32; ww: Int32; wh: Int32) is
+var
+    i: Int32;
+    bx: Int32;
+    bgCol: UInt32;
+    fgCol: UInt32;
+begin
+    SecDrawBtn(wx + 8, wy + 52, 92, 22, "127.0.0.1", SS_CYAN, SS_TEXT_FG, SecScanIp[0] = 127);
+    SecDrawBtn(wx + 104, wy + 52, 84, 22, "10.0.2.2", SS_AMBER, SS_TEXT_FG, (SecScanIp[0] = 10) and (SecScanIp[1] = 0));
+    SecDrawBtn(wx + 192, wy + 52, 106, 22, "10.10.20.10", SS_RED, SS_TEXT_FG, (SecScanIp[0] = 10) and (SecScanIp[1] = 10));
+    FbDrawText(wx + 308, wy + 55, "Tgt:", SS_TEXT_DIM, SS_BG);
+    SecDrawIpv4(wx + 344, wy + 55, SecScanIp[0], SecScanIp[1], SecScanIp[2], SecScanIp[3], SS_CYAN, SS_BG);
+
+    SecDrawBtn(wx + 8, wy + 80, 100, 22, "Scan Ports", SS_RED, SS_TEXT_FG, false);
+    SecDrawBtn(wx + 112, wy + 80, 108, 22, "ICMP TTL=64", SS_AMBER, SS_TEXT_FG, false);
+    SecDrawBtn(wx + 224, wy + 80, 78, 22, "SHA-256", SS_GREEN, SS_TEXT_FG, false);
+    SecDrawBtn(wx + 306, wy + 80, 88, 22, "ChaCha20", SS_PURPLE, SS_TEXT_FG, false);
+
+    // 8 port-scan status badges
+    for i := 0 to SS_SCAN_CNT - 1 do
+        bx := wx + 8 + (i * 62);
+        if not SecScanDone then
+            bgCol := SS_BTN_BG;
+            fgCol := SS_TEXT_DIM;
+        else if SecScanOpen[i] <> 0 then
+            bgCol := $0014532D;
+            fgCol := SS_GREEN;
+        else
+            bgCol := $003B1111;
+            fgCol := SS_RED;
+        end if;
+        FbFillRect(bx, wy + 108, 58, 20, bgCol);
+        FbDrawRectBorder(bx, wy + 108, 58, 20, SS_BORDER);
+        SecDrawDec(bx + 6, wy + 110, SecGetScanPort(i) as UInt64, fgCol, bgCol);
+    end for;
+
+    SecRenderOutputPanel(wx, wy, ww, wh, 134);
+end SecRenderPentestTab;
+
+procedure SecRenderSocTab(wx: Int32; wy: Int32; ww: Int32; wh: Int32) is
+begin
+    FbDrawText(wx + 8, wy + 52, "Role:", SS_TEXT_DIM, SS_BG);
+    FbDrawText(wx + 52, wy + 52, NetGetRoleName(), SS_CYAN, SS_BG);
+    FbDrawText(wx + 132, wy + 52, "NICs:", SS_TEXT_DIM, SS_BG);
+    SecDrawDec(wx + 176, wy + 52, E1000GetNicCount() as UInt64, SS_GREEN, SS_BG);
+    FbDrawText(wx + 204, wy + 52, "L3 Fwd:", SS_TEXT_DIM, SS_BG);
+    if NetIsForwarding() then
+        FbDrawText(wx + 264, wy + 52, "ON ", SS_GREEN, SS_BG);
+    else
+        FbDrawText(wx + 264, wy + 52, "OFF", SS_AMBER, SS_BG);
+    end if;
+    FbDrawText(wx + 304, wy + 52, "Fwd/Drp:", SS_TEXT_DIM, SS_BG);
+    SecDrawDec(wx + 372, wy + 52, NetGetFwdCount(), SS_CYAN, SS_BG);
+    FbDrawChar(wx + 408, wy + 52, '/', SS_TEXT_DIM, SS_BG);
+    SecDrawDec(wx + 420, wy + 52, NetGetFwdDropped(), SS_RED, SS_BG);
+
+    SecDrawBtn(wx + 8, wy + 78, 100, 22, "Toggle Fwd", SS_CYAN, SS_TEXT_FG, NetIsForwarding());
+    SecDrawBtn(wx + 112, wy + 78, 116, 22, "IDS Scan+Ban", SS_RED, SS_TEXT_FG, false);
+    SecDrawBtn(wx + 232, wy + 78, 92, 22, "Audit Sum", SS_AMBER, SS_TEXT_FG, false);
+    SecDrawBtn(wx + 328, wy + 78, 92, 22, "Audit Rep", SS_GREEN, SS_TEXT_FG, false);
+
+    SecDrawBtn(wx + 8, wy + 104, 84, 22, "Svc Boot", SS_GREEN, SS_TEXT_FG, false);
+    SecDrawBtn(wx + 96, wy + 104, 84, 22, "Svc List", SS_CYAN, SS_TEXT_FG, false);
+    SecDrawBtn(wx + 184, wy + 104, 84, 22, "Svc Logs", SS_BORDER, SS_TEXT_FG, false);
+    SecDrawBtn(wx + 272, wy + 104, 108, 22, "Svc StopAll", SS_RED, SS_TEXT_FG, false);
+
+    SecRenderOutputPanel(wx, wy, ww, wh, 132);
+end SecRenderSocTab;
+
+procedure SecSuiteRender(wx: Int32; wy: Int32; ww: Int32; wh: Int32; focused: Bool) is
+var
+    tabY: Int32;
+    tBorder: UInt32;
+begin
+    FbFillRect(wx + 1, wy + SS_TITLEBAR_H, ww - 2, wh - SS_TITLEBAR_H - 1, SS_BG);
+    tabY := wy + 24;
+    if focused then tBorder := SS_RED; else tBorder := SS_BORDER; end if;
+
+    FbFillRect(wx + 1, tabY, ww - 2, 24, SS_BAR_BG);
+    SecDrawBtn(wx + 6, tabY + 1, 98, 22, "1:Tools", tBorder, SS_TEXT_FG, SecTab = SECSUITE_TAB_TOOLS);
+    SecDrawBtn(wx + 106, tabY + 1, 98, 22, "2:Firewall", SS_CYAN, SS_TEXT_FG, SecTab = SECSUITE_TAB_FIREWALL);
+    SecDrawBtn(wx + 206, tabY + 1, 98, 22, "3:Sniffer", SS_AMBER, SS_TEXT_FG, SecTab = SECSUITE_TAB_SNIFFER);
+    SecDrawBtn(wx + 306, tabY + 1, 98, 22, "4:Pentest", SS_PURPLE, SS_TEXT_FG, SecTab = SECSUITE_TAB_PENTEST);
+    SecDrawBtn(wx + 406, tabY + 1, 98, 22, "5:SOC/IDS", SS_GREEN, SS_TEXT_FG, SecTab = SECSUITE_TAB_SOC);
+
+    if SecTab = SECSUITE_TAB_TOOLS then
+        SecRenderToolsTab(wx, wy, ww, wh);
+    else if SecTab = SECSUITE_TAB_FIREWALL then
+        SecRenderFirewallTab(wx, wy, ww, wh);
+    else if SecTab = SECSUITE_TAB_SNIFFER then
+        SecRenderSnifferTab(wx, wy, ww, wh);
+    else if SecTab = SECSUITE_TAB_PENTEST then
+        SecRenderPentestTab(wx, wy, ww, wh);
+    else
+        SecRenderSocTab(wx, wy, ww, wh);
+    end if;
+end SecSuiteRender;
+
+procedure SecRunPortScan is
+var
+    i: Int32;
+    p: UInt16;
+    res: Int32;
+    openCnt: Int32;
+begin
+    SecScanDone := true;
+    openCnt := 0;
+    SecOutClear();
+    SecOutPushCStr("Port scan complete (ports 22,23,25,80,110,443,2222,8080).");
+    for i := 0 to SS_SCAN_CNT - 1 do
+        p := SecGetScanPort(i);
+        res := TcpProbePort(SecScanIp[0], SecScanIp[1], SecScanIp[2], SecScanIp[3], p);
+        if res = 1 then
+            SecScanOpen[i] := 1;
+            openCnt := openCnt + 1;
+        else
+            SecScanOpen[i] := 0;
+        end if;
+    end for;
+    if openCnt > 0 then
+        SecOutPushCStr("Open port(s) detected! Green badges indicate OPEN.");
+    else
+        SecOutPushCStr("No open ports detected (all red = CLOSED/FILTERED).");
+    end if;
+end SecRunPortScan;
+
+function SecSuiteHandleClick(wx: Int32; wy: Int32; ww: Int32; wh: Int32; mx: Int32; my: Int32) return Int32 is
+var
+    tabY: Int32;
+    rtt: UInt64;
+    ok: Bool;
+begin
+    tabY := wy + 24;
+    if (ww < 100) or (wh < 100) then return SECSUITE_ACT_NONE; end if;
+
+    // Top tabs
+    if (my >= tabY + 1) and (my < tabY + 23) then
+        if SecHit(mx, my, wx + 6, tabY + 1, 98, 22) then SecTab := SECSUITE_TAB_TOOLS; return SECSUITE_ACT_NONE; end if;
+        if SecHit(mx, my, wx + 106, tabY + 1, 98, 22) then SecTab := SECSUITE_TAB_FIREWALL; return SECSUITE_ACT_NONE; end if;
+        if SecHit(mx, my, wx + 206, tabY + 1, 98, 22) then SecTab := SECSUITE_TAB_SNIFFER; return SECSUITE_ACT_NONE; end if;
+        if SecHit(mx, my, wx + 306, tabY + 1, 98, 22) then SecTab := SECSUITE_TAB_PENTEST; return SECSUITE_ACT_NONE; end if;
+        if SecHit(mx, my, wx + 406, tabY + 1, 98, 22) then SecTab := SECSUITE_TAB_SOC; return SECSUITE_ACT_NONE; end if;
+    end if;
+
+    if SecTab = SECSUITE_TAB_TOOLS then
+        if SecHit(mx, my, wx + 8, wy + 52, 48, 22) then
+            SecTargetIdx := (SecTargetIdx + SS_TARGET_CNT - 1) mod SS_TARGET_CNT;
+        else if SecHit(mx, my, wx + 60, wy + 52, 48, 22) then
+            SecTargetIdx := (SecTargetIdx + 1) mod SS_TARGET_CNT;
+        else if SecHit(mx, my, wx + 8, wy + 80, 98, 22) then
+            SecSetPendingCmdWithCStr("cutter --gui ", SecGetTargetCStr(SecTargetIdx));
+            return SECSUITE_ACT_RUN_CMD;
+        else if SecHit(mx, my, wx + 110, wy + 80, 104, 22) then
+            SecSetPendingCmdWithCStr("cutter info ", SecGetTargetCStr(SecTargetIdx));
+            return SECSUITE_ACT_RUN_CMD;
+        else if SecHit(mx, my, wx + 218, wy + 80, 72, 22) then
+            SecSetPendingCmdWithCStr("cutter disasm ", SecGetTargetCStr(SecTargetIdx));
+            return SECSUITE_ACT_RUN_CMD;
+        else if SecHit(mx, my, wx + 294, wy + 80, 86, 22) then
+            SecSetPendingCStr("dbg --demo");
+            return SECSUITE_ACT_RUN_CMD;
+        else if SecHit(mx, my, wx + 384, wy + 80, 100, 22) then
+            SecSetPendingCmdWithCStr("file ", SecGetTargetCStr(SecTargetIdx));
+            return SECSUITE_ACT_RUN_CMD;
+        else if SecHit(mx, my, wx + 8, wy + 106, 92, 22) then
+            SecSetPendingCStr("fw status");
+            return SECSUITE_ACT_RUN_CMD;
+        else if SecHit(mx, my, wx + 104, wy + 106, 80, 22) then
+            SecSetPendingCStr("spkg -Ss av");
+            return SECSUITE_ACT_RUN_CMD;
+        else if SecHit(mx, my, wx + 188, wy + 106, 86, 22) then
+            SecSetPendingCStr("db users");
+            return SECSUITE_ACT_RUN_CMD;
+        else if SecHit(mx, my, wx + 278, wy + 106, 92, 22) then
+            SecOutClear();
+        end if;
+    else if SecTab = SECSUITE_TAB_FIREWALL then
+        if SecHit(mx, my, wx + 8, wy + 76, 90, 22) then
+            FwSetEnabled(not FwIsEnabled());
+        else if SecHit(mx, my, wx + 102, wy + 76, 68, 22) then
+            FwSetDefaultDeny(not FwIsDefaultDeny());
+        else if SecHit(mx, my, wx + 174, wy + 76, 100, 22) then
+            FwAddRule(FW_DIR_ANY, FW_PROTO_ICMP, FW_ACT_DENY, 0, 0, 0, 0, 0);
+        else if SecHit(mx, my, wx + 278, wy + 76, 100, 22) then
+            FwAddRule(FW_DIR_ANY, FW_PROTO_TCP, FW_ACT_DENY, 0, 0, 0, 0, 80);
+        else if SecHit(mx, my, wx + 382, wy + 76, 64, 22) then
+            FwClearRules();
+        end if;
+    else if SecTab = SECSUITE_TAB_SNIFFER then
+        if SecHit(mx, my, wx + 290, wy + 50, 96, 22) then
+            FwClearCaptures();
+        else if SecHit(mx, my, wx + 390, wy + 50, 84, 22) then
+            if NetIsReady() then
+                rtt := 0;
+                unsafe
+                    NetPingTtl(10, 0, 2, 2, 1, 64, @rtt);
+                end unsafe;
+            end if;
+        end if;
+    else if SecTab = SECSUITE_TAB_PENTEST then
+        if SecHit(mx, my, wx + 8, wy + 52, 92, 22) then
+            SecScanIp[0] := 127; SecScanIp[1] := 0; SecScanIp[2] := 0; SecScanIp[3] := 1;
+            SecScanDone := false;
+        else if SecHit(mx, my, wx + 104, wy + 52, 84, 22) then
+            SecScanIp[0] := 10; SecScanIp[1] := 0; SecScanIp[2] := 2; SecScanIp[3] := 2;
+            SecScanDone := false;
+        else if SecHit(mx, my, wx + 192, wy + 52, 106, 22) then
+            SecScanIp[0] := 10; SecScanIp[1] := 10; SecScanIp[2] := 20; SecScanIp[3] := 10;
+            SecScanDone := false;
+        else if SecHit(mx, my, wx + 8, wy + 80, 100, 22) then
+            SecRunPortScan();
+        else if SecHit(mx, my, wx + 112, wy + 80, 108, 22) then
+            SecOutClear();
+            if NetIsReady() then
+                rtt := 0;
+                unsafe
+                    ok := NetPingTtl(SecScanIp[0], SecScanIp[1], SecScanIp[2], SecScanIp[3], 1, 64, @rtt);
+                end unsafe;
+                if ok then SecOutPushCStr("ICMP Echo Reply received (TTL=64).");
+                else SecOutPushCStr("ICMP Echo timed out or blocked by firewall.");
+                end if;
+            else
+                SecOutPushCStr("Network interface not ready.");
+            end if;
+        else if SecHit(mx, my, wx + 224, wy + 80, 78, 22) then
+            SecSetPendingCStr("shash sha256 safira");
+            return SECSUITE_ACT_RUN_CMD;
+        else if SecHit(mx, my, wx + 306, wy + 80, 88, 22) then
+            SecSetPendingCStr("shash chacha20 safira");
+            return SECSUITE_ACT_RUN_CMD;
+        end if;
+    else if SecTab = SECSUITE_TAB_SOC then
+        if SecHit(mx, my, wx + 8, wy + 78, 100, 22) then
+            NetSetForwarding(not NetIsForwarding());
+        else if SecHit(mx, my, wx + 112, wy + 78, 116, 22) then
+            SecSetPendingCStr("ids --scan --ban");
+            return SECSUITE_ACT_RUN_CMD;
+        else if SecHit(mx, my, wx + 232, wy + 78, 92, 22) then
+            SecSetPendingCStr("audit summary");
+            return SECSUITE_ACT_RUN_CMD;
+        else if SecHit(mx, my, wx + 328, wy + 78, 92, 22) then
+            SecSetPendingCStr("audit report");
+            return SECSUITE_ACT_RUN_CMD;
+        else if SecHit(mx, my, wx + 8, wy + 104, 84, 22) then
+            SecSetPendingCStr("svcctl boot");
+            return SECSUITE_ACT_RUN_CMD;
+        else if SecHit(mx, my, wx + 96, wy + 104, 84, 22) then
+            SecSetPendingCStr("svcctl list");
+            return SECSUITE_ACT_RUN_CMD;
+        else if SecHit(mx, my, wx + 184, wy + 104, 84, 22) then
+            SecSetPendingCStr("svcctl logs");
+            return SECSUITE_ACT_RUN_CMD;
+        else if SecHit(mx, my, wx + 272, wy + 104, 108, 22) then
+            SecSetPendingCStr("svcctl stop-all");
+            return SECSUITE_ACT_RUN_CMD;
+        end if;
+    end if;
+
+    return SECSUITE_ACT_NONE;
+end SecSuiteHandleClick;
+
+function SecSuiteHandleKey(ch: Char) return Int32 is
+var
+    code: UInt8;
+begin
+    code := ch as UInt8;
+    if code = 49 then SecTab := SECSUITE_TAB_TOOLS;
+    else if code = 50 then SecTab := SECSUITE_TAB_FIREWALL;
+    else if code = 51 then SecTab := SECSUITE_TAB_SNIFFER;
+    else if code = 52 then SecTab := SECSUITE_TAB_PENTEST;
+    else if code = 53 then SecTab := SECSUITE_TAB_SOC;
+    end if;
+    return SECSUITE_ACT_NONE;
+end SecSuiteHandleKey;
+
+end secsuite.

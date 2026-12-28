@@ -108,12 +108,14 @@ int32_t VfsRegisterWritableFile(DelSafeSpan_UInt8 nameSpan, uintptr_t size, int3
 void VfsSetWritableBackend(DelSafeCFn_P4_DED78E1C createHandler, DelSafeCFn_P1_D28C2F06 removeHandler, DelSafeCFn_P4_400F366A readHandler, DelSafeCFn_P4_400F366A writeHandler);
 void VfsSetHierarchyBackend(DelSafeCFn_P2_5867960C mkdirHandler, DelSafeCFn_P3_94CB94FC renameHandler);
 int32_t VfsRegisterDir(DelSafeSpan_UInt8 nameSpan, int32_t backendId);
+int32_t VfsRegisterSystemDir(DelSafeSpan_UInt8 nameSpan);
 int32_t VfsGetNodeCount(void);
 uint8_t VfsGetNodeType(int32_t idx);
 bool VfsIsDir(int32_t idx);
 uintptr_t VfsGetNodeSize(int32_t idx);
 int32_t VfsGetNodeName(int32_t idx, DelSafeSpan_UInt8 outBuf);
 bool VfsIsWritable(int32_t nodeIdx);
+int32_t VfsFindExactBySpan(DelSafeSpan_UInt8 nameSpan);
 int32_t VfsFindBySpan(DelSafeSpan_UInt8 nameSpan);
 uintptr_t VfsRead(int32_t nodeIdx, uintptr_t offset, uint8_t* dst, uintptr_t maxLen);
 uintptr_t VfsWrite(int32_t nodeIdx, uintptr_t offset, uint8_t* src, uintptr_t len);

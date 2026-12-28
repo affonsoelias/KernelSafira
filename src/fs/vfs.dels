@@ -71,12 +71,14 @@ procedure VfsSetHierarchyBackend(
     renameHandler: extern c function(backendId: Int32; newNamePtr: ^UInt8; newNameLen: Int32) return Bool
 );
 function VfsRegisterDir(nameSpan: Span<UInt8>; backendId: Int32) return Int32;
+function VfsRegisterSystemDir(nameSpan: Span<UInt8>) return Int32;
 function VfsGetNodeCount return Int32;
 function VfsGetNodeType(idx: Int32) return UInt8;
 function VfsIsDir(idx: Int32) return Bool;
 function VfsGetNodeSize(idx: Int32) return USize;
 function VfsGetNodeName(idx: Int32; outBuf: Span<UInt8>) return Int32;
 function VfsIsWritable(nodeIdx: Int32) return Bool;
+function VfsFindExactBySpan(nameSpan: Span<UInt8>) return Int32;
 function VfsFindBySpan(nameSpan: Span<UInt8>) return Int32;
 function VfsRead(nodeIdx: Int32; offset: USize; dst: ^UInt8; maxLen: USize) return USize;
 function VfsWrite(nodeIdx: Int32; offset: USize; src: ^UInt8; len: USize) return USize;
@@ -255,6 +257,47 @@ begin
     return idx;
 end VfsRegisterDir;
 
+function VfsRegisterSystemDir(nameSpan: Span<UInt8>) return Int32 is
+var
+    existing: Int32;
+    idx: Int32;
+    nLen: Int32;
+    i: Int32;
+begin
+    existing := VfsFindExactBySpan(nameSpan);
+    if existing >= 0 then
+        return existing;
+    end if;
+    if VfsCount >= VFS_MAX_NODES then
+        return -1;
+    end if;
+    nLen := nameSpan.len as Int32;
+    if (nLen <= 0) or (nLen >= VFS_NAME_MAX) then
+        return -1;
+    end if;
+
+    idx := VfsCount;
+    VfsCount := VfsCount + 1;
+
+    VfsNodes[idx].used := true;
+    VfsNodes[idx].nodeType := VFS_TYPE_DIR;
+    VfsNodes[idx].nameLen := nLen as UInt16;
+    VfsNodes[idx].backendId := -1;
+    VfsNodes[idx].size := 0;
+    VfsNodes[idx].ops.readFn := nil;
+    // System mount points are read-only (cannot be removed via rm/trash)
+    VfsNodes[idx].ops.writeFn := nil;
+
+    for i := 0 to VFS_NAME_MAX - 1 do
+        if i < nLen then
+            VfsNodes[idx].name[i] := nameSpan[i];
+        else
+            VfsNodes[idx].name[i] := 0;
+        end if;
+    end for;
+    return idx;
+end VfsRegisterSystemDir;
+
 function VfsGetNodeType(idx: Int32) return UInt8 is
 begin
     if (idx < 0) or (idx >= VfsCount) or (not VfsNodes[idx].used) then
@@ -310,7 +353,7 @@ begin
     return nLen;
 end VfsGetNodeName;
 
-function VfsFindBySpan(nameSpan: Span<UInt8>) return Int32 is
+function VfsFindExactBySpan(nameSpan: Span<UInt8>) return Int32 is
 var
     targetLen: Int32;
     i: Int32;
@@ -338,6 +381,61 @@ begin
     end for;
 
     return -1;
+end VfsFindExactBySpan;
+
+function VfsFindWithPrefix(prefix: CStr; nameSpan: Span<UInt8>) return Int32 is
+var
+    buf: array[64] of UInt8 := Default(array[64] of UInt8);
+    pLen: Int32;
+    nLen: Int32;
+    i: Int32;
+begin
+    pLen := 0;
+    while prefix[pLen] <> '\0' do
+        pLen := pLen + 1;
+    end while;
+    nLen := nameSpan.len as Int32;
+    if (nLen <= 0) or ((pLen + nLen) >= VFS_NAME_MAX) then
+        return -1;
+    end if;
+    for i := 0 to pLen - 1 do
+        buf[i] := prefix[i] as UInt8;
+    end for;
+    for i := 0 to nLen - 1 do
+        buf[pLen + i] := nameSpan[i];
+    end for;
+    return VfsFindExactBySpan(SubSpan(SpanFromArray(buf), 0, pLen + nLen));
+end VfsFindWithPrefix;
+
+function VfsFindBySpan(nameSpan: Span<UInt8>) return Int32 is
+var
+    idx: Int32;
+    nLen: Int32;
+    i: Int32;
+begin
+    idx := VfsFindExactBySpan(nameSpan);
+    if idx >= 0 then
+        return idx;
+    end if;
+
+    nLen := nameSpan.len as Int32;
+    if (nLen <= 0) or (nLen > 56) then
+        return -1;
+    end if;
+    // Search-path lookup applies only to bare filenames (no '/')
+    for i := 0 to nLen - 1 do
+        if nameSpan[i] = 47 then
+            return -1;
+        end if;
+    end for;
+
+    idx := VfsFindWithPrefix("bin/", nameSpan);
+    if idx >= 0 then return idx; end if;
+    idx := VfsFindWithPrefix("etc/", nameSpan);
+    if idx >= 0 then return idx; end if;
+    idx := VfsFindWithPrefix("src/", nameSpan);
+    if idx >= 0 then return idx; end if;
+    return VfsFindWithPrefix("media/", nameSpan);
 end VfsFindBySpan;
 
 function VfsRead(nodeIdx: Int32; offset: USize; dst: ^UInt8; maxLen: USize) return USize is
@@ -395,7 +493,7 @@ begin
         return -1;
     end if;
 
-    existing := VfsFindBySpan(nameSpan);
+    existing := VfsFindExactBySpan(nameSpan);
     if existing >= 0 then
         wr := VfsNodes[existing].ops.writeFn;
         if wr = nil then
@@ -437,6 +535,7 @@ end VfsCreateAndWrite;
 
 function VfsCreateDir(nameSpan: Span<UInt8>) return Int32 is
 var
+    existing: Int32;
     nLen: Int32;
     i: Int32;
     nameBuf: array[64] of UInt8 := Default(array[64] of UInt8);
@@ -447,7 +546,11 @@ begin
     if (nLen <= 0) or (nLen >= 48) then
         return -1;
     end if;
-    if VfsFindBySpan(nameSpan) >= 0 then
+    existing := VfsFindExactBySpan(nameSpan);
+    if existing >= 0 then
+        if VfsIsDir(existing) then
+            return existing;
+        end if;
         return -1;
     end if;
     mk := VfsMkdirFn;
@@ -478,11 +581,11 @@ begin
     if (newLen <= 0) or (newLen >= 48) then
         return false;
     end if;
-    idx := VfsFindBySpan(oldSpan);
+    idx := VfsFindExactBySpan(oldSpan);
     if (idx < 0) or (VfsNodes[idx].ops.writeFn = nil) then
         return false;
     end if;
-    if VfsFindBySpan(newSpan) >= 0 then
+    if VfsFindExactBySpan(newSpan) >= 0 then
         return false;
     end if;
     rn := VfsRenameFn;
@@ -517,7 +620,7 @@ var
     matched: Bool;
     rem: extern c function(backendId: Int32) return Bool;
 begin
-    idx := VfsFindBySpan(nameSpan);
+    idx := VfsFindExactBySpan(nameSpan);
     if idx < 0 then
         return false;
     end if;
@@ -683,7 +786,7 @@ var
     b: UInt8;
     existingTrash: Int32;
 begin
-    idx := VfsFindBySpan(nameSpan);
+    idx := VfsFindExactBySpan(nameSpan);
     if (idx < 0) or (not VfsIsWritable(idx)) then
         return false;
     end if;
@@ -716,7 +819,7 @@ begin
     end if;
 
     trashDirLen := VfsFillCStr(SpanFromArray(trashDirBuf), "trash");
-    if VfsFindBySpan(SubSpan(SpanFromArray(trashDirBuf), 0, trashDirLen)) < 0 then
+    if VfsFindExactBySpan(SubSpan(SpanFromArray(trashDirBuf), 0, trashDirLen)) < 0 then
         if VfsCreateDir(SubSpan(SpanFromArray(trashDirBuf), 0, trashDirLen)) < 0 then
             return false;
         end if;

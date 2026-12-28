@@ -126,7 +126,7 @@ var
     ShellCapBuf: array[4096] of UInt8;
     ShellCapLen: Int32;
     ShellGuiCapActive: Bool;
-    ShellGuiCapBuf: array[4096] of UInt8;
+    ShellGuiCapBuf: array[8192] of UInt8;
     ShellGuiCapLen: Int32;
     ShellPipeInActive: Bool;
     ShellPipeInBuf: array[4096] of UInt8;
@@ -147,7 +147,7 @@ end ShellCapAppendByte;
 
 procedure ShellGuiCapAppendByte(b: UInt8) is
 begin
-    if (b <> 13) and (ShellGuiCapLen < 4096) then
+    if (b <> 13) and (ShellGuiCapLen < 8192) then
         ShellGuiCapBuf[ShellGuiCapLen] := b;
         ShellGuiCapLen := ShellGuiCapLen + 1;
     end if;
@@ -476,68 +476,68 @@ end ShellMatchCommandId;
 
 procedure ShellCmdHelp is
 begin
-    ShellWriteBothLn("Available commands in Kernel Safira:");
-    ShellWriteBothLn("  help       - List supported commands");
-    ShellWriteBothLn("  mem        - Show PMM, Heap, and VMM (4 KB) statistics");
-    ShellWriteBothLn("  tasks      - Show active tasks and Scheduler counters");
-    ShellWriteBothLn("  uptime     - Show elapsed time and PIT ticks (100 Hz)");
-    ShellWriteBothLn("  ls         - List files mounted in VFS/InitRD");
-    ShellWriteBothLn("  cat <file> - Display the contents of a file in VFS (supports | pipe)");
-    ShellWriteBothLn("  pwd        - Print current working directory");
-    ShellWriteBothLn("  cd <dir>   - Change working directory");
-    ShellWriteBothLn("  mkdir <d>  - Create a directory on persistent SafiraFS v2");
-    ShellWriteBothLn("  mv <a> <b> - Rename or move a file/directory on SafiraFS v2");
-    ShellWriteBothLn("  wc [file]  - Count lines, words, and bytes (supports | pipe and > file)");
-    ShellWriteBothLn("  user       - Run demo task in Ring 3 via int 0x80");
-    ShellWriteBothLn("  exec <elf> [args] - Load and execute an ELF64 binary in Ring 3");
-    ShellWriteBothLn("  execbg <elf> [a]  - Spawn an ELF64 binary in the background (Ring 3)");
-    ShellWriteBothLn("  edit <file>       - Open a file in the full-screen Ring 3 editor");
-    ShellWriteBothLn("  compile <s> [out] - Compile DelSafe v0.7.0 source to ELF64 or .sobj");
-    ShellWriteBothLn("  sasm <s> [out]    - Assemble Intel x86_64 .s to ELF64 or .sobj");
-    ShellWriteBothLn("  slink <o...> <e>  - Link .sobj object files into a Ring 3 ELF64");
-    ShellWriteBothLn("  beep [hz] [ms]    - Play a PC Speaker tone (0 silences, default 440 120)");
-    ShellWriteBothLn("  play <file.wav>   - Play a PCM .wav file via Intel AC97 DMA (or 'play stop')");
-    ShellWriteBothLn("  fw [cmd]          - Kernel firewall (status/on/off/clear/deny-icmp/deny-http)");
-    ShellWriteBothLn("  spkg <flags> [p]  - pacman-style pkg mgr (-Sy/-Ss/-S/-Q/-Qi/-V/-R)");
-    ShellWriteBothLn("  svcctl <cmd> [n]  - Service manager (list/status/start/stop/restart/logs/boot/tick/stop-all)");
-    ShellWriteBothLn("  cutter <cmd> <f>  - Mini Cutter (info/hex/strings/disasm/patch/--gui)");
-    ShellWriteBothLn("  dbg <elf> [args]  - Mini Debugger (INT 3 #BP, single-step, regs, peek)");
-    ShellWriteBothLn("  snc <-l p|ip p m> - Minimalist Netcat TCP client/server");
-    ShellWriteBothLn("  sniffer [mode]    - Packet sniffer (dump | summary | clear)");
-    ShellWriteBothLn("  portscan <ip> a b - TCP port scanner (range a..b)");
-    ShellWriteBothLn("  pktcraft <ip> ttl - Custom-TTL ICMP Echo packet crafter");
-    ShellWriteBothLn("  shash <cmd> ...   - Applied crypto (sha256/file/salt/xor/chacha20)");
-    ShellWriteBothLn("  db <cmd> ...      - SafiraFS v2 database (users & messages, plain|sha256)");
-    ShellWriteBothLn("  httpd [--lab]     - Target HTTP/1.0 server daemon (port 80)");
-    ShellWriteBothLn("  maild             - Cleartext SMTP (25) / POP3 (110) mail daemon");
-    ShellWriteBothLn("  honeypot          - Decoy Telnet (23) / fake SSH (2222) honeypot");
-    ShellWriteBothLn("  ids [--scan|--ban]- Blue Team Mini IDS / Fail2Ban (AC97 + firewall ban)");
-    ShellWriteBothLn("  audit [mode]      - SOC log aggregator (summary | dump | report)");
-    ShellWriteBothLn("  router [cmd]      - Dual-NIC L3 IPv4 router (status | on | off | run)");
-    ShellWriteBothLn("  assoc [cmd]       - File extension registry (list|set <ext> <app>|save|reset)");
-    ShellWriteBothLn("  open <file>       - Open file using its default association in sys/assoc.db");
-    ShellWriteBothLn("  file <path>       - Inspect real magic bytes and flag extension mismatches");
-    ShellWriteBothLn("  write <f> <txt> - Create or overwrite a file on persistent DiskFS");
-    ShellWriteBothLn("  rm <file>  - Remove a file from persistent DiskFS");
-    ShellWriteBothLn("  lspci      - List enumerated PCI devices (Bus 0)");
-    ShellWriteBothLn("  virtio     - Display VirtIO-Blk DMA, AHCI probe, and FPU/SSE status");
-    ShellWriteBothLn("  netinfo    - Display E1000 NIC MAC, IP, Gateway, and TX/RX stats");
-    ShellWriteBothLn("  ping <ip>         - Send 3 ICMP Echo requests (default: 10.0.2.2)");
-    ShellWriteBothLn("  nslookup <host>   - Resolve a domain name via DNS (10.0.2.3)");
-    ShellWriteBothLn("  httpget <h> [p]   - Fetch an HTTP/1.0 response via TCP port 80");
-    ShellWriteBothLn("  cpuinfo    - Display ACPI, Local APIC/IOAPIC, and SMP status");
-    ShellWriteBothLn("  stress     - Run 2 SMP worker tasks across online CPU cores");
-    ShellWriteBothLn("  fbinfo     - Display BGA linear framebuffer and font status");
-    ShellWriteBothLn("  gui        - Launch Safira v6.1 Desktop (Assoc, Cyber Range, SOC, Cutter)");
-    ShellWriteBothLn("  date       - Show current CMOS RTC date and time (UTC offset)");
-    ShellWriteBothLn("  cal [m] [y]- Print a Gregorian calendar month (default: current month)");
-    ShellWriteBothLn("  tz [off]   - View or set UTC timezone offset (-12..+14)");
-    ShellWriteBothLn("  mouse      - Display PS/2 mouse position, buttons, and packet count");
-    ShellWriteBothLn("  clear      - Clear the console");
-    ShellWriteBothLn("  test       - Run live PMM + Heap self-check");
-    ShellWriteBothLn("  reboot     - Reboot the machine via the 8042 controller");
-    ShellWriteBothLn("  shutdown   - Power off the machine via ACPI S5 (alias: poweroff)");
-    ShellWriteBothLn("  [Keys]     PageUp/PageDown (Shift+Up/Down) = scroll | Up/Down = history");
+    ShellWriteBothLn("Available commands in Kernel Safira (v6.3):");
+    ShellWriteBothLn("  help               - List supported commands");
+    ShellWriteBothLn("  mem                - Show PMM, Heap, and VMM stats");
+    ShellWriteBothLn("  tasks              - Show active tasks and scheduler");
+    ShellWriteBothLn("  uptime             - Show uptime and PIT ticks (100 Hz)");
+    ShellWriteBothLn("  ls                 - List files in current VFS directory");
+    ShellWriteBothLn("  cat <file>         - Print VFS file (supports | pipe)");
+    ShellWriteBothLn("  pwd                - Print current working directory");
+    ShellWriteBothLn("  cd <dir>           - Change working directory");
+    ShellWriteBothLn("  mkdir <dir>        - Create directory on SafiraFS v2");
+    ShellWriteBothLn("  mv <old> <new>     - Rename/move file or dir");
+    ShellWriteBothLn("  wc [file]          - Count lines, words, and bytes");
+    ShellWriteBothLn("  write <f> <txt>    - Create/overwrite file on DiskFS");
+    ShellWriteBothLn("  rm <file>          - Remove writable file on DiskFS");
+    ShellWriteBothLn("  assoc [cmd]        - Extension registry (list|set|save)");
+    ShellWriteBothLn("  open <file>        - Open file via sys/assoc.db");
+    ShellWriteBothLn("  file <path>        - Inspect magic bytes & mismatch");
+    ShellWriteBothLn("  user               - Run Ring 3 int 0x80 demo");
+    ShellWriteBothLn("  exec <elf> [args]  - Run ELF64 binary in Ring 3");
+    ShellWriteBothLn("  execbg <elf> [a]   - Spawn ELF64 binary in background");
+    ShellWriteBothLn("  edit <file>        - Open file in Ring 3 editor");
+    ShellWriteBothLn("  compile <s> [out]  - Compile DelSafe to ELF64/.sobj");
+    ShellWriteBothLn("  sasm <s> [out]     - Assemble Intel x86_64 .s");
+    ShellWriteBothLn("  slink <o...> <e>   - Link .sobj objects to ELF64");
+    ShellWriteBothLn("  beep [hz] [ms]     - Play PC Speaker tone (0=stop)");
+    ShellWriteBothLn("  play <file.wav>    - Play PCM .wav via AC97 (or stop)");
+    ShellWriteBothLn("  fw [cmd]           - Firewall (status|on|off|clear|deny)");
+    ShellWriteBothLn("  spkg <flg> [pkg]   - Pkg mgr (-Sy/-Ss/-S/-Q/-Qi/-V/-R)");
+    ShellWriteBothLn("  svcctl <cmd> [n]   - Services (list|start|stop|boot|logs)");
+    ShellWriteBothLn("  cutter <cmd> <f>   - ELF64 inspector/disasm/patch/--gui");
+    ShellWriteBothLn("  dbg <elf> [args]   - Debugger (INT 3, step, regs, peek)");
+    ShellWriteBothLn("  snc <-l p|ip p m>  - Minimalist Netcat TCP client/server");
+    ShellWriteBothLn("  sniffer [mode]     - Packet sniffer (dump|summary|clear)");
+    ShellWriteBothLn("  portscan <ip> a b  - TCP port scanner (range a..b)");
+    ShellWriteBothLn("  pktcraft <ip> ttl  - Custom-TTL ICMP Echo crafter");
+    ShellWriteBothLn("  shash <cmd> ...    - Crypto (sha256/file/salt/xor/chacha)");
+    ShellWriteBothLn("  db <cmd> ...       - DB (users & msgs, plain|sha256)");
+    ShellWriteBothLn("  httpd [--lab]      - HTTP/1.0 target server (port 80)");
+    ShellWriteBothLn("  maild              - SMTP (25) / POP3 (110) daemon");
+    ShellWriteBothLn("  honeypot           - Decoy Telnet (23) / SSH (2222)");
+    ShellWriteBothLn("  ids [--scan|--ban] - Mini IDS / Fail2Ban (AC97 + ban)");
+    ShellWriteBothLn("  audit [mode]       - SOC logs (summary|dump|report)");
+    ShellWriteBothLn("  router [cmd]       - L3 IPv4 router (status|on|off|run)");
+    ShellWriteBothLn("  lspci              - List PCI Bus 0 devices");
+    ShellWriteBothLn("  virtio             - VirtIO-Blk DMA, AHCI & FPU status");
+    ShellWriteBothLn("  netinfo            - E1000 NICs, MAC, IP, GW & TX/RX");
+    ShellWriteBothLn("  ping [ip]          - Send 3 ICMP Echo (def: 10.0.2.2)");
+    ShellWriteBothLn("  nslookup <host>    - Resolve domain via DNS (10.0.2.3)");
+    ShellWriteBothLn("  httpget <h> [p]    - Fetch HTTP/1.0 page (port 80)");
+    ShellWriteBothLn("  cpuinfo            - ACPI, APIC/IOAPIC & SMP status");
+    ShellWriteBothLn("  stress             - Run 2 SMP worker tasks");
+    ShellWriteBothLn("  fbinfo             - BGA framebuffer & font status");
+    ShellWriteBothLn("  gui                - Launch Safira v6.3 Desktop");
+    ShellWriteBothLn("  date               - Show CMOS RTC date and time");
+    ShellWriteBothLn("  cal [m] [y]        - Print Gregorian calendar month");
+    ShellWriteBothLn("  tz [off]           - Get/set UTC offset (-12..+14)");
+    ShellWriteBothLn("  mouse              - PS/2 mouse pos, btns & packets");
+    ShellWriteBothLn("  clear              - Clear console");
+    ShellWriteBothLn("  test               - Live PMM + Heap self-check");
+    ShellWriteBothLn("  reboot             - Reboot via 8042 controller");
+    ShellWriteBothLn("  shutdown           - Power off via ACPI S5 (poweroff)");
+    ShellWriteBothLn("  [Keys] PgUp/PgDn (Shift+Up/Dn)=scroll | Up/Dn=history");
 end ShellCmdHelp;
 
 procedure ShellCmdMem is
@@ -1508,19 +1508,19 @@ end ShellCmdFw;
 
 procedure ShellCmdSpkg(argSpan: Span<UInt8>) is
 var
-    elfBuf: array[16] of UInt8 := Default(array[16] of UInt8);
+    elfBuf: array[24] of UInt8 := Default(array[24] of UInt8);
     ccBuf: array[16] of UInt8 := Default(array[16] of UInt8);
-    ccArgs: array[32] of UInt8 := Default(array[32] of UInt8);
+    ccArgs: array[40] of UInt8 := Default(array[40] of UInt8);
     eLen: Int32;
     cLen: Int32;
     aLen: Int32;
     tid: Int32;
     guard: Int32;
 begin
-    eLen := ShellLoadTestSpan(SpanFromArray(elfBuf), "spkg.elf");
+    eLen := ShellLoadTestSpan(SpanFromArray(elfBuf), "bin/spkg.elf");
     if VfsFindBySpan(SubSpan(SpanFromArray(elfBuf), 0, eLen)) < 0 then
         cLen := ShellLoadTestSpan(SpanFromArray(ccBuf), "delscc.elf");
-        aLen := ShellLoadTestSpan(SpanFromArray(ccArgs), "spkg.dels spkg.elf");
+        aLen := ShellLoadTestSpan(SpanFromArray(ccArgs), "spkg.dels bin/spkg.elf");
         tid := Elf64SpawnFromVfsWithArgs(
             SubSpan(SpanFromArray(ccBuf), 0, cLen),
             SubSpan(SpanFromArray(ccArgs), 0, aLen)
@@ -1559,9 +1559,9 @@ var
     tLen: Int32;
     tokBuf: array[16] of UInt8 := Default(array[16] of UInt8);
     tokLen: Int32;
-    elfBuf: array[16] of UInt8 := Default(array[16] of UInt8);
+    elfBuf: array[24] of UInt8 := Default(array[24] of UInt8);
     ccBuf: array[16] of UInt8 := Default(array[16] of UInt8);
-    ccArgs: array[40] of UInt8 := Default(array[40] of UInt8);
+    ccArgs: array[48] of UInt8 := Default(array[48] of UInt8);
     runArgsBuf: array[64] of UInt8 := Default(array[64] of UInt8);
     eLen: Int32;
     cLen: Int32;
@@ -1599,11 +1599,11 @@ begin
     end if;
 
     if isDaemonCmd then
-        eLen := ShellLoadTestSpan(SpanFromArray(elfBuf), "safirad.elf");
-        aLen := ShellLoadTestSpan(SpanFromArray(ccArgs), "safirad.dels safirad.elf");
+        eLen := ShellLoadTestSpan(SpanFromArray(elfBuf), "bin/safirad.elf");
+        aLen := ShellLoadTestSpan(SpanFromArray(ccArgs), "safirad.dels bin/safirad.elf");
     else
-        eLen := ShellLoadTestSpan(SpanFromArray(elfBuf), "svcctl.elf");
-        aLen := ShellLoadTestSpan(SpanFromArray(ccArgs), "svcctl.dels svcctl.elf");
+        eLen := ShellLoadTestSpan(SpanFromArray(elfBuf), "bin/svcctl.elf");
+        aLen := ShellLoadTestSpan(SpanFromArray(ccArgs), "svcctl.dels bin/svcctl.elf");
         rLen := tLen;
         if rLen > 63 then rLen := 63; end if;
         i := 0;
@@ -1653,9 +1653,9 @@ end ShellCmdSvcctl;
 procedure ShellCmdCutter(argSpan: Span<UInt8>) is
 var
     trimmed: Span<UInt8>;
-    elfBuf: array[16] of UInt8 := Default(array[16] of UInt8);
+    elfBuf: array[24] of UInt8 := Default(array[24] of UInt8);
     ccBuf: array[16] of UInt8 := Default(array[16] of UInt8);
-    ccArgs: array[32] of UInt8 := Default(array[32] of UInt8);
+    ccArgs: array[40] of UInt8 := Default(array[40] of UInt8);
     eLen: Int32;
     cLen: Int32;
     aLen: Int32;
@@ -1668,10 +1668,10 @@ begin
         return;
     end if;
 
-    eLen := ShellLoadTestSpan(SpanFromArray(elfBuf), "cutter.elf");
+    eLen := ShellLoadTestSpan(SpanFromArray(elfBuf), "bin/cutter.elf");
     if VfsFindBySpan(SubSpan(SpanFromArray(elfBuf), 0, eLen)) < 0 then
         cLen := ShellLoadTestSpan(SpanFromArray(ccBuf), "delscc.elf");
-        aLen := ShellLoadTestSpan(SpanFromArray(ccArgs), "cutter.dels cutter.elf");
+        aLen := ShellLoadTestSpan(SpanFromArray(ccArgs), "cutter.dels bin/cutter.elf");
         tid := Elf64SpawnFromVfsWithArgs(
             SubSpan(SpanFromArray(ccBuf), 0, cLen),
             SubSpan(SpanFromArray(ccArgs), 0, aLen)
@@ -1697,9 +1697,9 @@ begin
         ShellWriteBothLn("[CUTTER] Failed to launch cutter.elf.");
         return;
     end if;
-    guard := 0;
-    while (SchedGetTaskState(tid) <> TASK_FINISHED) and (guard < 4000) do
-        HaltCpu(); guard := guard + 1;
+    while SchedGetTaskState(tid) <> TASK_FINISHED do
+        TaskYield();
+        HaltCpu();
     end while;
     SchedReapTask(tid);
 end ShellCmdCutter;
@@ -1707,9 +1707,9 @@ end ShellCmdCutter;
 procedure ShellCmdDbg(argSpan: Span<UInt8>) is
 var
     trimmed: Span<UInt8>;
-    elfBuf: array[16] of UInt8 := Default(array[16] of UInt8);
+    elfBuf: array[24] of UInt8 := Default(array[24] of UInt8);
     ccBuf: array[16] of UInt8 := Default(array[16] of UInt8);
-    ccArgs: array[40] of UInt8 := Default(array[40] of UInt8);
+    ccArgs: array[48] of UInt8 := Default(array[48] of UInt8);
     eLen: Int32;
     cLen: Int32;
     aLen: Int32;
@@ -1722,10 +1722,10 @@ begin
         return;
     end if;
 
-    eLen := ShellLoadTestSpan(SpanFromArray(elfBuf), "safira_dbg.elf");
+    eLen := ShellLoadTestSpan(SpanFromArray(elfBuf), "bin/dbg.elf");
     if VfsFindBySpan(SubSpan(SpanFromArray(elfBuf), 0, eLen)) < 0 then
         cLen := ShellLoadTestSpan(SpanFromArray(ccBuf), "delscc.elf");
-        aLen := ShellLoadTestSpan(SpanFromArray(ccArgs), "safira_dbg.dels safira_dbg.elf");
+        aLen := ShellLoadTestSpan(SpanFromArray(ccArgs), "safira_dbg.dels bin/dbg.elf");
         tid := Elf64SpawnFromVfsWithArgs(
             SubSpan(SpanFromArray(ccBuf), 0, cLen),
             SubSpan(SpanFromArray(ccArgs), 0, aLen)
@@ -1760,9 +1760,9 @@ end ShellCmdDbg;
 
 procedure ShellRunNativeElf(srcFile: CStr; elfFile: CStr; argSpan: Span<UInt8>) is
 var
-    elfBuf: array[24] of UInt8 := Default(array[24] of UInt8);
+    elfBuf: array[32] of UInt8 := Default(array[32] of UInt8);
     ccBuf: array[16] of UInt8 := Default(array[16] of UInt8);
-    ccArgs: array[48] of UInt8 := Default(array[48] of UInt8);
+    ccArgs: array[64] of UInt8 := Default(array[64] of UInt8);
     eLen: Int32;
     cLen: Int32;
     aLen: Int32;
@@ -1774,12 +1774,12 @@ begin
     if VfsFindBySpan(SubSpan(SpanFromArray(elfBuf), 0, eLen)) < 0 then
         cLen := ShellLoadTestSpan(SpanFromArray(ccBuf), "delscc.elf");
         aLen := 0; i := 0;
-        while (srcFile[i] <> '\0') and (aLen < 46) do
+        while (srcFile[i] <> '\0') and (aLen < 62) do
             ccArgs[aLen] := srcFile[i] as UInt8; aLen := aLen + 1; i := i + 1;
         end while;
         ccArgs[aLen] := 32; aLen := aLen + 1;
         i := 0;
-        while (elfFile[i] <> '\0') and (aLen < 47) do
+        while (elfFile[i] <> '\0') and (aLen < 63) do
             ccArgs[aLen] := elfFile[i] as UInt8; aLen := aLen + 1; i := i + 1;
         end while;
         tid := Elf64SpawnFromVfsWithArgs(SubSpan(SpanFromArray(ccBuf), 0, cLen), SubSpan(SpanFromArray(ccArgs), 0, aLen));
@@ -2828,7 +2828,11 @@ begin
         return true;
     else if cmdId = CMD_FW then
         argSpan := ShellArgsAfterFirstToken(trimmed);
-        ShellCmdFw(argSpan);
+        if ShellSpanEqualsCStr(ShellTrimSpan(argSpan), "--gui") then
+            ShellRunNativeElf("safira_fw.dels", "bin/fw.elf", ShellTrimSpan(argSpan));
+        else
+            ShellCmdFw(argSpan);
+        end if;
         return true;
     else if cmdId = CMD_SPKG then
         argSpan := ShellArgsAfterFirstToken(trimmed);
@@ -2848,47 +2852,47 @@ begin
         return true;
     else if cmdId = CMD_SNC then
         argSpan := ShellArgsAfterFirstToken(trimmed);
-        ShellRunNativeElf("snc.dels", "snc.elf", argSpan);
+        ShellRunNativeElf("snc.dels", "bin/snc.elf", argSpan);
         return true;
     else if cmdId = CMD_SNIFFER then
         argSpan := ShellArgsAfterFirstToken(trimmed);
-        ShellRunNativeElf("sniffer.dels", "sniffer.elf", argSpan);
+        ShellRunNativeElf("sniffer.dels", "bin/sniffer.elf", argSpan);
         return true;
     else if cmdId = CMD_PORTSCAN then
         argSpan := ShellArgsAfterFirstToken(trimmed);
-        ShellRunNativeElf("portscan.dels", "portscan.elf", argSpan);
+        ShellRunNativeElf("portscan.dels", "bin/portscan.elf", argSpan);
         return true;
     else if cmdId = CMD_PKTCRAFT then
         argSpan := ShellArgsAfterFirstToken(trimmed);
-        ShellRunNativeElf("pktcraft.dels", "pktcraft.elf", argSpan);
+        ShellRunNativeElf("pktcraft.dels", "bin/pktcraft.elf", argSpan);
         return true;
     else if cmdId = CMD_SHASH then
         argSpan := ShellArgsAfterFirstToken(trimmed);
-        ShellRunNativeElf("shash.dels", "shash.elf", argSpan);
+        ShellRunNativeElf("shash.dels", "bin/shash.elf", argSpan);
         return true;
     else if cmdId = CMD_DB then
         argSpan := ShellArgsAfterFirstToken(trimmed);
-        ShellRunNativeElf("safira_db.dels", "safira_db.elf", argSpan);
+        ShellRunNativeElf("safira_db.dels", "bin/safira_db.elf", argSpan);
         return true;
     else if cmdId = CMD_HTTPD then
         argSpan := ShellArgsAfterFirstToken(trimmed);
-        ShellRunNativeElf("safira_httpd.dels", "safira_httpd.elf", argSpan);
+        ShellRunNativeElf("safira_httpd.dels", "bin/safira_httpd.elf", argSpan);
         return true;
     else if cmdId = CMD_MAILD then
         argSpan := ShellArgsAfterFirstToken(trimmed);
-        ShellRunNativeElf("safira_maild.dels", "safira_maild.elf", argSpan);
+        ShellRunNativeElf("safira_maild.dels", "bin/safira_maild.elf", argSpan);
         return true;
     else if cmdId = CMD_HONEYPOT then
         argSpan := ShellArgsAfterFirstToken(trimmed);
-        ShellRunNativeElf("honeypot.dels", "honeypot.elf", argSpan);
+        ShellRunNativeElf("honeypot.dels", "bin/honeypot.elf", argSpan);
         return true;
     else if cmdId = CMD_IDS then
         argSpan := ShellArgsAfterFirstToken(trimmed);
-        ShellRunNativeElf("safira_ids.dels", "safira_ids.elf", argSpan);
+        ShellRunNativeElf("safira_ids.dels", "bin/safira_ids.elf", argSpan);
         return true;
     else if cmdId = CMD_AUDIT then
         argSpan := ShellArgsAfterFirstToken(trimmed);
-        ShellRunNativeElf("safira_audit.dels", "safira_audit.elf", argSpan);
+        ShellRunNativeElf("safira_audit.dels", "bin/safira_audit.elf", argSpan);
         return true;
     else if cmdId = CMD_ROUTER then
         argSpan := ShellArgsAfterFirstToken(trimmed);
@@ -3070,7 +3074,7 @@ begin
     ShellGuiCapLen := 0;
     ShellGuiCapActive := true;
     unsafe
-        SyscallSetCaptureTarget(AddrOf(@ShellGuiCapBuf[0]), AddrOf(@ShellGuiCapLen), 4096);
+        SyscallSetCaptureTarget(AddrOf(@ShellGuiCapBuf[0]), AddrOf(@ShellGuiCapLen), 8192);
     end unsafe;
 
     ShellExecuteLine(SubSpan(SpanFromArray(cmdBuf), 0, nCmd));

@@ -120,6 +120,7 @@ $delsModules = @(
     (Join-Path $SrcDir "gui\browser.dels"),
     (Join-Path $SrcDir "gui\imgview.dels"),
     (Join-Path $SrcDir "gui\player.dels"),
+    (Join-Path $SrcDir "gui\secsuite.dels"),
     (Join-Path $SrcDir "gui\wm.dels"),
     (Join-Path $SrcDir "shell\shell.dels"),
     (Join-Path $SrcDir "kernel.dels")
@@ -149,7 +150,7 @@ if ($Backend -eq "pascal") {
     if ($LASTEXITCODE -ne 0) { throw "Failed to compile system.pas" }
 
     # 5. Compile DelSafe-generated Pascal units in dependency order
-    Write-Host "[4/6] Compiling generated Pascal units (ports, spinlock, serial, gdt, pic, pit, speaker, rtc, keyboard, mouse, pci, ata, multiboot, pmm, heap, vmm, virtio, ac97, acpi, apic, fb, console, e1000, firewall, net, dns, tcp, vfs, tarfs, diskfs, sched, pipe, elf64, syscall, idt, clipboard, files, ide, settings, calendar, calc, taskmgr, notes, browser, imgview, player, wm, shell, kernel)..." -ForegroundColor Yellow
+    Write-Host "[4/6] Compiling generated Pascal units (ports, spinlock, serial, gdt, pic, pit, speaker, rtc, keyboard, mouse, pci, ata, multiboot, pmm, heap, vmm, virtio, ac97, acpi, apic, fb, console, e1000, firewall, net, dns, tcp, vfs, tarfs, diskfs, sched, pipe, elf64, syscall, idt, clipboard, files, ide, settings, calendar, calc, taskmgr, notes, browser, imgview, player, secsuite, wm, shell, kernel)..." -ForegroundColor Yellow
     $genUnits = @(
         (Join-Path $GenDir "ports.pas"),
         (Join-Path $GenDir "spinlock.pas"),
@@ -197,6 +198,7 @@ if ($Backend -eq "pascal") {
         (Join-Path $GenDir "browser.pas"),
         (Join-Path $GenDir "imgview.pas"),
         (Join-Path $GenDir "player.pas"),
+        (Join-Path $GenDir "secsuite.pas"),
         (Join-Path $GenDir "wm.pas"),
         (Join-Path $GenDir "shell.pas"),
         (Join-Path $GenDir "kernel.pas")
@@ -215,6 +217,7 @@ if ($Backend -eq "pascal") {
         (Join-Path $BuildDir "shell.o"),
         (Join-Path $BuildDir "wm.o"),
         (Join-Path $BuildDir "player.o"),
+        (Join-Path $BuildDir "secsuite.o"),
         (Join-Path $BuildDir "imgview.o"),
         (Join-Path $BuildDir "browser.o"),
         (Join-Path $BuildDir "notes.o"),
@@ -304,8 +307,8 @@ if ($Backend -eq "pascal") {
     }
 
     # 5. Compile generated C units into ELF64 objects
-    Write-Host "[4/6] Compiling generated C99 units (ports, spinlock, serial, gdt, pic, pit, speaker, rtc, keyboard, mouse, pci, ata, multiboot, pmm, heap, vmm, virtio, ac97, acpi, apic, fb, console, e1000, firewall, net, dns, tcp, vfs, tarfs, diskfs, sched, pipe, elf64, syscall, idt, clipboard, files, ide, settings, calendar, calc, taskmgr, notes, browser, imgview, player, wm, shell, kernel)..." -ForegroundColor Yellow
-    $cModules = @("ports", "spinlock", "serial", "gdt", "pic", "pit", "speaker", "rtc", "keyboard", "mouse", "pci", "ata", "multiboot", "pmm", "heap", "vmm", "virtio", "ac97", "acpi", "apic", "fb", "console", "e1000", "firewall", "net", "dns", "tcp", "vfs", "tarfs", "diskfs", "sched", "pipe", "elf64", "syscall", "idt", "clipboard", "files", "ide", "settings", "calendar", "calc", "taskmgr", "notes", "browser", "imgview", "player", "wm", "shell", "kernel")
+    Write-Host "[4/6] Compiling generated C99 units (ports, spinlock, serial, gdt, pic, pit, speaker, rtc, keyboard, mouse, pci, ata, multiboot, pmm, heap, vmm, virtio, ac97, acpi, apic, fb, console, e1000, firewall, net, dns, tcp, vfs, tarfs, diskfs, sched, pipe, elf64, syscall, idt, clipboard, files, ide, settings, calendar, calc, taskmgr, notes, browser, imgview, player, secsuite, wm, shell, kernel)..." -ForegroundColor Yellow
+    $cModules = @("ports", "spinlock", "serial", "gdt", "pic", "pit", "speaker", "rtc", "keyboard", "mouse", "pci", "ata", "multiboot", "pmm", "heap", "vmm", "virtio", "ac97", "acpi", "apic", "fb", "console", "e1000", "firewall", "net", "dns", "tcp", "vfs", "tarfs", "diskfs", "sched", "pipe", "elf64", "syscall", "idt", "clipboard", "files", "ide", "settings", "calendar", "calc", "taskmgr", "notes", "browser", "imgview", "player", "secsuite", "wm", "shell", "kernel")
     foreach ($m in $cModules) {
         $srcC = Join-Path $GenCDir "$m.c"
         $outObj = Join-Path $BuildDir "$m.o"
@@ -322,6 +325,7 @@ if ($Backend -eq "pascal") {
         (Join-Path $BuildDir "shell.o"),
         (Join-Path $BuildDir "wm.o"),
         (Join-Path $BuildDir "player.o"),
+        (Join-Path $BuildDir "secsuite.o"),
         (Join-Path $BuildDir "imgview.o"),
         (Join-Path $BuildDir "browser.o"),
         (Join-Path $BuildDir "notes.o"),
@@ -504,15 +508,26 @@ $InitrdDir = Join-Path $ProjectDir "initrd"
 $InitrdTar = Join-Path $BuildDir "initrd.tar"
 if (Test-Path $InitrdDir) {
     $tarStream = New-Object System.IO.MemoryStream
-    $initrdFiles = @()
-    $initrdFiles += Get-ChildItem -Path $InitrdDir -File | Sort-Object Name
-    foreach ($ue in $UserElfs) {
-        $initrdFiles += $ue
+    $initrdEntries = @()
+    foreach ($f in (Get-ChildItem -Path $InitrdDir -File | Sort-Object Name)) {
+        $ext = $f.Extension.ToLowerInvariant()
+        if ($ext -eq ".dels" -or $ext -eq ".s") {
+            $arcName = "src/$($f.Name)"
+        } elseif ($ext -eq ".bmp" -or $ext -eq ".ppm" -or $ext -eq ".wav" -or $ext -eq ".mel") {
+            $arcName = "media/$($f.Name)"
+        } else {
+            $arcName = "etc/$($f.Name)"
+        }
+        $initrdEntries += [PSCustomObject]@{ ArcName = $arcName; FullName = $f.FullName }
     }
-    foreach ($f in $initrdFiles) {
-        $data = [System.IO.File]::ReadAllBytes($f.FullName)
+    foreach ($ue in $UserElfs) {
+        $initrdEntries += [PSCustomObject]@{ ArcName = "bin/$($ue.Name)"; FullName = $ue.FullName }
+    }
+    $initrdEntries = $initrdEntries | Sort-Object ArcName
+    foreach ($ent in $initrdEntries) {
+        $data = [System.IO.File]::ReadAllBytes($ent.FullName)
         $hdr = New-Object byte[] 512
-        $nameBytes = [System.Text.Encoding]::ASCII.GetBytes($f.Name)
+        $nameBytes = [System.Text.Encoding]::ASCII.GetBytes($ent.ArcName)
         $nameLen = [Math]::Min($nameBytes.Length, 99)
         [Array]::Copy($nameBytes, 0, $hdr, 0, $nameLen)
 

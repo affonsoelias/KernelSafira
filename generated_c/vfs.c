@@ -40,6 +40,7 @@ static DelSafeCFn_P4_400F366A VfsBackendWriteFn;
 static DelSafeCFn_P2_5867960C VfsMkdirFn;
 static DelSafeCFn_P3_94CB94FC VfsRenameFn;
 
+static int32_t VfsFindWithPrefix(const char* prefix, DelSafeSpan_UInt8 nameSpan);
 static bool VfsSpanEqualsCStr(DelSafeSpan_UInt8 sp, const char* lit);
 static bool VfsSpanStartsWithCStr(DelSafeSpan_UInt8 sp, const char* lit);
 static bool VfsNodeStartsWithCStr(int32_t idx, const char* lit);
@@ -104,7 +105,7 @@ int32_t VfsRegisterWritableFile(DelSafeSpan_UInt8 nameSpan, uintptr_t size, int3
     VfsNodes[idx].ops.writeFn = writeHandler;
     for (i = 0; i <= (VFS_NAME_MAX - 1); i++) {
         if ((i < nLen)) {
-            VfsNodes[idx].name[i] = (*DelSafeSpanAt_UInt8(nameSpan, (size_t)(i), "vfs", 181));
+            VfsNodes[idx].name[i] = (*DelSafeSpanAt_UInt8(nameSpan, (size_t)(i), "vfs", 183));
         } else {
             VfsNodes[idx].name[i] = 0;
         }
@@ -148,7 +149,44 @@ int32_t VfsRegisterDir(DelSafeSpan_UInt8 nameSpan, int32_t backendId) {
     VfsNodes[idx].ops.writeFn = VfsBackendWriteFn;
     for (i = 0; i <= (VFS_NAME_MAX - 1); i++) {
         if ((i < nLen)) {
-            VfsNodes[idx].name[i] = (*DelSafeSpanAt_UInt8(nameSpan, (size_t)(i), "vfs", 250));
+            VfsNodes[idx].name[i] = (*DelSafeSpanAt_UInt8(nameSpan, (size_t)(i), "vfs", 252));
+        } else {
+            VfsNodes[idx].name[i] = 0;
+        }
+    }
+    return idx;
+    return result;
+}
+
+int32_t VfsRegisterSystemDir(DelSafeSpan_UInt8 nameSpan) {
+    int32_t result = {0};
+    int32_t existing;
+    int32_t idx;
+    int32_t nLen;
+    int32_t i;
+    existing = VfsFindExactBySpan(nameSpan);
+    if ((existing >= 0)) {
+        return existing;
+    }
+    if ((VfsCount >= VFS_MAX_NODES)) {
+        return (-1);
+    }
+    nLen = ((int32_t)(nameSpan.len));
+    if (((nLen <= 0) || (nLen >= VFS_NAME_MAX))) {
+        return (-1);
+    }
+    idx = VfsCount;
+    VfsCount = (VfsCount + 1);
+    VfsNodes[idx].used = true;
+    VfsNodes[idx].nodeType = VFS_TYPE_DIR;
+    VfsNodes[idx].nameLen = ((uint16_t)(nLen));
+    VfsNodes[idx].backendId = (-1);
+    VfsNodes[idx].size = 0;
+    VfsNodes[idx].ops.readFn = NULL;
+    VfsNodes[idx].ops.writeFn = NULL;
+    for (i = 0; i <= (VFS_NAME_MAX - 1); i++) {
+        if ((i < nLen)) {
+            VfsNodes[idx].name[i] = (*DelSafeSpanAt_UInt8(nameSpan, (size_t)(i), "vfs", 293));
         } else {
             VfsNodes[idx].name[i] = 0;
         }
@@ -199,7 +237,7 @@ int32_t VfsGetNodeName(int32_t idx, DelSafeSpan_UInt8 outBuf) {
         nLen = ((int32_t)(outBuf.len));
     }
     for (i = 0; i <= (nLen - 1); i++) {
-        (*DelSafeSpanAt_UInt8(outBuf, (size_t)(i), "vfs", 307)) = VfsNodes[idx].name[i];
+        (*DelSafeSpanAt_UInt8(outBuf, (size_t)(i), "vfs", 350)) = VfsNodes[idx].name[i];
     }
     return nLen;
     return result;
@@ -214,7 +252,7 @@ bool VfsIsWritable(int32_t nodeIdx) {
     return result;
 }
 
-int32_t VfsFindBySpan(DelSafeSpan_UInt8 nameSpan) {
+int32_t VfsFindExactBySpan(DelSafeSpan_UInt8 nameSpan) {
     int32_t result = {0};
     int32_t targetLen;
     int32_t i;
@@ -228,7 +266,7 @@ int32_t VfsFindBySpan(DelSafeSpan_UInt8 nameSpan) {
         if ((VfsNodes[i].used && (((int32_t)(VfsNodes[i].nameLen)) == targetLen))) {
             matched = true;
             for (j = 0; j <= (targetLen - 1); j++) {
-                if ((VfsNodes[i].name[j] != (*DelSafeSpanAt_UInt8(nameSpan, (size_t)(j), "vfs", 329)))) {
+                if ((VfsNodes[i].name[j] != (*DelSafeSpanAt_UInt8(nameSpan, (size_t)(j), "vfs", 372)))) {
                     matched = false;
                     break;
                 }
@@ -239,6 +277,40 @@ int32_t VfsFindBySpan(DelSafeSpan_UInt8 nameSpan) {
         }
     }
     return (-1);
+    return result;
+}
+
+int32_t VfsFindBySpan(DelSafeSpan_UInt8 nameSpan) {
+    int32_t result = {0};
+    int32_t idx;
+    int32_t nLen;
+    int32_t i;
+    idx = VfsFindExactBySpan(nameSpan);
+    if ((idx >= 0)) {
+        return idx;
+    }
+    nLen = ((int32_t)(nameSpan.len));
+    if (((nLen <= 0) || (nLen > 56))) {
+        return (-1);
+    }
+    for (i = 0; i <= (nLen - 1); i++) {
+        if (((*DelSafeSpanAt_UInt8(nameSpan, (size_t)(i), "vfs", 427)) == 47)) {
+            return (-1);
+        }
+    }
+    idx = VfsFindWithPrefix("bin/", nameSpan);
+    if ((idx >= 0)) {
+        return idx;
+    }
+    idx = VfsFindWithPrefix("etc/", nameSpan);
+    if ((idx >= 0)) {
+        return idx;
+    }
+    idx = VfsFindWithPrefix("src/", nameSpan);
+    if ((idx >= 0)) {
+        return idx;
+    }
+    return VfsFindWithPrefix("media/", nameSpan);
     return result;
 }
 
@@ -295,7 +367,7 @@ int32_t VfsCreateAndWrite(DelSafeSpan_UInt8 nameSpan, uint8_t* src, uintptr_t le
     if (((nLen <= 0) || (nLen >= 48))) {
         return (-1);
     }
-    existing = VfsFindBySpan(nameSpan);
+    existing = VfsFindExactBySpan(nameSpan);
     if ((existing >= 0)) {
         wr = VfsNodes[existing].ops.writeFn;
         if ((wr == NULL)) {
@@ -313,7 +385,7 @@ int32_t VfsCreateAndWrite(DelSafeSpan_UInt8 nameSpan, uint8_t* src, uintptr_t le
         return (-1);
     }
     for (i = 0; i <= (nLen - 1); i++) {
-        nameBuf[i] = (*DelSafeSpanAt_UInt8(nameSpan, (size_t)(i), "vfs", 419));
+        nameBuf[i] = (*DelSafeSpanAt_UInt8(nameSpan, (size_t)(i), "vfs", 517));
     }
     // unsafe block
     {
@@ -322,12 +394,13 @@ int32_t VfsCreateAndWrite(DelSafeSpan_UInt8 nameSpan, uint8_t* src, uintptr_t le
     if ((backendId < 0)) {
         return (-1);
     }
-    return VfsRegisterWritableFile(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((nameBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(nLen), "vfs", 430), len, backendId, VfsBackendReadFn, VfsBackendWriteFn);
+    return VfsRegisterWritableFile(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((nameBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(nLen), "vfs", 528), len, backendId, VfsBackendReadFn, VfsBackendWriteFn);
     return result;
 }
 
 int32_t VfsCreateDir(DelSafeSpan_UInt8 nameSpan) {
     int32_t result = {0};
+    int32_t existing;
     int32_t nLen;
     int32_t i;
     uint8_t nameBuf[64] = {0};
@@ -337,7 +410,11 @@ int32_t VfsCreateDir(DelSafeSpan_UInt8 nameSpan) {
     if (((nLen <= 0) || (nLen >= 48))) {
         return (-1);
     }
-    if ((VfsFindBySpan(nameSpan) >= 0)) {
+    existing = VfsFindExactBySpan(nameSpan);
+    if ((existing >= 0)) {
+        if (VfsIsDir(existing)) {
+            return existing;
+        }
         return (-1);
     }
     mk = VfsMkdirFn;
@@ -345,7 +422,7 @@ int32_t VfsCreateDir(DelSafeSpan_UInt8 nameSpan) {
         return (-1);
     }
     for (i = 0; i <= (nLen - 1); i++) {
-        nameBuf[i] = (*DelSafeSpanAt_UInt8(nameSpan, (size_t)(i), "vfs", 458));
+        nameBuf[i] = (*DelSafeSpanAt_UInt8(nameSpan, (size_t)(i), "vfs", 561));
     }
     // unsafe block
     {
@@ -354,7 +431,7 @@ int32_t VfsCreateDir(DelSafeSpan_UInt8 nameSpan) {
     if ((backendId < 0)) {
         return (-1);
     }
-    return VfsRegisterDir(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((nameBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(nLen), "vfs", 466), backendId);
+    return VfsRegisterDir(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((nameBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(nLen), "vfs", 569), backendId);
     return result;
 }
 
@@ -369,11 +446,11 @@ bool VfsRename(DelSafeSpan_UInt8 oldSpan, DelSafeSpan_UInt8 newSpan) {
     if (((newLen <= 0) || (newLen >= 48))) {
         return false;
     }
-    idx = VfsFindBySpan(oldSpan);
+    idx = VfsFindExactBySpan(oldSpan);
     if (((idx < 0) || (VfsNodes[idx].ops.writeFn == NULL))) {
         return false;
     }
-    if ((VfsFindBySpan(newSpan) >= 0)) {
+    if ((VfsFindExactBySpan(newSpan) >= 0)) {
         return false;
     }
     rn = VfsRenameFn;
@@ -381,7 +458,7 @@ bool VfsRename(DelSafeSpan_UInt8 oldSpan, DelSafeSpan_UInt8 newSpan) {
         return false;
     }
     for (i = 0; i <= (newLen - 1); i++) {
-        nameBuf[i] = (*DelSafeSpanAt_UInt8(newSpan, (size_t)(i), "vfs", 493));
+        nameBuf[i] = (*DelSafeSpanAt_UInt8(newSpan, (size_t)(i), "vfs", 596));
     }
     // unsafe block
     {
@@ -409,7 +486,7 @@ bool VfsRemoveBySpan(DelSafeSpan_UInt8 nameSpan) {
     int32_t dirLen;
     bool matched;
     DelSafeCFn_P1_D28C2F06 rem;
-    idx = VfsFindBySpan(nameSpan);
+    idx = VfsFindExactBySpan(nameSpan);
     if ((idx < 0)) {
         return false;
     }
@@ -475,7 +552,7 @@ bool VfsMoveToTrash(DelSafeSpan_UInt8 nameSpan) {
     int32_t dstLen;
     uint8_t b;
     int32_t existingTrash;
-    idx = VfsFindBySpan(nameSpan);
+    idx = VfsFindExactBySpan(nameSpan);
     if (((idx < 0) || (!VfsIsWritable(idx)))) {
         return false;
     }
@@ -492,7 +569,7 @@ bool VfsMoveToTrash(DelSafeSpan_UInt8 nameSpan) {
                 if ((VfsNodes[k].name[nLen] == 47)) {
                     matched = true;
                     for (j = 0; j <= (nLen - 1); j++) {
-                        if ((VfsNodes[k].name[j] != (*DelSafeSpanAt_UInt8(nameSpan, (size_t)(j), "vfs", 705)))) {
+                        if ((VfsNodes[k].name[j] != (*DelSafeSpanAt_UInt8(nameSpan, (size_t)(j), "vfs", 808)))) {
                             matched = false;
                             break;
                         }
@@ -505,14 +582,14 @@ bool VfsMoveToTrash(DelSafeSpan_UInt8 nameSpan) {
         }
     }
     trashDirLen = VfsFillCStr(((DelSafeSpan_UInt8){ &((trashDirBuf)[0]), (size_t)16 }), "trash");
-    if ((VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((trashDirBuf)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(trashDirLen), "vfs", 719)) < 0)) {
-        if ((VfsCreateDir(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((trashDirBuf)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(trashDirLen), "vfs", 720)) < 0)) {
+    if ((VfsFindExactBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((trashDirBuf)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(trashDirLen), "vfs", 822)) < 0)) {
+        if ((VfsCreateDir(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((trashDirBuf)[0]), (size_t)16 }), (int64_t)(0), (int64_t)(trashDirLen), "vfs", 823)) < 0)) {
             return false;
         }
     }
     dstLen = VfsFillCStr(((DelSafeSpan_UInt8){ &((dstBuf)[0]), (size_t)64 }), "trash/");
     for (k = 0; k <= (nLen - 1); k++) {
-        b = (*DelSafeSpanAt_UInt8(nameSpan, (size_t)(k), "vfs", 727));
+        b = (*DelSafeSpanAt_UInt8(nameSpan, (size_t)(k), "vfs", 830));
         if ((b == 47)) {
             dstBuf[dstLen] = 126;
         } else {
@@ -520,13 +597,13 @@ bool VfsMoveToTrash(DelSafeSpan_UInt8 nameSpan) {
         }
         dstLen = (dstLen + 1);
     }
-    existingTrash = VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((dstBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(dstLen), "vfs", 736));
+    existingTrash = VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((dstBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(dstLen), "vfs", 839));
     if ((existingTrash >= 0)) {
-        if ((!VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((dstBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(dstLen), "vfs", 738)))) {
+        if ((!VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((dstBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(dstLen), "vfs", 841)))) {
             return false;
         }
     }
-    return VfsRename(nameSpan, DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((dstBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(dstLen), "vfs", 743));
+    return VfsRename(nameSpan, DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((dstBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(dstLen), "vfs", 846));
     return result;
 }
 
@@ -548,7 +625,7 @@ bool VfsRestoreFromTrash(DelSafeSpan_UInt8 trashNameSpan) {
     origLen = 0;
     lastSlash = (-1);
     for (i = 6; i <= (tLen - 1); i++) {
-        b = (*DelSafeSpanAt_UInt8(trashNameSpan, (size_t)(i), "vfs", 766));
+        b = (*DelSafeSpanAt_UInt8(trashNameSpan, (size_t)(i), "vfs", 869));
         if ((b == 126)) {
             b = 47;
             lastSlash = origLen;
@@ -561,11 +638,11 @@ bool VfsRestoreFromTrash(DelSafeSpan_UInt8 trashNameSpan) {
         origLen = (origLen + 1);
     }
     if ((lastSlash > 0)) {
-        if ((VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((origBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(lastSlash), "vfs", 778)) < 0)) {
-            VfsCreateDir(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((origBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(lastSlash), "vfs", 779));
+        if ((VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((origBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(lastSlash), "vfs", 881)) < 0)) {
+            VfsCreateDir(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((origBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(lastSlash), "vfs", 882));
         }
     }
-    return VfsRename(trashNameSpan, DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((origBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(origLen), "vfs", 783));
+    return VfsRename(trashNameSpan, DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((origBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(origLen), "vfs", 886));
     return result;
 }
 
@@ -583,7 +660,7 @@ int32_t VfsEmptyTrash(void) {
         for (i = 0; i <= (VfsCount - 1); i++) {
             if ((VfsNodeStartsWithCStr(i, "trash/") && (!VfsIsDir(i)))) {
                 nLen = VfsGetNodeName(i, ((DelSafeSpan_UInt8){ &((tmpBuf)[0]), (size_t)64 }));
-                if (((nLen > 0) && VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((tmpBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(nLen), "vfs", 803)))) {
+                if (((nLen > 0) && VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((tmpBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(nLen), "vfs", 906)))) {
                     removed = (removed + 1);
                     found = true;
                     break;
@@ -597,7 +674,7 @@ int32_t VfsEmptyTrash(void) {
         for (i = 0; i <= (VfsCount - 1); i++) {
             if ((VfsNodeStartsWithCStr(i, "trash/") && VfsIsDir(i))) {
                 nLen = VfsGetNodeName(i, ((DelSafeSpan_UInt8){ &((tmpBuf)[0]), (size_t)64 }));
-                if (((nLen > 0) && VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((tmpBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(nLen), "vfs", 819)))) {
+                if (((nLen > 0) && VfsRemoveBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((tmpBuf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)(nLen), "vfs", 922)))) {
                     removed = (removed + 1);
                     found = true;
                     break;
@@ -663,10 +740,10 @@ bool VfsAssocLoad(void) {
     int32_t i;
     uint8_t appId;
     VfsFillNameCStr(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)24 }), "sys/assoc.db");
-    nodeIdx = VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)24 }), (int64_t)(0), (int64_t)(12), "vfs", 1001));
+    nodeIdx = VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)24 }), (int64_t)(0), (int64_t)(12), "vfs", 1104));
     if ((nodeIdx < 0)) {
         VfsFillNameCStr(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)24 }), "assoc.db");
-        nodeIdx = VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)24 }), (int64_t)(0), (int64_t)(8), "vfs", 1004));
+        nodeIdx = VfsFindBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)24 }), (int64_t)(0), (int64_t)(8), "vfs", 1107));
     }
     if ((nodeIdx < 0)) {
         return false;
@@ -693,9 +770,9 @@ bool VfsAssocLoad(void) {
                 }
             }
             if (((eqPos > ls) && (eqPos < (le - 1)))) {
-                appId = VfsAssocParseApp(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((ioBuf)[0]), (size_t)512 }), (int64_t)((eqPos + 1)), (int64_t)(((le - eqPos) - 1)), "vfs", 1029));
+                appId = VfsAssocParseApp(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((ioBuf)[0]), (size_t)512 }), (int64_t)((eqPos + 1)), (int64_t)(((le - eqPos) - 1)), "vfs", 1132));
                 if ((appId != VFS_ASSOC_NONE)) {
-                    VfsAssocSet(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((ioBuf)[0]), (size_t)512 }), (int64_t)(ls), (int64_t)((eqPos - ls)), "vfs", 1031), appId);
+                    VfsAssocSet(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((ioBuf)[0]), (size_t)512 }), (int64_t)(ls), (int64_t)((eqPos - ls)), "vfs", 1134), appId);
                 }
             }
         }
@@ -740,11 +817,11 @@ bool VfsAssocSave(void) {
         }
     }
     VfsFillNameCStr(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)24 }), "sys");
-    VfsCreateDir(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)24 }), (int64_t)(0), (int64_t)(3), "vfs", 1068));
+    VfsCreateDir(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)24 }), (int64_t)(0), (int64_t)(3), "vfs", 1171));
     VfsFillNameCStr(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)24 }), "sys/assoc.db");
     // unsafe block
     {
-        return (VfsCreateAndWrite(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)24 }), (int64_t)(0), (int64_t)(12), "vfs", 1072), ((uint8_t*)(uintptr_t)(((uintptr_t)((&(outBuf[0])))))), ((uintptr_t)(pos))) >= 0);
+        return (VfsCreateAndWrite(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((pBuf)[0]), (size_t)24 }), (int64_t)(0), (int64_t)(12), "vfs", 1175), ((uint8_t*)(uintptr_t)(((uintptr_t)((&(outBuf[0])))))), ((uintptr_t)(pos))) >= 0);
     }
     return result;
 }
@@ -759,7 +836,7 @@ bool VfsAssocSet(DelSafeSpan_UInt8 extSpan, uint8_t appId) {
     int32_t base;
     startIdx = 0;
     extLen = ((int32_t)(extSpan.len));
-    if (((extLen > 0) && ((*DelSafeSpanAt_UInt8(extSpan, (size_t)(0), "vfs", 905)) == 46))) {
+    if (((extLen > 0) && ((*DelSafeSpanAt_UInt8(extSpan, (size_t)(0), "vfs", 1008)) == 46))) {
         startIdx = 1;
         extLen = (extLen - 1);
     }
@@ -771,7 +848,7 @@ bool VfsAssocSet(DelSafeSpan_UInt8 extSpan, uint8_t appId) {
             base = (i * 8);
             same = true;
             for (j = 0; j <= (extLen - 1); j++) {
-                if ((VfsAssocExt[(base + j)] != VfsToLower((*DelSafeSpanAt_UInt8(extSpan, (size_t)((startIdx + j)), "vfs", 918))))) {
+                if ((VfsAssocExt[(base + j)] != VfsToLower((*DelSafeSpanAt_UInt8(extSpan, (size_t)((startIdx + j)), "vfs", 1021))))) {
                     same = false;
                     break;
                 }
@@ -789,7 +866,7 @@ bool VfsAssocSet(DelSafeSpan_UInt8 extSpan, uint8_t appId) {
     base = (i * 8);
     for (j = 0; j <= 7; j++) {
         if ((j < extLen)) {
-            VfsAssocExt[(base + j)] = VfsToLower((*DelSafeSpanAt_UInt8(extSpan, (size_t)((startIdx + j)), "vfs", 937)));
+            VfsAssocExt[(base + j)] = VfsToLower((*DelSafeSpanAt_UInt8(extSpan, (size_t)((startIdx + j)), "vfs", 1040)));
         } else {
             VfsAssocExt[(base + j)] = 0;
         }
@@ -926,7 +1003,7 @@ int32_t VfsAssocGetEntry(int32_t idx, DelSafeSpan_UInt8 outExt, uint8_t* outAppI
         n = ((int32_t)(outExt.len));
     }
     for (j = 0; j <= (n - 1); j++) {
-        (*DelSafeSpanAt_UInt8(outExt, (size_t)(j), "vfs", 1154)) = VfsAssocExt[(base + j)];
+        (*DelSafeSpanAt_UInt8(outExt, (size_t)(j), "vfs", 1257)) = VfsAssocExt[(base + j)];
     }
     // unsafe block
     {
@@ -1048,7 +1125,7 @@ bool VfsIsExtMismatch(DelSafeSpan_UInt8 pathSpan, uint8_t magicKind) {
     if ((extLen <= 0)) {
         return false;
     }
-    extSp = DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((extBuf)[0]), (size_t)8 }), (int64_t)(0), (int64_t)(extLen), "vfs", 1250);
+    extSp = DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((extBuf)[0]), (size_t)8 }), (int64_t)(0), (int64_t)(extLen), "vfs", 1353);
     if (VfsExtSpanEqCStr(extSp, "elf")) {
         return (magicKind != VFS_MAGIC_ELF64);
     }
@@ -1072,6 +1149,30 @@ bool VfsIsExtMismatch(DelSafeSpan_UInt8 pathSpan, uint8_t magicKind) {
     return result;
 }
 
+static int32_t VfsFindWithPrefix(const char* prefix, DelSafeSpan_UInt8 nameSpan) {
+    int32_t result = {0};
+    uint8_t buf[64] = {0};
+    int32_t pLen;
+    int32_t nLen;
+    int32_t i;
+    pLen = 0;
+    while ((prefix[pLen] != '\0')) {
+        pLen = (pLen + 1);
+    }
+    nLen = ((int32_t)(nameSpan.len));
+    if (((nLen <= 0) || ((pLen + nLen) >= VFS_NAME_MAX))) {
+        return (-1);
+    }
+    for (i = 0; i <= (pLen - 1); i++) {
+        buf[i] = ((uint8_t)(prefix[i]));
+    }
+    for (i = 0; i <= (nLen - 1); i++) {
+        buf[(pLen + i)] = (*DelSafeSpanAt_UInt8(nameSpan, (size_t)(i), "vfs", 405));
+    }
+    return VfsFindExactBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((buf)[0]), (size_t)64 }), (int64_t)(0), (int64_t)((pLen + nLen)), "vfs", 407));
+    return result;
+}
+
 static bool VfsSpanEqualsCStr(DelSafeSpan_UInt8 sp, const char* lit) {
     bool result = {0};
     int32_t litLen;
@@ -1085,7 +1186,7 @@ static bool VfsSpanEqualsCStr(DelSafeSpan_UInt8 sp, const char* lit) {
     }
     i = 0;
     while ((i < litLen)) {
-        if (((*DelSafeSpanAt_UInt8(sp, (size_t)(i), "vfs", 591)) != ((uint8_t)(lit[i])))) {
+        if (((*DelSafeSpanAt_UInt8(sp, (size_t)(i), "vfs", 694)) != ((uint8_t)(lit[i])))) {
             return false;
         }
         i = (i + 1);
@@ -1107,7 +1208,7 @@ static bool VfsSpanStartsWithCStr(DelSafeSpan_UInt8 sp, const char* lit) {
     }
     i = 0;
     while ((i < litLen)) {
-        if (((*DelSafeSpanAt_UInt8(sp, (size_t)(i), "vfs", 613)) != ((uint8_t)(lit[i])))) {
+        if (((*DelSafeSpanAt_UInt8(sp, (size_t)(i), "vfs", 716)) != ((uint8_t)(lit[i])))) {
             return false;
         }
         i = (i + 1);
@@ -1146,7 +1247,7 @@ static int32_t VfsFillCStr(DelSafeSpan_UInt8 dst, const char* lit) {
     int32_t i;
     i = 0;
     while (((lit[i] != '\0') && (i < ((int32_t)(dst.len))))) {
-        (*DelSafeSpanAt_UInt8(dst, (size_t)(i), "vfs", 652)) = ((uint8_t)(lit[i]));
+        (*DelSafeSpanAt_UInt8(dst, (size_t)(i), "vfs", 755)) = ((uint8_t)(lit[i]));
         i = (i + 1);
     }
     return i;
@@ -1174,7 +1275,7 @@ static bool VfsExtSpanEqCStr(DelSafeSpan_UInt8 sp, const char* lit) {
         return false;
     }
     for (i = 0; i <= (lLen - 1); i++) {
-        if ((VfsToLower((*DelSafeSpanAt_UInt8(sp, (size_t)(i), "vfs", 848))) != VfsToLower(((uint8_t)(lit[i]))))) {
+        if ((VfsToLower((*DelSafeSpanAt_UInt8(sp, (size_t)(i), "vfs", 951))) != VfsToLower(((uint8_t)(lit[i]))))) {
             return false;
         }
     }
@@ -1190,14 +1291,14 @@ static void VfsAssocSetCStr(const char* extStr, uint8_t appId) {
         buf[n] = ((uint8_t)(extStr[n]));
         n = (n + 1);
     }
-    VfsAssocSet(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((buf)[0]), (size_t)8 }), (int64_t)(0), (int64_t)(n), "vfs", 891), appId);
+    VfsAssocSet(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((buf)[0]), (size_t)8 }), (int64_t)(0), (int64_t)(n), "vfs", 994), appId);
 }
 
 static void VfsFillNameCStr(DelSafeSpan_UInt8 outBuf, const char* lit) {
     int32_t i;
     i = 0;
     while (((lit[i] != '\0') && (i < ((int32_t)(outBuf.len))))) {
-        (*DelSafeSpanAt_UInt8(outBuf, (size_t)(i), "vfs", 983)) = ((uint8_t)(lit[i]));
+        (*DelSafeSpanAt_UInt8(outBuf, (size_t)(i), "vfs", 1086)) = ((uint8_t)(lit[i]));
         i = (i + 1);
     }
 }
@@ -1213,10 +1314,10 @@ static int32_t VfsExtractExt(DelSafeSpan_UInt8 pathSpan, DelSafeSpan_UInt8 outEx
     lastSlash = (-1);
     lastDot = (-1);
     for (i = 0; i <= (len - 1); i++) {
-        if (((*DelSafeSpanAt_UInt8(pathSpan, (size_t)(i), "vfs", 1091)) == 47)) {
+        if (((*DelSafeSpanAt_UInt8(pathSpan, (size_t)(i), "vfs", 1194)) == 47)) {
             lastSlash = i;
         } else {
-            if (((*DelSafeSpanAt_UInt8(pathSpan, (size_t)(i), "vfs", 1092)) == 46)) {
+            if (((*DelSafeSpanAt_UInt8(pathSpan, (size_t)(i), "vfs", 1195)) == 46)) {
                 lastDot = i;
             }
         }
@@ -1229,7 +1330,7 @@ static int32_t VfsExtractExt(DelSafeSpan_UInt8 pathSpan, DelSafeSpan_UInt8 outEx
         n = ((int32_t)(outExt.len));
     }
     for (i = 0; i <= (n - 1); i++) {
-        (*DelSafeSpanAt_UInt8(outExt, (size_t)(i), "vfs", 1100)) = VfsToLower((*DelSafeSpanAt_UInt8(pathSpan, (size_t)(((lastDot + 1) + i)), "vfs", 1100)));
+        (*DelSafeSpanAt_UInt8(outExt, (size_t)(i), "vfs", 1203)) = VfsToLower((*DelSafeSpanAt_UInt8(pathSpan, (size_t)(((lastDot + 1) + i)), "vfs", 1203)));
     }
     return n;
     return result;

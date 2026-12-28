@@ -31,6 +31,7 @@
 #include "browser.h"
 #include "imgview.h"
 #include "player.h"
+#include "secsuite.h"
 
 #ifndef DELSAFE_BITPACKED
 #if defined(_WIN32) && defined(__GNUC__) && !defined(__clang__)
@@ -42,7 +43,7 @@
 #endif
 #endif
 
-static const int32_t WM_MAX_WINDOWS = 15;
+static const int32_t WM_MAX_WINDOWS = 16;
 static const int32_t WM_TITLEBAR_H = 22;
 static const int32_t WM_TASKBAR_H = 26;
 static const int32_t WM_DESKTOP_H = 454;
@@ -64,6 +65,7 @@ static const int32_t WM_APP_NOTES = 11;
 static const int32_t WM_APP_BROWSER = 12;
 static const int32_t WM_APP_IMGVIEW = 13;
 static const int32_t WM_APP_PLAYER = 14;
+static const int32_t WM_APP_SECSUITE = 15;
 static const int32_t WM_ACT_NONE = 0;
 static const int32_t WM_ACT_EXIT = 1;
 static const int32_t WM_ACT_REBOOT = 2;
@@ -73,9 +75,9 @@ static const int32_t WM_CTX_NONE = 0;
 static const int32_t WM_CTX_DESKTOP = 1;
 static const int32_t WM_CTX_FILES = 2;
 static const int32_t WM_CTX_IDE = 3;
-static const int32_t WM_TERM_MAX_LINES = 64;
+static const int32_t WM_TERM_MAX_LINES = 128;
 static const int32_t WM_TERM_COLS = 76;
-static const int32_t WM_TERM_CELLS = 4864;
+static const int32_t WM_TERM_CELLS = 9728;
 static const int32_t WM_TERM_INPUT_MAX = 96;
 static const int32_t WM_TERM_HIST_MAX = 16;
 static const int32_t WM_TERM_HIST_BYTES = 1536;

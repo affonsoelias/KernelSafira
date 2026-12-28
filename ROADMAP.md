@@ -77,14 +77,15 @@ Kernel_Safira/
 │   │   ├── heap.dels            # Kernel Heap (GetMem/FreeMem with split and coalescing)
 │   │   └── vmm.dels             # 4 KB VMM, shared MMIO PD, per-process CR3 spaces
 │   ├── fs/
-│   │   ├── vfs.dels             # Hierarchical VFS (128 nodes, sys/assoc.db, magic bytes, VfsOps)
-│   │   ├── tarfs.dels           # POSIX USTAR InitRD reader (96 entries, read-only)
+│   │   ├── vfs.dels             # Hierarchical VFS (128 nodes, FHS mount pts, search path, assoc.db, magic)
+│   │   ├── tarfs.dels           # POSIX USTAR InitRD reader (96 entries, FHS /bin /etc /media /src /sys /users)
 │   │   ├── diskfs.dels          # SafiraFS v2 (SAFF, 32 entries, subdirs, 32 KB/file, 8-slot cache)
 │   │   └── elf64.dels           # ELF64 loader (per-process CR3, PT_LOAD, args, 256 KB max)
 │   ├── ipc/
 │   │   └── pipe.dels            # Shared IPC pipes (8 x 256 B ring buffers + SpinLock)
-│   ├── gui/                     # 12 desktop modules (wm, files, ide, settings, browser, ...)
-│   │   ├── wm.dels              # Double-buffered Compositor, WM_CTX_FILES, WmLaunchElf
+│   ├── gui/                     # 13 desktop modules (wm, secsuite, files, ide, settings, browser, ...)
+│   │   ├── wm.dels              # Double-buffered Compositor, SecLab icon, 128-line Terminal, WM_CTX_FILES
+│   │   ├── secsuite.dels        # 5-tab Security & Pentest Suite (Tools/Firewall/Sniffer/Pentest/SOC)
 │   │   └── files.dels           # File Manager, /trash, 5-char color badges, Open With
 │   ├── net/
 │   │   ├── firewall.dels        # 16-rule packet firewall (FW_DIR_FWD=3) + 32-slot capture ring
@@ -97,7 +98,7 @@ Kernel_Safira/
 │   │   └── syscall.dels         # int 0x80 syscall dispatcher (syscalls 1..44, WNOHANG)
 │   ├── shell/
 │   │   └── shell.dels           # Interactive shell (60 commands, history, scrollback, | and >)
-│   └── kernel.dels              # kmain, Phase 4–51 self-tests, DelSafePanic
+│   └── kernel.dels              # kmain, Phase 4–53 self-tests, DelSafePanic
 ├── user/                        # 14 built-in Ring 3 ELF64 binaries + runtime
 │   ├── hello.s · crt0.s · user.ld · libuser.dels
 │   ├── delscc.dels · sasm.dels · slink.dels        # Native DelSafe/ASM/.sobj toolchain
@@ -109,7 +110,7 @@ Kernel_Safira/
 ├── generated_c/                 # DelSafe-generated C99 sources/headers (.h/.c)
 ├── build/                       # Compiled binaries (.o, .ppu, kernel64.elf, kernel.elf)
 ├── tests/
-│   └── expected_serial.log      # Golden COM1 serial output baseline (Phases 1–51)
+│   └── expected_serial.log      # Golden COM1 serial output baseline (Phases 1–53)
 ├── scripts/
 │   ├── build.ps1 · build.sh     # Dual-backend build pipeline (Windows / Linux / macOS)
 │   ├── run.ps1 · run.sh         # Interactive QEMU or 2-boot regression test runner
@@ -404,6 +405,17 @@ Kernel_Safira/
 - [x] Added the `open <file>` command (shell & File Manager using `sys/assoc.db`), `BrowserLoadFile` / `NotesLoadFile`, and an **"Open With..."** right-click context menu (`WM_CTX_FILES`, 6 items) in `src/gui/wm.dels`.
 - [x] Added a magic-byte **`file <path>`** inspector (`ELF64`, `SOBJ`, `BMP`, `PPM`, `WAV`, `HTML`, `ASCII`/`BINARY`) flagging extension-vs-header mismatches for forensics and security labs.
 - [x] Added color-coded 5-char extension badges (`[DIR]`, `[ELF]`, `[OBJ]`, `[DEL]`, `[ASM]`, `[IMG]`, `[AUD]`, `[WEB]`, `[SVC]`, `[DB ]`, `[LOG]`, `[TXT]`) in `src/gui/files.dels` (`60` shell commands total).
+
+### Phase 52 (`v6.2`): Unix/FHS Directory Hierarchy (`/bin`, `/etc`, `/media`, `/src`, `/sys`, `/users`) & VFS Search Path [COMPLETED]
+- [x] Pack `initrd.tar` (`scripts/build.ps1` and `scripts/build.sh`) into structured FHS folders: `bin/` (`14` built-in `user/*.elf` binaries), `etc/` (`.db`, `.svc`, `.txt`, `.html`), `media/` (`.bmp`, `.ppm`, `.wav`, `.mel`), and `src/` (`.dels`, `.s`).
+- [x] Add permanent read-only system mount points (`VfsRegisterSystemDir`) in `src/fs/vfs.dels` + `tarfs.dels` for `/bin`, `/etc`, `/media`, `/src`, `/sys`, and `/users`, plus deduplication in `diskfs.dels`.
+- [x] Add `VfsFindExactBySpan` and transparent FHS search-path resolution (`bin/`, `etc/`, `src/`, `media/`) in `VfsFindBySpan` so existing bare-name commands, Ring 3 apps, and self-tests keep working unchanged.
+- [x] Add `RunPhase52SelfTests` (zero PMM leaks) and verify on both Free Pascal and Clang C99 backends.
+
+### Phase 53 (`v6.3`): Graphical Security & Pentest Suite (`Security Suite` in Desktop WM) [COMPLETED]
+- [x] Added `src/gui/secsuite.dels` (50th kernel module, 13th GUI module) with **5 clickable tabs** (`1:Tools`, `2:Firewall`, `3:Sniffer`, `4:Pentest`, `5:SOC/IDS`), Start Menu entry **`Security Suite`**, and Column 2 desktop shortcut **`SecLab`**.
+- [x] Integrated live kernel firewall control (`FwGetStats`/`FwAddRule`/`FwClearRules`), color-coded `FwPktCapture` sniffer ring, target picker + `VfsDetectMagic` mismatch badge, 1-click **Cutter GUI/Info/Disasm**, **Debugger demo**, **8-port TCP scanner (`TcpProbePort`)**, **ICMP TTL=64 crafter**, **SHA-256 / ChaCha20**, **L3 Forwarding toggle**, **IDS Scan+Ban**, **Audit**, and **`svcctl`** buttons.
+- [x] Verified via `RunPhase53SelfTests` (zero PMM leaks) on both Free Pascal and Clang C99 backends.
 
 ### DelSafe Tooling Improvements (Linter Rule `L007`) [COMPLETED]
 - [x] `L007` (`ptr-from-addr-style`) checking integer-to-raw-pointer conversions (`PtrFromAddr<T>(addr)` vs `addr as ^T`) with 3-level hierarchy (`--ptr-style`, `@allow(ptr-from-addr-style)`, `lint.overrides`, global `lint.ptr_from_addr_style`) and `--fix` support.

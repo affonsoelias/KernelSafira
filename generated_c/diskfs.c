@@ -164,9 +164,13 @@ int32_t DiskFsMount(void) {
                     tmpName[j] = DiskFsEntries[i].name[j];
                 }
                 if ((DiskFsEntries[i].used == 2)) {
-                    vfsIdx = VfsRegisterDir(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((tmpName)[0]), (size_t)48 }), (int64_t)(0), (int64_t)(nLen), "diskfs", 712), i);
+                    if ((VfsFindExactBySpan(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((tmpName)[0]), (size_t)48 }), (int64_t)(0), (int64_t)(nLen), "diskfs", 712)) < 0)) {
+                        vfsIdx = VfsRegisterDir(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((tmpName)[0]), (size_t)48 }), (int64_t)(0), (int64_t)(nLen), "diskfs", 713), i);
+                    } else {
+                        vfsIdx = 0;
+                    }
                 } else {
-                    vfsIdx = VfsRegisterWritableFile(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((tmpName)[0]), (size_t)48 }), (int64_t)(0), (int64_t)(nLen), "diskfs", 715), ((uintptr_t)(DiskFsEntries[i].size)), i, DiskFsReadCallback, DiskFsWriteCallback);
+                    vfsIdx = VfsRegisterWritableFile(DelSafeSubSpan_UInt8(((DelSafeSpan_UInt8){ &((tmpName)[0]), (size_t)48 }), (int64_t)(0), (int64_t)(nLen), "diskfs", 719), ((uintptr_t)(DiskFsEntries[i].size)), i, DiskFsReadCallback, DiskFsWriteCallback);
                 }
                 if ((vfsIdx >= 0)) {
                     mounted = (mounted + 1);

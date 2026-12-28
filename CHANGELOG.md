@@ -6,6 +6,25 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [6.3.0] — Phase 53 (Graphical Security & Pentest Suite + GUI Terminal Polish)
+
+### Added
+- **Security & Pentest Suite (`src/gui/secsuite.dels`, 50th kernel module / 13th GUI module):** tabbed desktop app (`1:Tools`, `2:Firewall`, `3:Sniffer`, `4:Pentest`, `5:SOC/IDS`) accessible from the **Safira** Start Menu (`Security Suite`) and the Column 2 desktop icon **`SecLab`**.
+- **Integrated Controls:** target picker with live `VfsDetectMagic` / extension-mismatch badge, 1-click **Cutter GUI / Info / Disasm**, **Debugger demo**, **Firewall rules & policy** (`Toggle FW`, `Policy`, `+Deny ICMP`, `+Deny HTTP`, `Clear`), **color-coded Sniffer ring** (`TCP`/`UDP`/`ICMP`/`FWD`, `Ping GW`), **8-port TCP scanner** (`22, 23, 25, 80, 110, 443, 2222, 8080`) with open/closed badges, **ICMP TTL=64**, **SHA-256 / ChaCha20**, **L3 Forwarding toggle**, **IDS Scan+Ban**, **Audit**, and **`svcctl`** buttons.
+- **Self-Tests & Release Bump (`src/gui/wm.dels`, `src/kernel.dels`, `src/drivers/fb.dels`, `src/shell/shell.dels`, `scripts/build.{ps1,sh}`, `delsafe.json`, `tests/expected_serial.log`):** bumped `WM_MAX_WINDOWS = 16`, added `RunPhase53SelfTests` (zero PMM leaks), marked Phase 53 `[COMPLETED]` in `ROADMAP.md`, and bumped version banners to `v6.3.0`.
+- **Cutter GUI Scrollbar, Compiler Output Headroom & `/bin` Shell Routing (`initrd/cutter.dels`, `user/delscc.dels`, `src/shell/shell.dels`):** added a clickable vertical scrollbar (`^`/`v`, proportional thumb, track jump), `Strings` tab scrolling, titlebar offset/item counters, and keyboard shortcuts (`1-4`, `Up/Dn`, `PgUp/PgDn`, `Home/End`, `Esc/Q`) to Mini Cutter; raised `OUT_MAX_BYTES` in `delscc.elf` (`24576 -> 32768 B`); routed all 15 auto-compiled shell apps (`spkg`, `svcctl`, `cutter`, `dbg`, `fw --gui`, and all `ShellRunNativeElf` tools) into `/bin/<app>.elf` on `SafiraFS v2`; and added `fw --gui` to launch `bin/fw.elf`.
+
+### Fixed
+- **GUI Terminal Wrap, Buffers & `help` Alignment (`src/gui/wm.dels`, `src/shell/shell.dels`):** raised `WM_TERM_MAX_LINES` (`64 -> 128`), `WmTermOutBuf`/`ShellGuiCapBuf` (`4096 -> 8192 B`), changed `wrapCols` (`44 -> 76`) with an amber `>` overflow indicator on narrow windows, and aligned all 62 lines of `ShellCmdHelp` (max `59` chars, `3,316 B`).
+- **Cutter GUI Wait-Loop Flicker (`src/shell/shell.dels`):** replaced the artificial `guard < 4000` wait timeout in `ShellCmdCutter` with `while SchedGetTaskState(tid) <> TASK_FINISHED do TaskYield(); HaltCpu(); end while;`, preventing premature return and window flicker/freeze during prolonged `cutter --gui` mouse/keyboard sessions.
+
+## [6.2.0] — Phase 52 (Unix/FHS Directory Hierarchy `/bin`, `/etc`, `/media`, `/src`, `/sys`, `/users` & VFS Search Path)
+
+### Added
+- **Structured `initrd.tar` FHS Packing (`scripts/build.ps1`, `scripts/build.sh`):** organizes built-in `user/*.elf` binaries into `bin/`, `.dels`/`.s` sources into `src/`, `.bmp`/`.ppm`/`.wav`/`.mel` assets into `media/`, and `.db`/`.svc`/`.txt`/`.html` files into `etc/` (keeping host `initrd/` layout unchanged).
+- **System Mount Points & Transparent Search Path (`src/fs/vfs.dels`, `tarfs.dels`, `diskfs.dels`):** added permanent read-only `VfsRegisterSystemDir` mount points for `/bin`, `/etc`, `/media`, `/src`, `/sys`, and `/users`, `VfsFindExactBySpan` for exact mutating/check operations, idempotent `VfsCreateDir`, DiskFS directory deduplication, and `bin/` -> `etc/` -> `src/` -> `media/` fallback in `VfsFindBySpan`.
+- **Self-Tests & Release Bump (`src/kernel.dels`, `src/gui/files.dels`, `src/drivers/fb.dels`, `src/gui/wm.dels`, `delsafe.json`, `tests/expected_serial.log`):** exported `FilesGoUp`, updated `RunPhase25SelfTests` / `RunPhase51SelfTests` to browse `src/`, `etc/`, and `bin/`, added `RunPhase52SelfTests` (zero PMM leaks), added Phase 52 (`[COMPLETED]`) and Phase 53 (`[PLANNED]`) to `ROADMAP.md`, and bumped version banners to `v6.2.0`.
+
 ### Changed
 - Reorganized documentation into a Diátaxis layout under `docs/` (`README.md`, `guide/`, `architecture/`, `reference/`, `labs/`), added `docs/reference/toolchain.md`, updated all docs to `v6.1.0` (`51/51` phases, `44` syscalls, `60` shell commands, `23` `spkg` packages), streamlined root `README.md`, and removed legacy `doc/`.
 

@@ -1,6 +1,6 @@
 {
   "name": "kernel_safira",
-  "version": "6.1.0",
+  "version": "6.3.0",
   "entry": "src/kernel.dels",
   "backend": "pascal",
   "profile": "freestanding",
