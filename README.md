@@ -1,11 +1,17 @@
-# Kernel Safira (x86_64)
+<p align="center">
+  <img src="docs/assets/logo.png" alt="Kernel Safira Logo" width="260" />
+</p>
 
-![Architecture](https://img.shields.io/badge/arch-x86__64%20bare--metal-blue)
-![Language](https://img.shields.io/badge/language-DelSafe%20v0.7.0%20%2B%20GAS%20Intel-purple)
-![Backends](https://img.shields.io/badge/backends-Free%20Pascal%203.2.2%20%7C%20Clang%20C99-success)
-![Emulation](https://img.shields.io/badge/tested%20on-QEMU%2011.2.0-orange)
-![Version](https://img.shields.io/badge/version-v6.3.0%20(53%2F53%20Phases)-brightgreen)
-![License](https://img.shields.io/badge/license-MIT-green)
+<h1 align="center">Kernel Safira (x86_64)</h1>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/arch-x86__64%20bare--metal-blue" alt="Architecture" />
+  <img src="https://img.shields.io/badge/language-DelSafe%20v0.7.0%20%2B%20GAS%20Intel-purple" alt="Language" />
+  <img src="https://img.shields.io/badge/backends-Free%20Pascal%203.2.2%20%7C%20Clang%20C99-success" alt="Backends" />
+  <img src="https://img.shields.io/badge/tested%20on-QEMU%2011.2.0-orange" alt="Emulation" />
+  <img src="https://img.shields.io/badge/version-v6.3.0%20(53%2F53%20Phases)-brightgreen" alt="Version" />
+  <img src="https://img.shields.io/badge/license-MIT-green" alt="License" />
+</p>
 
 **Kernel Safira** is an educational, self-contained **x86_64** operating system kernel (Ring 0) and **Cyber Range / Reverse-Engineering Laboratory** written in **DelSafe `v0.7.0`** and **GAS Intel Assembly**. The exact same `.dels` codebase compiles unchanged on two *freestanding* backends (zero `libc`, zero host RTL):
 - **Free Pascal `3.2.2` (`ppcx64`)** with a minimal [`src/rtl/system.pas`](src/rtl/system.pas) unit

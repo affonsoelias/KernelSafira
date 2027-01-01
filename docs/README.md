@@ -1,4 +1,8 @@
-# Kernel Safira Documentation (`v6.3.0`)
+<p align="center">
+  <img src="assets/logo.png" alt="Kernel Safira Logo" width="180" />
+</p>
+
+<h1 align="center">Kernel Safira Documentation (<code>v6.3.0</code>)</h1>
 
 Welcome to the documentation hub for **Kernel Safira** — an educational, self-contained **x86_64** operating system written in **DelSafe `v0.7.0`** (dual-backend Free Pascal `3.2.2` and Clang C99) and **GAS Intel Assembly**.
 
@@ -7,6 +11,7 @@ The documentation follows the **Diátaxis** layout so every file has a single cl
 ```text
 docs/
 ├── README.md                    # This portal (reading tracks & index)
+├── assets/logo.png              # Project mascot & README logo
 ├── guide/                       # Learning from scratch
 │   ├── getting-started.md       # Plain-English boot story, glossary & walkthroughs
 │   ├── code-tour.md             # Complete file-by-file map of src/, user/, initrd/, scripts/
